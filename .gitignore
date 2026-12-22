@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# 运行数据 / 本地配置（绝不入库）
+plugin_data/
+data/
+runtime/
+tmp/
+*.log
+*.db
+*.db-wal
+*.db-shm
+hub_config.json
+config.json
+config.local.json
+
+# 备份与部署残留
+*.bak
+*.bak-*
+*.bak.*
+.bak/
+
+# 需求文档 / 测试报告：仅本地保留，不入库
+/docs/requirements/
+/docs/reports/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 本机开发工具状态（仅本地保留）
+.mimosa/
+.zcode/
+
+# 凭据（双保险）
+.env
+.env.*
+*_token.txt
+*pat*.txt
+askpass*.sh

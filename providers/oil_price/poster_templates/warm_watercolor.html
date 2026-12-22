@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{title}}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1440px; overflow: hidden; }
+  body {
+    position: relative; width: 1080px; height: 1440px; overflow: hidden;
+    font-family: "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", serif;
+    background: #fbf4e6; color: #4a2c1d;
+  }
+  .bg-layer { position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center; background-repeat: no-repeat; }
+  .deco-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+  body.has-bg .deco-layer { display: none; }
+  body.has-bg .bg-layer::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(251, 244, 230, .4), rgba(251, 244, 230, .5)); }
+  body.has-bg .hero-right { background: rgba(255, 250, 240, .93); border-radius: 20px; box-shadow: 0 8px 18px rgba(120, 80, 40, .18); }
+  body.has-bg .trend-chip { background: rgba(255, 250, 240, .9); }
+  body.has-bg .subtitle { background: rgba(255, 250, 240, .95); }
+  body.has-bg .spark-mini { background: rgba(255, 250, 240, .92); border-radius: 12px; padding: 0 10px; }
+
+  .wash { position: absolute; inset: 0; width: 1080px; height: 1440px; }
+  .grain {
+    position: absolute; inset: 0; opacity: .13; mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+    background-size: 220px 220px;
+  }
+  .doodle { position: absolute; }
+  .doodle-branch { left: -14px; top: 90px; width: 190px; opacity: .8; }
+  .doodle-wheat { right: 6px; bottom: 24px; width: 150px; opacity: .8; }
+  .doodle-drop-a { right: 250px; top: 42px; width: 54px; opacity: .55; transform: rotate(14deg); }
+  .doodle-drop-b { left: 120px; bottom: 200px; width: 44px; opacity: .45; transform: rotate(-12deg); }
+
+  .poster {
+    position: relative; z-index: 2; width: 1080px; height: 1440px;
+    padding: 40px 44px 34px; display: flex; flex-direction: column;
+  }
+
+  /* ===== 顶部标题纸片 + 油滴 ===== */
+  .header { flex: 0 0 212px; height: 212px; display: flex; align-items: center; gap: 14px; }
+  .title-paper {
+    position: relative; flex: 1 1 auto; height: 184px; display: flex; align-items: center;
+    padding: 0 30px 0 36px; background: linear-gradient(180deg, #fffaf0, #fdf2df);
+    border-radius: 12px 26px 14px 30px; box-shadow: 0 10px 22px rgba(120, 80, 40, .18);
+    transform: rotate(-1.1deg);
+  }
+  .title-paper .tape {
+    position: absolute; left: 66px; top: -15px; width: 150px; height: 34px;
+    background: repeating-linear-gradient(45deg, rgba(240, 170, 110, .82) 0 11px, rgba(252, 208, 160, .82) 11px 22px);
+    box-shadow: 0 2px 5px rgba(120, 70, 30, .18); transform: rotate(-4deg); opacity: .92;
+    clip-path: polygon(0 0, 100% 0, 96% 20%, 100% 40%, 96% 60%, 100% 80%, 96% 100%, 0 100%, 4% 80%, 0 60%, 4% 40%, 0 20%);
+  }
+  .title {
+    font-family: "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", serif;
+    font-size: 136px; font-weight: 900; line-height: 1.05; letter-spacing: 4px; white-space: nowrap;
+    background: linear-gradient(100deg, #c8421f 0%, #e06a2b 38%, #8a3a1e 72%, #4a2c1d 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 3px 0 rgba(120, 70, 30, .2));
+  }
+  .hero-right { flex: 0 0 252px; height: 212px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+  .oil-drop { width: 96px; height: 118px; filter: drop-shadow(0 6px 8px rgba(150, 90, 40, .25)); }
+  .oil-drop svg { width: 100%; height: 100%; display: block; }
+
+  body.trend-down { --trend: #55864c; --trend-bg: rgba(140, 180, 120, .42); }
+  body.trend-up { --trend: #c9562c; --trend-bg: rgba(240, 150, 100, .42); }
+  body.trend-flat { --trend: #a97a24; --trend-bg: rgba(240, 200, 120, .48); }
+  body.trend-official { --trend: #3f6c9e; --trend-bg: rgba(140, 180, 220, .42); }
+  body.trend-neutral { --trend: #7a6a5a; --trend-bg: rgba(200, 185, 165, .46); }
+
+  .trend-chip {
+    display: flex; align-items: center; gap: 6px; padding: 9px 24px 10px;
+    background: var(--trend-bg, rgba(200, 185, 165, .46));
+    border-radius: 46% 54% 52% 48% / 56% 44% 56% 44%;
+    border: 2px dashed var(--trend, #7a6a5a);
+  }
+  .trend-arrow { font-family: "Noto Serif CJK SC", "Noto Serif SC", serif; font-size: 46px; font-weight: 900; line-height: 1; color: var(--trend, #7a6a5a); }
+  .trend-label { font-family: "Noto Serif CJK SC", "Noto Serif SC", serif; font-size: 29px; font-weight: 900; color: #4a2c1d; letter-spacing: 2px; white-space: nowrap; }
+
+  .sub-row { flex: 0 0 58px; height: 58px; margin-top: 2px; display: flex; align-items: center; gap: 16px; }
+  .subtitle {
+    font-family: "Noto Serif CJK SC", "Noto Serif SC", serif;
+    font-size: 32px; font-weight: 800; color: #5a3a26; letter-spacing: 1px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; max-width: 640px; padding: 5px 22px 6px;
+    background: rgba(255, 248, 235, .85); border: 2px dashed rgba(150, 110, 70, .55);
+    border-radius: 8px 14px 8px 16px; transform: rotate(-.8deg);
+    box-shadow: 0 4px 10px rgba(120, 80, 40, .12);
+  }
+  .spark-mini { flex: 1 1 auto; height: 52px; display: flex; align-items: center; justify-content: flex-end; color: var(--trend, #7a6a5a); }
+  .trend-svg { width: 170px; height: 51px; display: block; }
+
+  /* ===== 手账拼贴票据行 ===== */
+  .rows { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 13px; padding: 6px 4px; }
+  .row {
+    position: relative; flex: 1 1 0; max-height: 150px; min-height: 0;
+    display: flex; align-items: center; gap: 18px; padding: 8px 30px 8px 28px;
+    background: linear-gradient(180deg, #fffdf7 0%, #fbf2df 100%);
+    filter: drop-shadow(0 7px 9px rgba(120, 80, 40, .22));
+    transform: rotate(-1.2deg);
+    clip-path: polygon(0.4% 9%, 0.9% 0%, 99.2% 0.6%, 99.8% 7%, 99.2% 15%, 99.8% 25%, 99.2% 35%, 99.7% 47%, 99.1% 59%, 99.8% 71%, 99.2% 83%, 99.6% 94%, 98.9% 100%, 96% 99.4%, 86% 100%, 72% 99.4%, 58% 100%, 44% 99.5%, 30% 100%, 16% 99.4%, 1.4% 100%, 0.6% 91%, 1.2% 81%, 0.5% 71%, 1.2% 61%, 0.5% 51%, 1.1% 41%, 0.5% 31%, 1.2% 21%, 0.6% 14%);
+  }
+  .row:nth-child(even) { transform: rotate(1.2deg) translateX(10px); }
+  .row:nth-child(odd) { transform: rotate(-1.2deg) translateX(-4px); }
+  .row::before {
+    content: ""; position: absolute; left: 52px; top: 3px; width: 118px; height: 24px; z-index: 2;
+    background: repeating-linear-gradient(45deg, rgba(240, 186, 120, .62) 0 9px, rgba(255, 224, 178, .62) 9px 18px);
+    transform: rotate(-3deg); opacity: .95;
+    clip-path: polygon(0 0, 100% 0, 96% 25%, 100% 50%, 96% 75%, 100% 100%, 0 100%, 4% 75%, 0 50%, 4% 25%);
+  }
+  .fuel-label {
+    flex: 0 0 92px; width: 92px; height: 92px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    padding: 8px 16px; font-family: "Noto Serif CJK SC", "Noto Serif SC", serif;
+    font-size: 22px; font-weight: 900; line-height: 1.12; color: var(--stamp-c, #8a7a6a);
+    border: 3px solid var(--stamp-c, #8a7a6a); outline: 1.5px dashed var(--stamp-c, #8a7a6a); outline-offset: 3px;
+    background: rgba(255, 255, 255, .5); transform: rotate(-6deg); margin: 0 6px;
+    word-break: break-all; overflow: hidden;
+  }
+  .fuel-92 { --stamp-c: #6b975a; }
+  .fuel-95 { --stamp-c: #d4832b; }
+  .fuel-98 { --stamp-c: #b64e38; }
+  .fuel-0 { --stamp-c: #bf9227; }
+  .fuel-other { --stamp-c: #8a7a6a; }
+  .price-wrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; justify-content: center; gap: 8px; white-space: nowrap; }
+  .now { align-self: center; font-family: "Noto Sans CJK SC", sans-serif; font-size: 21px; font-weight: 700; letter-spacing: 2px; color: #a08468; }
+  .price-value {
+    font-family: "Noto Serif CJK SC", "Noto Serif SC", "Times New Roman", serif;
+    font-size: 88px; font-weight: 900; line-height: 1.05; letter-spacing: 0; color: #4a2c1d;
+    font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 rgba(255, 255, 255, .7);
+  }
+  .price-unit { font-family: "Noto Serif CJK SC", "Noto Serif SC", serif; font-size: 24px; font-style: italic; font-weight: 700; color: #8a6a52; }
+  .badge {
+    flex: 0 0 auto; max-width: 264px; padding: 8px 15px 9px; border-radius: 10px;
+    border: 3px dashed var(--badge-c, #7a6a5a); color: var(--badge-c, #7a6a5a);
+    background: rgba(255, 250, 240, .55);
+    font-family: "Noto Serif CJK SC", "Noto Serif SC", serif;
+    font-size: 23px; font-weight: 900; line-height: 1.24; text-align: center;
+    transform: rotate(-2.2deg); overflow-wrap: anywhere;
+  }
+  .row:nth-child(even) .badge { transform: rotate(2deg); }
+  .badge-down { --badge-c: #4f8a5c; }
+  .badge-up { --badge-c: #c0503a; }
+  .badge-flat { --badge-c: #b8862c; }
+  .badge-official { --badge-c: #3f6c9e; }
+  .badge-neutral { --badge-c: #7a6a5a; }
+  .empty-card {
+    align-self: center; width: 80%; height: 160px; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(180deg, #fffdf7, #fbf2df); border-radius: 14px;
+    box-shadow: 0 8px 18px rgba(120, 80, 40, .2); transform: rotate(-1deg);
+    font-size: 40px; font-weight: 800; color: #8a6a52; letter-spacing: 4px;
+  }
+  body.rows-5 .row { max-height: 126px; padding: 6px 24px 6px 22px; gap: 14px; }
+  body.rows-5 .fuel-label { flex-basis: 74px; width: 74px; height: 74px; font-size: 18px; padding: 6px 12px; }
+  body.rows-5 .price-value { font-size: 70px; }
+  body.rows-5 .price-unit { font-size: 20px; }
+  body.rows-5 .now { font-size: 17px; }
+  body.rows-5 .badge { font-size: 19px; padding: 6px 11px 7px; max-width: 228px; }
+
+  /* ===== 牛皮纸便签 · 预测 ===== */
+  .forecast {
+    position: relative; flex: 0 0 142px; height: 142px; margin-top: 14px;
+    padding: 14px 34px 12px 36px; display: flex; flex-direction: column; justify-content: center; gap: 4px;
+    background: linear-gradient(180deg, #f1ddb9 0%, #e7cca2 100%);
+    border-radius: 5px 22px 8px 26px;
+    box-shadow: 0 10px 20px rgba(120, 80, 40, .22); transform: rotate(-.7deg);
+  }
+  .forecast::before {
+    content: ""; position: absolute; left: 50%; top: -14px; width: 134px; height: 30px;
+    transform: translateX(-50%) rotate(-2deg);
+    background: repeating-linear-gradient(45deg, rgba(150, 185, 150, .85) 0 10px, rgba(184, 208, 176, .85) 10px 20px);
+    border-left: 1.5px dashed rgba(255, 255, 255, .7); border-right: 1.5px dashed rgba(255, 255, 255, .7);
+  }
+  .forecast::after {
+    content: ""; position: absolute; right: 30px; top: -9px; width: 18px; height: 46px;
+    border: 3px solid #9a948a; border-radius: 10px; transform: rotate(8deg); opacity: .85;
+  }
+  .forecast-label {
+    align-self: flex-start; font-size: 21px; font-weight: 900; color: #8a5a2c; letter-spacing: 3px;
+    padding-bottom: 3px; border-bottom: 3px solid rgba(201, 86, 44, .72); border-radius: 6px;
+    transform: rotate(-1deg);
+  }
+  .forecast-text {
+    font-size: 29px; font-weight: 700; line-height: 1.32; color: #4a2c1d; letter-spacing: .5px;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+
+  /* ===== 加油建议便签 ===== */
+  .advice {
+    position: relative; flex: 0 0 180px; height: 180px; margin-top: 10px;
+    padding: 10px 30px 10px 34px; display: flex; flex-direction: column; justify-content: center; gap: 2px;
+    background: linear-gradient(180deg, #fffdf7 0%, #fbf2df 100%);
+    border: 3px dashed #b99a72; border-radius: 10px 22px 12px 26px;
+    box-shadow: inset 0 0 0 3px #fffbf2, inset 0 0 0 5px rgba(185, 154, 114, .45), 0 8px 18px rgba(120, 80, 40, .18);
+  }
+  .advice::before {
+    content: ""; position: absolute; left: 12px; top: -10px; width: 96px; height: 20px;
+    background: repeating-linear-gradient(45deg, rgba(240, 186, 120, .7) 0 8px, rgba(255, 224, 178, .7) 8px 16px);
+    transform: rotate(-3deg); opacity: .95;
+  }
+  .advice-head {
+    align-self: flex-start; max-width: 100%; padding-bottom: 1px; border-bottom: 2.5px solid rgba(201, 86, 44, .65); border-radius: 5px;
+    font-family: "Noto Serif CJK SC", "Noto Serif SC", serif;
+    font-size: 24px; font-weight: 900; line-height: 1.25; color: #8a3a1e; letter-spacing: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .advice-body { font-size: 21px; font-weight: 700; line-height: 1.38; color: #4a2c1d; letter-spacing: .3px; }
+  .advice-body b { color: #a8481f; font-weight: 900; }
+  .advice-save { font-size: 18px; font-weight: 800; line-height: 1.3; color: #55864c; }
+  .advice-save:empty { display: none; }
+  .advice-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+  .advice-tags:empty { display: none; }
+  .advice-tags span {
+    padding: 1px 12px 2px; background: rgba(255, 250, 240, .8); border: 1.5px dashed #c9a87e;
+    border-radius: 999px; font-size: 15px; font-weight: 800; line-height: 1.3; color: #8a5a2c; white-space: nowrap;
+  }
+  body.no-advice .advice { display: none; }
+
+  /* ===== 明信片 · 倒计时 ===== */
+  .cd { flex: 0 0 176px; height: 176px; margin-top: 14px; }
+  .stamp-frame {
+    position: relative; height: 100%; display: flex; align-items: center; gap: 18px; padding: 0 26px;
+    background: linear-gradient(180deg, #fffbf2 0%, #f9efdb 100%);
+    border: 3px dashed #b99a72; border-radius: 14px;
+    box-shadow: inset 0 0 0 3px #fffbf2, inset 0 0 0 5px rgba(185, 154, 114, .55), 0 10px 20px rgba(120, 80, 40, .2);
+    transform: rotate(.5deg);
+  }
+  .cd-icon { flex: 0 0 80px; width: 80px; height: 86px; }
+  .cd-icon svg { width: 100%; height: 100%; display: block; }
+  .cd-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .cd-line1 { font-size: 32px; font-weight: 900; color: #4a2c1d; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cd-row2 { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .cd-line2 { flex: 0 1 auto; min-width: 0; font-size: 25px; font-weight: 700; color: #8a6a52; line-height: 1.28; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cd-line2:empty { display: none; }
+  .cd-days { flex: 0 0 auto; display: flex; align-items: baseline; gap: 6px; }
+  .cd-num { font-family: "Noto Serif CJK SC", "Noto Serif SC", "Times New Roman", serif; font-size: 116px; font-weight: 900; line-height: .9; color: #c9562c; font-variant-numeric: tabular-nums; text-shadow: 3px 3px 0 rgba(201, 86, 44, .16); }
+  .cd-unit { font-family: "Noto Serif CJK SC", "Noto Serif SC", serif; font-size: 34px; font-weight: 900; color: #4a2c1d; }
+  .cd-bar { flex: 1 1 100px; min-width: 80px; height: 14px; border: 2px solid #b99a72; border-radius: 999px; background: #fffbf2; overflow: hidden; }
+  .cd-bar-fill { width: 0; height: 100%; background: linear-gradient(90deg, #f0b06a, #c9562c); border-radius: 999px; }
+  body.no-days .cd-days, body.no-days .cd-bar { display: none; }
+  body.no-days .cd-line1 { font-size: 40px; }
+
+  /* ===== 有加油建议时压缩版式，避免 1080x1440 裁切 ===== */
+  body.has-advice .poster { padding: 34px 44px 30px; }
+  body.has-advice .header { flex-basis: 150px; height: 150px; gap: 12px; }
+  body.has-advice .title-paper { height: 132px; padding: 0 24px 0 30px; }
+  body.has-advice .title-paper .tape { left: 54px; top: -13px; width: 124px; height: 28px; }
+  body.has-advice .title { font-size: 104px; letter-spacing: 3px; }
+  body.has-advice .hero-right { flex-basis: 206px; height: 150px; gap: 0; }
+  body.has-advice .oil-drop { width: 64px; height: 78px; }
+  body.has-advice .trend-chip { padding: 5px 18px 6px; }
+  body.has-advice .trend-arrow { font-size: 34px; }
+  body.has-advice .trend-label { font-size: 23px; letter-spacing: 1px; }
+  body.has-advice .sub-row { flex-basis: 48px; height: 48px; }
+  body.has-advice .subtitle { font-size: 27px; padding: 3px 18px 4px; max-width: 560px; }
+  body.has-advice .spark-mini { height: 42px; }
+  body.has-advice .trend-svg { width: 136px; height: 41px; }
+  body.has-advice .rows { gap: 11px; padding: 4px 4px; }
+  body.has-advice .forecast { flex-basis: 112px; height: 112px; margin-top: 10px; padding: 10px 30px 8px 32px; gap: 2px; }
+  body.has-advice .forecast-label { font-size: 18px; padding-bottom: 2px; border-bottom-width: 2.5px; }
+  body.has-advice .forecast-text { font-size: 23px; line-height: 1.3; }
+  body.has-advice .cd { flex-basis: 150px; height: 150px; margin-top: 10px; }
+  body.has-advice .stamp-frame { gap: 14px; padding: 0 22px; }
+  body.has-advice .cd-icon { flex-basis: 62px; width: 62px; height: 68px; }
+  body.has-advice .cd-line1 { font-size: 26px; }
+  body.has-advice .cd-line2 { font-size: 21px; }
+  body.has-advice .cd-num { font-size: 100px; }
+  body.has-advice .cd-unit { font-size: 30px; }
+  body.has-advice .cd-bar { height: 12px; }
+</style>
+</head>
+<body class="{{bg_class}} {{style_key}} rows-{{row_count}} trend-{{trend_kind}} {{cd_has_days}} {{advice_class}}">
+  <div class="bg-layer" style="{{bg_layer_style}}"></div>
+  <div class="deco-layer">
+    <svg class="wash" viewBox="0 0 1080 1440" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <filter id="washBlur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="46"/></filter>
+      </defs>
+      <g filter="url(#washBlur)" opacity=".72">
+        <circle cx="930" cy="120" r="190" fill="#ffb39e"/>
+        <circle cx="110" cy="250" r="170" fill="#ffd28a"/>
+        <circle cx="30" cy="760" r="150" fill="#cfd9a2"/>
+        <circle cx="1030" cy="640" r="180" fill="#ffd3b0"/>
+        <circle cx="150" cy="1290" r="180" fill="#ffc0a8"/>
+        <circle cx="950" cy="1340" r="190" fill="#ffd89a"/>
+        <circle cx="600" cy="900" r="120" fill="#e8e0b8" opacity=".7"/>
+      </g>
+    </svg>
+    <div class="grain"></div>
+    <svg class="doodle doodle-branch" viewBox="0 0 190 260" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#7f9a5e" stroke-width="4" stroke-linecap="round" aria-hidden="true">
+      <path d="M150 6 C 110 70, 70 130, 40 240"/>
+      <path d="M126 44 C 100 36, 82 44, 72 62 C 96 66, 114 60, 126 44 Z" fill="#b9cc98" opacity=".7"/>
+      <path d="M112 84 C 138 78, 160 86, 172 106 C 146 110, 126 102, 112 84 Z" fill="#b9cc98" opacity=".7"/>
+      <path d="M90 124 C 64 116, 44 124, 34 142 C 60 148, 78 142, 90 124 Z" fill="#b9cc98" opacity=".7"/>
+      <path d="M74 164 C 100 158, 122 166, 134 186 C 108 190, 88 182, 74 164 Z" fill="#b9cc98" opacity=".7"/>
+      <path d="M56 204 C 32 198, 14 206, 6 222 C 30 226, 46 220, 56 204 Z" fill="#b9cc98" opacity=".7"/>
+    </svg>
+    <svg class="doodle doodle-wheat" viewBox="0 0 150 220" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#b9914a" stroke-width="4" stroke-linecap="round" aria-hidden="true">
+      <path d="M30 214 C 54 160, 78 106, 110 24"/>
+      <path d="M74 102 C 52 92, 40 74, 42 52 C 66 62, 78 80, 74 102 Z" fill="#e8c987" opacity=".7"/>
+      <path d="M88 70 C 108 76, 122 92, 124 114 C 100 108, 88 92, 88 70 Z" fill="#e8c987" opacity=".7"/>
+      <path d="M58 138 C 36 128, 24 110, 26 88 C 50 98, 62 116, 58 138 Z" fill="#e8c987" opacity=".7"/>
+      <path d="M96 46 C 114 50, 128 64, 132 84 C 110 80, 98 66, 96 46 Z" fill="#e8c987" opacity=".7"/>
+    </svg>
+    <svg class="doodle doodle-drop-a" viewBox="0 0 54 72" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#d9862f" stroke-width="3.4" stroke-linecap="round" aria-hidden="true">
+      <path d="M27 5 C 27 5, 47 32, 47 48 a 20 20 0 1 1 -40 0 C 7 32, 27 5, 27 5 Z"/>
+      <path d="M18 50 q 8 -8 16 0" stroke-width="2.4"/>
+    </svg>
+    <svg class="doodle doodle-drop-b" viewBox="0 0 54 72" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#c9562c" stroke-width="3.4" stroke-linecap="round" aria-hidden="true">
+      <path d="M27 5 C 27 5, 47 32, 47 48 a 20 20 0 1 1 -40 0 C 7 32, 27 5, 27 5 Z"/>
+    </svg>
+  </div>
+  <div class="poster" data-province="{{province}}">
+    <div class="header">
+      <div class="title-paper">
+        <div class="tape"></div>
+        <h1 class="title">{{title}}</h1>
+      </div>
+      <div class="hero-right">
+        <div class="oil-drop">
+          <svg viewBox="0 0 100 124" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <defs>
+              <linearGradient id="oilWarm" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#ffe07a"/><stop offset="0.5" stop-color="#ffb347"/><stop offset="1" stop-color="#e2702a"/>
+              </linearGradient>
+            </defs>
+            <path d="M50 8 C 50 8, 86 50, 86 78 a 36 36 0 1 1 -72 0 C 14 50, 50 8, 50 8 Z" fill="url(#oilWarm)" stroke="#8a4a20" stroke-width="3.6"/>
+            <ellipse cx="34" cy="70" rx="9" ry="15" fill="#fffbe6" opacity=".65" transform="rotate(-18 34 70)"/>
+            <path d="M36 92 q 14 10 28 0" fill="none" stroke="#8a4a20" stroke-width="3" stroke-linecap="round" opacity=".65"/>
+          </svg>
+        </div>
+        <div class="trend-chip">
+          <span class="trend-arrow">{{trend_arrow}}</span>
+          <span class="trend-label">{{trend_label}}</span>
+        </div>
+      </div>
+    </div>
+    <div class="sub-row">
+      <div class="subtitle">{{subtitle}}</div>
+      <div class="spark-mini">{{trend_svg}}</div>
+    </div>
+
+    <div class="rows">{{rows_html}}</div>
+
+    <div class="forecast {{forecast_class}}">
+      <div class="forecast-label">调价预测</div>
+      <div class="forecast-text">{{forecast_text}}</div>
+    </div>
+
+    <div class="advice">
+      <div class="advice-head">{{advice_headline}}</div>
+      <div class="advice-body">{{advice_body}}</div>
+      <div class="advice-save">{{advice_saving_summary}}</div>
+      <div class="advice-tags">{{advice_tags_html}}</div>
+    </div>
+
+    <div class="cd">
+      <div class="stamp-frame">
+        <div class="cd-icon">
+          <svg viewBox="0 0 80 86" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="#8a5a2c" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="8" y="16" width="64" height="62" rx="10" fill="#fff7e6"/>
+            <path d="M8 34 H72"/>
+            <path d="M24 8 V22 M56 8 V22" stroke="#c9562c" stroke-width="5"/>
+            <path d="M22 50 h10 M34 50 h10 M46 50 h10 M22 64 h10 M34 64 h10" stroke-width="3"/>
+            <circle cx="58" cy="63" r="7" fill="#c9562c" stroke="none" opacity=".85"/>
+          </svg>
+        </div>
+        <div class="cd-text">
+          <div class="cd-line1">{{cd_line1}}</div>
+          <div class="cd-row2">
+            <div class="cd-line2">{{cd_line2}}</div>
+            <div class="cd-days">
+              <span class="cd-num">{{cd_days}}</span>
+              <span class="cd-unit">{{cd_unit}}</span>
+            </div>
+            <div class="cd-bar"><div class="cd-bar-fill" style="width: {{cd_bar_pct}}%"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

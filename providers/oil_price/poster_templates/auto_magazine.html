@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FUEL WATCH 油价特辑</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{margin:0;padding:0;overflow:hidden}
+body{min-height:100vh;display:grid;place-items:center;background:#090909;font-family:"Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+.poster{width:min(100vw,calc(100vh * 9/16));aspect-ratio:9/16;overflow:hidden;position:relative;container-type:inline-size;background:#111214;color:#f2efe8;padding:4.6cqw 5.2cqw 3.8cqw;display:flex;flex-direction:column}
+.noise{position:absolute;inset:0;opacity:.16;background-image:radial-gradient(#fff .6cqw,transparent .7cqw);background-size:5cqw 5cqw;mix-blend-mode:overlay}
+.glow{position:absolute;width:70cqw;height:70cqw;border-radius:50%;background:radial-gradient(circle,rgba(255,77,46,.22),transparent 65%);right:-28cqw;top:-20cqw}
+header{position:relative;z-index:2;flex:0 0 auto;border-top:.5cqw solid #f2efe8;border-bottom:.18cqw solid rgba(255,255,255,.28);padding:1.6cqw 0;display:flex;justify-content:space-between;align-items:flex-end;gap:2cqw}
+.logo{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-weight:900;font-size:5.6cqw;letter-spacing:.08em;line-height:.9}
+.logo small{display:block;font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:2.5cqw;letter-spacing:.32em;color:#a7a29a;margin-top:1cqw;font-weight:700}
+.issue{text-align:right;font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:2.7cqw;color:#a7a29a;line-height:1.4;max-width:52cqw}
+.issue b{color:#ff5a3c;font-size:3.6cqw;letter-spacing:.04em}
+.hero{position:relative;z-index:2;flex:0 0 auto;margin-top:2.8cqw}
+.kicker{color:#ff5a3c;font-weight:900;letter-spacing:.14em;font-size:3cqw;text-transform:uppercase}
+h1{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-weight:900;font-size:10.2cqw;line-height:.92;letter-spacing:-.02em;margin-top:1.2cqw;text-transform:uppercase}
+h1 .outline{color:transparent;-webkit-text-stroke:.22cqw #f2efe8}
+.zh{font-size:4.7cqw;font-weight:900;margin-top:1.4cqw;letter-spacing:.03em}.zh em{font-style:normal;color:#ff5a3c}
+.car{position:relative;z-index:1;margin:1cqw -5.2cqw 0;height:11.5cqw;opacity:.95;flex:0 0 auto}
+.car svg{width:100%;height:100%}
+.metric-row{position:relative;z-index:2;flex:0 0 auto;display:grid;grid-template-columns:1.15fr .85fr;gap:2cqw;margin-top:1.8cqw}
+.metric{border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.05);padding:2.1cqw 2.4cqw;border-radius:1.2cqw;min-width:0}
+.metric .lab{font-size:2.55cqw;color:#aaa49b}.metric .big{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-weight:900;font-size:7.2cqw;line-height:.95;margin-top:.6cqw;color:#ff5a3c;word-break:break-word}.metric .big small{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:2.6cqw;color:#ddd6ca;margin-left:1cqw}
+.metric.alt .big{color:#f2efe8;font-size:4.6cqw;line-height:1.1}.metric.alt .big span{color:#aaa49b;font-size:2.8cqw}
+.table{position:relative;z-index:2;flex:0 0 auto;margin-top:2cqw;border-top:.35cqw solid #f2efe8}
+.row{display:grid;grid-template-columns:1.1fr 1fr .9fr;align-items:center;gap:1cqw;padding:1.55cqw 0;border-bottom:.14cqw solid rgba(255,255,255,.18)}
+.fuel{font-weight:900;font-size:3.3cqw;min-width:0}.fuel span{display:block;font-size:2.35cqw;color:#8f8a82;font-weight:500;margin-top:.4cqw}
+.price{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:4.3cqw;font-weight:800;white-space:nowrap}.price small{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:2.3cqw;color:#8f8a82}
+.cut{text-align:right;font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:3.5cqw;font-weight:900;color:#62e69a;white-space:nowrap}
+.cut.tone-up{color:#ff6b4a}.cut.tone-flat{color:#ffc857}.cut.tone-official{color:#8ec5ff}.cut.tone-neutral{color:#8f8a82}
+.empty-card{padding:4cqw 0;text-align:center;color:#8f8a82;font-size:3cqw;border-bottom:.14cqw solid rgba(255,255,255,.18)}
+.advice{position:relative;z-index:2;flex:0 0 auto;margin-top:2.2cqw;background:#f2efe8;color:#111214;padding:2.4cqw 3cqw;border-radius:1.4cqw}
+.advice h2{font-size:4.1cqw;font-weight:900;display:flex;justify-content:space-between;align-items:center;gap:2cqw}.advice h2 span{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;color:#ff5a3c;font-size:3.2cqw;letter-spacing:.1em}
+.advice p{font-size:2.75cqw;line-height:1.5;margin-top:.9cqw;font-weight:500}.advice b{font-weight:900}
+.chips{display:flex;gap:1.4cqw;flex-wrap:wrap;margin-top:1.3cqw}.chips span{border:.18cqw solid #111214;border-radius:999px;padding:.8cqw 1.5cqw;font-size:2.35cqw;font-weight:900}
+footer{position:relative;z-index:2;flex:0 0 auto;margin-top:auto;padding-top:1.8cqw;display:flex;justify-content:space-between;align-items:flex-end;gap:3cqw;color:#817c75;font-size:2.15cqw;line-height:1.45}
+.count{white-space:nowrap;text-align:right;color:#f2efe8;font-weight:900}.count b{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:4.4cqw;color:#ff5a3c}
+.poster.rows-5 .row{padding:1cqw 0}
+.poster.rows-5 .table{margin-top:1.4cqw}
+.poster.rows-5 .advice{margin-top:1.8cqw;padding:2cqw 2.8cqw}
+</style>
+</head>
+<body>
+<main class="poster rows-{{row_count}}">
+<div class="glow"></div><div class="noise"></div>
+<header><div class="logo">FUEL<br>WATCH<small>{{province_display}}</small></div><div class="issue"><b>{{date_slash_tight}}</b><br>{{magazine_issue_label}}<br>VOL.{{issue_no}}</div></header>
+<section class="hero">
+  <div class="kicker">{{magazine_kicker}}</div>
+  <h1>{{magazine_h1_html}}</h1>
+  <div class="zh">{{magazine_zh_html}}</div>
+</section>
+<div class="car" aria-hidden="true"><svg viewBox="0 0 900 220" fill="none"><path d="M70 150c20-42 55-58 105-62l72-48c24-16 52-24 82-24h150c48 0 88 17 122 50l54 52c72 6 123 20 153 43 12 9 18 20 18 34v20H55V164c0-6 5-11 15-14Z" fill="#24262a" stroke="#f2efe8" stroke-width="4"/><path d="M270 88l55-38c12-8 27-12 43-12h91c31 0 57 10 79 31l31 30H270Z" fill="#0d0f12" stroke="#777" stroke-width="3"/><circle cx="220" cy="168" r="39" fill="#090909" stroke="#f2efe8" stroke-width="7"/><circle cx="220" cy="168" r="14" fill="#ff5a3c"/><circle cx="690" cy="168" r="39" fill="#090909" stroke="#f2efe8" stroke-width="7"/><circle cx="690" cy="168" r="14" fill="#ff5a3c"/><path d="M92 137h80M760 132h58" stroke="#ff5a3c" stroke-width="7" stroke-linecap="round"/></svg></div>
+<section class="metric-row">
+  <div class="metric"><div class="lab">{{magazine_metric1_label}}</div><div class="big">{{per_ton_num}}<small>元/吨</small></div></div>
+  <div class="metric alt"><div class="lab">调价窗口倒计时</div><div class="big">{{magazine_metric2_html}}</div></div>
+</section>
+<section class="table">{{magazine_rows_html}}</section>
+<section class="advice">
+  <h2>编辑建议 <span>DRIVE SMART</span></h2>
+  <p>{{magazine_advice_html}}</p>
+  <div class="chips">{{advice_tags_html}}</div>
+</section>
+<footer><div>预测数据存在不确定性，最终以国家发改委公告及加油站价格为准。</div><div class="count"><b>{{magazine_count_days}}</b><br>{{magazine_count_window}}</div></footer>
+</main>
+</body>
+</html>

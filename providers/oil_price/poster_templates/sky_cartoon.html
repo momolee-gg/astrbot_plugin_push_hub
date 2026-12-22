@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{title}}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1440px; overflow: hidden; }
+  body {
+    position: relative; width: 1080px; height: 1440px; overflow: hidden;
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(180deg, #6fc9ff 0%, #9fe1ff 38%, #c9f0ff 58%, #8fd66f 78%, #64bf52 100%);
+    color: #1b3b6f;
+  }
+  .bg-layer { position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center; background-repeat: no-repeat; }
+  .deco-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+  body.has-bg .deco-layer { display: none; }
+  body.has-bg .bg-layer::after { content: ""; position: absolute; inset: 0; background: rgba(255,255,255,.1); }
+
+  .deco-sky { position: absolute; inset: 0; width: 1080px; height: 1440px; }
+  .dots {
+    position: absolute; right: 0; top: 0; width: 460px; height: 520px;
+    background-image: radial-gradient(rgba(255,255,255,.55) 3.2px, transparent 3.4px);
+    background-size: 22px 22px;
+    -webkit-mask-image: linear-gradient(215deg, #000 0%, transparent 70%);
+    mask-image: linear-gradient(215deg, #000 0%, transparent 70%);
+  }
+
+  .poster {
+    position: relative; z-index: 2; width: 1080px; height: 1440px;
+    padding: 30px 34px 32px; display: flex; flex-direction: column;
+  }
+
+  /* ===== 顶部：漫画标题 + 油滴吉祥物 ===== */
+  .header { flex: 0 0 206px; height: 206px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .title-wrap { position: relative; flex: 1 1 auto; height: 206px; display: flex; align-items: center; justify-content: center; transform: rotate(-3deg); }
+  .burst { position: absolute; left: 50%; top: 50%; width: 640px; height: 340px; transform: translate(-50%, -50%); }
+  .title {
+    position: relative; font-family: "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    font-size: 122px; font-weight: 900; line-height: 1; letter-spacing: 2px; white-space: nowrap;
+    color: #ffffff; -webkit-text-stroke: 11px #1e5fa8; paint-order: stroke fill;
+    filter: drop-shadow(0 9px 0 #16407f);
+  }
+  .title .bang { color: #ffe14d; -webkit-text-stroke: 11px #1e5fa8; margin-left: -4px; display: inline-block; transform: rotate(8deg); }
+  .mascot { flex: 0 0 196px; width: 196px; height: 224px; filter: drop-shadow(0 8px 0 rgba(22, 64, 127, .28)); }
+  .mascot svg { width: 100%; height: 100%; display: block; overflow: visible; }
+
+  .sub-row { position: relative; flex: 0 0 74px; height: 74px; display: flex; align-items: flex-start; justify-content: center; }
+  .subtitle {
+    position: relative; max-width: 100%; padding: 8px 36px 10px; background: #ffffff;
+    border: 4px solid #1e5fa8; border-radius: 26px; box-shadow: 0 6px 0 #1e5fa8;
+    font-size: 35px; font-weight: 900; color: #1e5fa8; letter-spacing: 1px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .sub-row::after {
+    content: ""; position: absolute; left: 50%; bottom: 1px; width: 20px; height: 20px;
+    background: #ffffff; border-right: 4px solid #1e5fa8; border-bottom: 4px solid #1e5fa8;
+    transform: translateX(-50%) rotate(45deg);
+  }
+
+  /* ===== 趋势路牌 + 折线 ===== */
+  body.trend-down { --sign-bg: linear-gradient(180deg, #48dc8d, #22b46a); --trend: #17945a; --trend-bright: #2fbf71; }
+  body.trend-up { --sign-bg: linear-gradient(180deg, #ff9160, #f5603a); --trend: #e0522a; --trend-bright: #ff6b4a; }
+  body.trend-flat { --sign-bg: linear-gradient(180deg, #ffd24d, #f2b100); --trend: #b88400; --trend-bright: #f5b301; }
+  body.trend-official { --sign-bg: linear-gradient(180deg, #66b6ff, #2f86f0); --trend: #2a72d4; --trend-bright: #3f9bff; }
+  body.trend-neutral { --sign-bg: linear-gradient(180deg, #a9bccf, #8298b1); --trend: #6c819a; --trend-bright: #8fa6bf; }
+
+  .trend-bar { flex: 0 0 92px; height: 92px; margin-top: 12px; display: flex; gap: 14px; }
+  .trend-sign {
+    flex: 1 1 auto; height: 92px; display: flex; align-items: center; justify-content: center; gap: 14px;
+    background: var(--sign-bg, linear-gradient(180deg, #a9bccf, #8298b1));
+    border: 4px solid #1e5fa8; border-radius: 24px; box-shadow: 0 7px 0 #1e5fa8; color: #ffffff;
+  }
+  .trend-arrow { font-size: 58px; font-weight: 900; line-height: 1; text-shadow: 0 3px 0 rgba(0,0,0,.2); }
+  .trend-label { font-size: 36px; font-weight: 900; letter-spacing: 3px; white-space: nowrap; text-shadow: 0 3px 0 rgba(0,0,0,.2); }
+  .trend-spark {
+    flex: 0 0 356px; width: 356px; height: 92px; padding: 3px 10px;
+    background: #ffffff; border: 4px solid #1e5fa8; border-radius: 24px; box-shadow: 0 7px 0 #1e5fa8;
+    display: flex; align-items: center; justify-content: center; color: var(--trend, #6c819a);
+  }
+  .trend-svg { width: 260px; height: 78px; display: block; }
+
+  /* ===== 2×2 游戏道具卡 ===== */
+  .rows { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-content: center; }
+  .row {
+    position: relative; height: 312px; min-height: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 8px; padding: 14px 16px 12px;
+    background: linear-gradient(180deg, #ffffff 0%, #eef8ff 100%);
+    border: 4px solid #1e5fa8; border-radius: 30px; box-shadow: 0 10px 0 #1e5fa8;
+    overflow: hidden;
+  }
+  .row::after {
+    content: ""; position: absolute; right: -26px; top: -26px; width: 84px; height: 84px;
+    background: radial-gradient(circle, rgba(120, 200, 255, .28), transparent 70%); border-radius: 50%;
+  }
+  .fuel-label {
+    display: inline-flex; align-items: center; gap: 8px; padding: 7px 24px 8px; border-radius: 999px;
+    font-size: 33px; font-weight: 900; line-height: 1.1; color: #ffffff; white-space: nowrap;
+    border: 3px solid #1e5fa8; box-shadow: 0 4px 0 rgba(30, 95, 168, .35); max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .fuel-label::before { content: ""; width: 16px; height: 16px; flex: 0 0 16px; background: #ffffff; border-radius: 0 50% 50% 50%; transform: rotate(45deg); }
+  .fuel-92 { background: linear-gradient(180deg, #4cd690, #22b46a); }
+  .fuel-95 { background: linear-gradient(180deg, #58a6ff, #2f83e8); }
+  .fuel-98 { background: linear-gradient(180deg, #b183f5, #8a55dd); }
+  .fuel-0 { background: linear-gradient(180deg, #ffb74d, #f0911a); }
+  .fuel-other { background: linear-gradient(180deg, #9fb3c8, #7d93ab); }
+  .price-wrap { display: flex; align-items: baseline; justify-content: center; gap: 6px; white-space: nowrap; }
+  .now { align-self: center; font-size: 22px; font-weight: 900; color: #6d8fb8; letter-spacing: 1px; }
+  .price-value {
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", "Arial Rounded MT Bold", "Microsoft YaHei", sans-serif;
+    font-size: 106px; font-weight: 900; line-height: 1.04; letter-spacing: -2px; color: #1b3b6f;
+    font-variant-numeric: tabular-nums; text-shadow: 0 4px 0 rgba(30, 95, 168, .16);
+  }
+  .price-unit { font-size: 26px; font-weight: 900; color: #54749c; }
+  .badge {
+    max-width: 96%; padding: 7px 18px 8px; border-radius: 14px; border: 3px solid #1e5fa8;
+    font-size: 24px; font-weight: 900; line-height: 1.22; color: #ffffff; text-align: center;
+    transform: rotate(-2.4deg); box-shadow: 0 4px 0 rgba(30, 95, 168, .38);
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .badge-down { background: linear-gradient(180deg, #48dc8d, #1fa862); }
+  .badge-up { background: linear-gradient(180deg, #ff8a63, #ef5a38); }
+  .badge-flat { background: linear-gradient(180deg, #ffd24d, #eaa800); }
+  .badge-official { background: linear-gradient(180deg, #66b6ff, #2f86f0); }
+  .badge-neutral { background: linear-gradient(180deg, #a9bccf, #7d93ab); }
+  .empty-card {
+    grid-column: 1 / -1; height: 240px; display: flex; align-items: center; justify-content: center;
+    background: #ffffff; border: 4px dashed #1e5fa8; border-radius: 30px;
+    font-size: 44px; font-weight: 900; color: #1e5fa8; letter-spacing: 3px;
+  }
+  body.rows-0 .rows { display: flex; align-items: center; justify-content: center; }
+  body.rows-0 .empty-card { width: 100%; }
+  body.rows-1 .rows { grid-template-columns: 1fr; }
+  body.rows-1 .row { height: 300px; }
+  body.rows-2 .row { height: 300px; }
+  body.rows-5 .row { height: 222px; gap: 4px; padding: 10px 14px 8px; }
+  body.rows-5 .fuel-label { font-size: 29px; padding: 5px 20px 6px; }
+  body.rows-5 .price-value { font-size: 80px; }
+  body.rows-5 .badge { font-size: 21px; padding: 6px 14px 7px; }
+  body.rows-5 .row:last-child {
+    grid-column: 1 / -1; height: 208px; flex-direction: row; gap: 22px; padding: 0 34px;
+  }
+  body.rows-5 .row:last-child .fuel-label { font-size: 31px; padding: 7px 24px 8px; }
+  body.rows-5 .row:last-child .price-wrap { flex: 1 1 auto; justify-content: center; }
+  body.rows-5 .row:last-child .price-value { font-size: 84px; }
+  body.rows-5 .row:last-child .badge { font-size: 22px; max-width: 250px; }
+
+  /* ===== 预测旁白气泡 ===== */
+  .forecast {
+    flex: 0 0 92px; height: 92px; margin-top: 12px; padding: 8px 22px;
+    display: flex; align-items: center; gap: 14px;
+    background: #fffbe0; border: 4px solid #1e5fa8; border-radius: 24px; box-shadow: 0 8px 0 #1e5fa8;
+  }
+  .forecast-icon { flex: 0 0 52px; width: 52px; height: 52px; }
+  .forecast-icon svg { width: 100%; height: 100%; display: block; }
+  .forecast-text {
+    flex: 1 1 auto; min-width: 0; font-size: 29px; font-weight: 900; line-height: 1.3; color: #23456f;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  body.fc-up .forecast { background: #fff0e4; }
+  body.fc-down .forecast { background: #edfff4; }
+  body.fc-official .forecast { background: #eaf4ff; }
+
+  /* ===== 加油建议卡 ===== */
+  .advice {
+    flex: 0 0 178px; height: 178px; margin-top: 10px; padding: 10px 22px;
+    display: flex; flex-direction: column; justify-content: center; gap: 2px;
+    background: #ffffff; border: 4px solid #1e5fa8; border-radius: 24px; box-shadow: 0 6px 0 #1e5fa8;
+  }
+  .advice-head {
+    align-self: flex-start; display: inline-flex; align-items: center; gap: 8px;
+    padding: 2px 14px 3px; border-radius: 999px; background: #1e5fa8; color: #ffffff;
+    font-size: 23px; font-weight: 900; line-height: 1.25; letter-spacing: 1px; white-space: nowrap;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .advice-head::before { content: "★"; color: #ffe14d; font-size: 18px; }
+  .advice-body { font-size: 20px; font-weight: 800; line-height: 1.35; color: #23456f; }
+  .advice-body b { color: #12864f; font-weight: 900; }
+  .advice-save { font-size: 18px; font-weight: 900; line-height: 1.3; color: #d97706; }
+  .advice-save:empty { display: none; }
+  .advice-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+  .advice-tags:empty { display: none; }
+  .advice-tags span {
+    padding: 1px 11px 2px; border-radius: 999px; background: #eaf4ff; border: 2px solid #9cc4f0;
+    font-size: 15px; font-weight: 900; line-height: 1.3; color: #1e5fa8; white-space: nowrap;
+  }
+  body.no-advice .advice { display: none; }
+
+  /* ===== 倒计时关卡条 ===== */
+  .cd {
+    flex: 0 0 140px; height: 140px; margin-top: 12px; padding: 0 22px;
+    display: flex; align-items: center; gap: 16px;
+    background: #ffffff; border: 4px solid #1e5fa8; border-radius: 26px; box-shadow: 0 8px 0 #1e5fa8;
+  }
+  .cd-icon { flex: 0 0 74px; width: 74px; height: 74px; }
+  .cd-icon svg { width: 100%; height: 100%; display: block; }
+  .cd-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .cd-line1 { font-size: 31px; font-weight: 900; color: #1e5fa8; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cd-row2 { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .cd-line2 { flex: 0 1 auto; min-width: 0; font-size: 24px; font-weight: 800; color: #4f7cb5; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cd-line2:empty { display: none; }
+  .cd-days {
+    flex: 0 0 auto; width: 90px; height: 90px; border-radius: 50%;
+    background: linear-gradient(180deg, #ffe36a, #ffb21f);
+    border: 4px solid #1e5fa8; box-shadow: 0 4px 0 #1e5fa8;
+    display: flex; align-items: center; justify-content: center; position: relative;
+  }
+  .cd-num { font-size: 50px; font-weight: 900; line-height: 1; color: #1b4f9c; font-variant-numeric: tabular-nums; }
+  .cd-unit { font-size: 20px; font-weight: 900; color: #1b4f9c; align-self: flex-end; margin: 0 0 18px -2px; }
+  .cd-bar { flex: 1 1 120px; min-width: 90px; height: 20px; border: 3px solid #1e5fa8; border-radius: 999px; background: #dcefff; overflow: hidden; box-shadow: inset 0 2px 0 rgba(30, 95, 168, .14); }
+  .cd-bar-fill { width: 0; height: 100%; background: repeating-linear-gradient(115deg, #48dc8d 0 14px, #34c97a 14px 28px); border-radius: 999px; }
+  body.no-days .cd-days, body.no-days .cd-bar { display: none; }
+  body.no-days .cd-line1 { font-size: 36px; }
+
+  /* ===== 有加油建议时压缩版式，避免 1080x1440 裁切 ===== */
+  body.has-advice .header { flex-basis: 150px; height: 150px; }
+  body.has-advice .title-wrap { height: 150px; }
+  body.has-advice .burst { width: 480px; height: 255px; }
+  body.has-advice .title { font-size: 92px; -webkit-text-stroke: 9px #1e5fa8; filter: drop-shadow(0 7px 0 #16407f); }
+  body.has-advice .title .bang { -webkit-text-stroke: 9px #1e5fa8; }
+  body.has-advice .mascot { flex-basis: 150px; width: 150px; height: 172px; }
+  body.has-advice .sub-row { flex-basis: 56px; height: 56px; }
+  body.has-advice .subtitle { font-size: 28px; padding: 5px 28px 7px; border-width: 3px; border-radius: 20px; box-shadow: 0 5px 0 #1e5fa8; }
+  body.has-advice .sub-row::after { width: 14px; height: 14px; border-width: 3px; }
+  body.has-advice .trend-bar { flex-basis: 72px; height: 72px; margin-top: 10px; gap: 12px; }
+  body.has-advice .trend-sign { height: 72px; border-width: 3px; border-radius: 20px; box-shadow: 0 6px 0 #1e5fa8; gap: 10px; }
+  body.has-advice .trend-arrow { font-size: 44px; }
+  body.has-advice .trend-label { font-size: 28px; letter-spacing: 2px; }
+  body.has-advice .trend-spark { flex-basis: 300px; width: 300px; height: 72px; border-width: 3px; border-radius: 20px; box-shadow: 0 6px 0 #1e5fa8; }
+  body.has-advice .trend-svg { width: 210px; height: 62px; }
+  body.has-advice .row { height: 300px; padding: 10px 14px 8px; }
+  body.has-advice .fuel-label { font-size: 30px; padding: 5px 20px 6px; }
+  body.has-advice .price-value { font-size: 96px; }
+  body.has-advice .badge { font-size: 22px; padding: 6px 14px 7px; }
+  body.has-advice.rows-1 .row, body.has-advice.rows-2 .row { height: 290px; }
+  body.has-advice.rows-5 .row { height: 204px; gap: 2px; padding: 8px 14px 6px; }
+  body.has-advice.rows-5 .fuel-label { font-size: 26px; padding: 4px 18px 5px; }
+  body.has-advice.rows-5 .price-value { font-size: 66px; }
+  body.has-advice.rows-5 .badge { font-size: 18px; padding: 5px 10px 6px; }
+  body.has-advice.rows-5 .row:last-child { height: 190px; gap: 18px; padding: 0 26px; }
+  body.has-advice.rows-5 .row:last-child .price-value { font-size: 76px; }
+  body.has-advice.rows-5 .row:last-child .badge { font-size: 19px; }
+  body.has-advice .forecast { flex-basis: 72px; height: 72px; margin-top: 10px; padding: 6px 18px; border-width: 3px; border-radius: 20px; box-shadow: 0 6px 0 #1e5fa8; }
+  body.has-advice .forecast-icon { flex-basis: 42px; width: 42px; height: 42px; }
+  body.has-advice .forecast-text { font-size: 24px; line-height: 1.25; }
+  body.has-advice .cd { flex-basis: 122px; height: 122px; margin-top: 10px; padding: 0 18px; gap: 14px; border-width: 3px; border-radius: 22px; box-shadow: 0 6px 0 #1e5fa8; }
+  body.has-advice .cd-icon { flex-basis: 60px; width: 60px; height: 60px; }
+  body.has-advice .cd-line1 { font-size: 26px; }
+  body.has-advice .cd-line2 { font-size: 21px; }
+  body.has-advice .cd-days { width: 74px; height: 74px; border-width: 3px; box-shadow: 0 3px 0 #1e5fa8; }
+  body.has-advice .cd-num { font-size: 42px; }
+  body.has-advice .cd-unit { font-size: 17px; margin: 0 0 14px -2px; }
+  body.has-advice .cd-bar { height: 16px; border-width: 2.5px; }
+</style>
+</head>
+<body class="{{bg_class}} {{style_key}} rows-{{row_count}} trend-{{trend_kind}} {{cd_has_days}} {{advice_class}}">
+  <div class="bg-layer" style="{{bg_layer_style}}"></div>
+  <div class="deco-layer">
+    <div class="dots"></div>
+    <svg class="deco-sky" viewBox="0 0 1080 1440" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <!-- 太阳 -->
+      <circle cx="940" cy="96" r="76" fill="#fff4b0" opacity=".92"/>
+      <circle cx="940" cy="96" r="56" fill="#ffe36a"/>
+      <!-- 彩虹弧 -->
+      <g fill="none" stroke-width="16" opacity=".55" stroke-linecap="round">
+        <path d="M-40 430 C 120 210, 420 180, 620 360" stroke="#ff8a7a"/>
+        <path d="M-40 462 C 122 248, 412 218, 600 388" stroke="#ffd25e"/>
+        <path d="M-40 494 C 124 286, 404 256, 580 416" stroke="#7be0a8"/>
+        <path d="M-40 526 C 126 324, 396 294, 560 444" stroke="#7cc4ff"/>
+      </g>
+      <!-- 云朵 -->
+      <g fill="#ffffff" opacity=".92">
+        <ellipse cx="104" cy="486" rx="74" ry="34"/><ellipse cx="160" cy="470" rx="54" ry="30"/><ellipse cx="56" cy="474" rx="44" ry="26"/>
+        <ellipse cx="986" cy="500" rx="82" ry="34"/><ellipse cx="922" cy="486" rx="54" ry="28"/><ellipse cx="1040" cy="484" rx="44" ry="24"/>
+        <ellipse cx="520" cy="132" rx="58" ry="24" opacity=".7"/><ellipse cx="566" cy="122" rx="36" ry="18" opacity=".7"/>
+        <ellipse cx="150" cy="180" rx="52" ry="22" opacity=".65"/><ellipse cx="106" cy="170" rx="32" ry="16" opacity=".65"/>
+      </g>
+      <!-- 草坡与公路 -->
+      <path d="M0 1230 C 180 1170, 360 1180, 540 1224 C 720 1268, 900 1260, 1080 1204 L 1080 1440 L 0 1440 Z" fill="#7fd35f"/>
+      <path d="M0 1320 C 220 1270, 430 1296, 640 1334 C 820 1366, 960 1352, 1080 1318 L 1080 1440 L 0 1440 Z" fill="#5dbb4a"/>
+      <path d="M-40 1440 C 180 1330, 330 1300, 512 1296 C 706 1292, 840 1216, 1120 1196 L 1120 1290 C 880 1304, 760 1384, 590 1390 C 420 1396, 240 1384, 90 1440 Z" fill="#586a83"/>
+      <path d="M-40 1440 C 180 1330, 330 1300, 512 1296 C 706 1292, 840 1216, 1120 1196" fill="none" stroke="#ffffff" stroke-width="7" stroke-dasharray="30 26" stroke-linecap="round" opacity=".9"/>
+      <!-- 小树 -->
+      <g>
+        <rect x="96" y="1178" width="12" height="42" rx="5" fill="#8a5a2b"/>
+        <circle cx="102" cy="1164" r="34" fill="#4cae4a"/><circle cx="78" cy="1180" r="24" fill="#5cc157"/><circle cx="126" cy="1180" r="24" fill="#43a044"/>
+        <rect x="964" y="1196" width="12" height="42" rx="5" fill="#8a5a2b"/>
+        <circle cx="970" cy="1182" r="34" fill="#4cae4a"/><circle cx="946" cy="1198" r="24" fill="#5cc157"/><circle cx="994" cy="1198" r="24" fill="#43a044"/>
+      </g>
+    </svg>
+  </div>
+  <div class="poster" data-province="{{province}}">
+    <div class="header">
+      <div class="title-wrap">
+        <svg class="burst" viewBox="0 0 640 340" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <polygon points="320,10 368.1,50.2 440,31.4 451.5,82.3 527.8,90 499.7,137.9 560,170 499.7,202.1 527.8,250 451.5,257.7 440,308.6 368.1,289.8 320,330 271.9,289.8 200,308.6 188.5,257.7 112.2,250 140.3,202.1 80,170 140.3,137.9 112.2,90 188.5,82.3 200,31.4 271.9,50.2"
+            fill="#ffe14d" stroke="#1e5fa8" stroke-width="7" stroke-linejoin="round"/>
+        </svg>
+        <h1 class="title">{{title}}<span class="bang">!</span></h1>
+      </div>
+      <div class="mascot">
+        <svg viewBox="0 0 200 230" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="mascotOil" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#ffe98a"/><stop offset="0.55" stop-color="#ffc23d"/><stop offset="1" stop-color="#ff8a1f"/>
+            </linearGradient>
+          </defs>
+          <path d="M100 22 C 100 22, 164 96, 164 148 a 64 64 0 1 1 -128 0 C 36 96, 100 22, 100 22 Z" fill="url(#mascotOil)" stroke="#1e5fa8" stroke-width="7"/>
+          <ellipse cx="68" cy="138" rx="12" ry="20" fill="#ffffff" opacity=".5" transform="rotate(-18 68 138)"/>
+          <circle cx="78" cy="146" r="15" fill="#ffffff" stroke="#1e5fa8" stroke-width="4"/>
+          <circle cx="122" cy="146" r="15" fill="#ffffff" stroke="#1e5fa8" stroke-width="4"/>
+          <circle cx="82" cy="149" r="7" fill="#16345f"/><circle cx="118" cy="149" r="7" fill="#16345f"/>
+          <circle cx="84.5" cy="146" r="2.6" fill="#ffffff"/><circle cx="120.5" cy="146" r="2.6" fill="#ffffff"/>
+          <path d="M86 174 Q 100 188 114 174" fill="none" stroke="#1e5fa8" stroke-width="5" stroke-linecap="round"/>
+          <ellipse cx="56" cy="168" rx="9" ry="6" fill="#ff8a7a" opacity=".6"/><ellipse cx="144" cy="168" rx="9" ry="6" fill="#ff8a7a" opacity=".6"/>
+          <path d="M42 178 Q 16 160 22 132" fill="none" stroke="#1e5fa8" stroke-width="7" stroke-linecap="round"/>
+          <path d="M158 178 Q 184 160 178 132" fill="none" stroke="#1e5fa8" stroke-width="7" stroke-linecap="round"/>
+          <g transform="rotate(6 100 44)">
+            <rect x="46" y="8" width="108" height="64" rx="16" fill="var(--trend-bright, #2fbf71)" stroke="#1e5fa8" stroke-width="6"/>
+            <text x="100" y="52" text-anchor="middle" font-size="42" font-weight="900" fill="#ffffff" font-family="Noto Sans CJK SC, Noto Sans SC, sans-serif">{{trend_arrow}}</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+    <div class="sub-row"><div class="subtitle">{{subtitle}}</div></div>
+
+    <div class="trend-bar">
+      <div class="trend-sign">
+        <span class="trend-arrow">{{trend_arrow}}</span>
+        <span class="trend-label">{{trend_label}}</span>
+      </div>
+      <div class="trend-spark">{{trend_svg}}</div>
+    </div>
+
+    <div class="rows">{{rows_html}}</div>
+
+    <div class="forecast {{forecast_class}}">
+      <div class="forecast-icon">{{bolt_svg}}</div>
+      <div class="forecast-text">{{forecast_text}}</div>
+    </div>
+
+    <div class="advice">
+      <div class="advice-head">{{advice_headline}}</div>
+      <div class="advice-body">{{advice_body}}</div>
+      <div class="advice-save">{{advice_saving_summary}}</div>
+      <div class="advice-tags">{{advice_tags_html}}</div>
+    </div>
+
+    <div class="cd">
+      <div class="cd-icon">{{calendar_svg}}</div>
+      <div class="cd-text">
+        <div class="cd-line1">{{cd_line1}}</div>
+        <div class="cd-row2">
+          <div class="cd-line2">{{cd_line2}}</div>
+          <div class="cd-days">
+            <span class="cd-num">{{cd_days}}</span>
+            <span class="cd-unit">{{cd_unit}}</span>
+          </div>
+          <div class="cd-bar"><div class="cd-bar-fill" style="width: {{cd_bar_pct}}%"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

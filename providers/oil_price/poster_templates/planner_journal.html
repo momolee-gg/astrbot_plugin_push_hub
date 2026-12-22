@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>油价省钱手账</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{margin:0;padding:0;overflow:hidden}
+body{min-height:100vh;display:grid;place-items:center;background:#241f22;font-family:"Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+.poster{width:min(100vw,calc(100vh * 9/16));aspect-ratio:9/16;overflow:hidden;position:relative;container-type:inline-size;background:#fff8ef;color:#382b2b;padding:5.4cqw 5cqw 4.4cqw;display:flex;flex-direction:column;background-image:radial-gradient(#f1d9d1 1.1cqw,transparent 1.1cqw);background-size:7cqw 7cqw}
+.tape{position:absolute;width:24cqw;height:6cqw;background:rgba(255,196,91,.62);border-left:.2cqw dashed rgba(139,91,28,.25);border-right:.2cqw dashed rgba(139,91,28,.25);top:2.4cqw;left:8cqw;transform:rotate(-7deg)}
+.tape.r{left:auto;right:7cqw;top:4.2cqw;background:rgba(255,133,162,.45);transform:rotate(8deg)}
+header{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:center;margin-top:2.2cqw;gap:2cqw}
+.pill{background:#ff6f91;color:white;border:.28cqw solid #382b2b;border-radius:999px;padding:1.4cqw 2.5cqw;font-weight:900;font-size:3.1cqw;box-shadow:.55cqw .55cqw 0 #382b2b;white-space:nowrap}
+.date{font-weight:900;font-size:2.9cqw;color:#8b6a6a;text-align:right;max-width:62cqw;line-height:1.3}
+.hero{position:relative;z-index:2;margin-top:4.6cqw}
+.title{font-family:"Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif;font-weight:900;font-size:10.8cqw;line-height:1.06;letter-spacing:.01em}
+.title .hl{background:linear-gradient(transparent 58%,#ffe36e 58%);padding:0 .8cqw}
+.title .pink{color:#ff4f7b}
+.note{margin-top:2.3cqw;display:inline-block;max-width:100%;background:#fff;border:.25cqw solid #382b2b;border-radius:2cqw;padding:1.8cqw 2.3cqw;font-size:3.2cqw;font-weight:700;line-height:1.45;box-shadow:.55cqw .55cqw 0 #ffd1dc;transform:rotate(-1deg)}
+.grid{position:relative;z-index:2;margin-top:3.8cqw;display:grid;grid-template-columns:1fr 1fr;gap:2.2cqw}
+.card{background:#fff;border:.28cqw solid #382b2b;border-radius:2.6cqw;padding:2.5cqw 2.5cqw 2.2cqw;box-shadow:.65cqw .65cqw 0 #382b2b;position:relative;min-width:0}
+.card:last-child:nth-child(odd){grid-column:1 / -1}
+.card:after{content:"";position:absolute;right:1.8cqw;top:1.8cqw;width:3.2cqw;height:3.2cqw;border-radius:50%;background:#e9f8c8;border:.22cqw solid #382b2b}
+.name{font-weight:900;font-size:3.7cqw;line-height:1.15}.name span{font-size:2.5cqw;color:#927777;display:block;margin-top:.4cqw}
+.price{font-size:6.2cqw;font-weight:900;line-height:1;margin-top:2cqw;font-family:Arial,sans-serif}.price small{font-size:2.5cqw;font-weight:700;color:#8b6a6a}
+.trend-chip{display:inline-block;margin-top:1.6cqw;border:.22cqw solid #2f7d32;color:#23702b;background:#dcf7c7;border-radius:999px;padding:.8cqw 1.5cqw;font-size:2.65cqw;font-weight:900;max-width:100%}
+.trend-chip.tone-up{background:#ffe0d8;border-color:#c0432a;color:#b23a22}
+.trend-chip.tone-flat{background:#fff0c2;border-color:#a5761f;color:#8a6216}
+.trend-chip.tone-official{background:#dfeaff;border-color:#2c5fa8;color:#1f4f96}
+.trend-chip.tone-neutral{background:#f0ebe8;border-color:#9a8b85;color:#7c6c66}
+.tip{position:relative;z-index:2;margin-top:3.5cqw;background:#ffe36e;border:.3cqw solid #382b2b;border-radius:2.8cqw;padding:3.1cqw 3.2cqw;box-shadow:.8cqw .8cqw 0 #382b2b;transform:rotate(.5deg)}
+.tip h2{font-size:5cqw;font-weight:900;display:flex;gap:1.3cqw;align-items:center}
+.tip p{font-size:3.05cqw;line-height:1.58;margin-top:1.3cqw;font-weight:700}
+.save{display:flex;gap:1.4cqw;flex-wrap:wrap;margin-top:2cqw}.save:empty{display:none}
+.save span{background:#fff;border:.22cqw solid #382b2b;border-radius:999px;padding:1cqw 1.7cqw;font-size:2.65cqw;font-weight:900}
+.count{margin-top:2.6cqw;display:flex;align-items:center;justify-content:space-between;gap:2cqw;background:#382b2b;color:#fff7e8;border-radius:2.2cqw;padding:2.3cqw 2.8cqw}
+.count b{font-family:Arial,sans-serif;font-size:5.8cqw;color:#ffe36e;white-space:nowrap}.count span{font-size:2.9cqw;font-weight:700}
+footer{margin-top:auto;padding-top:2.4cqw;font-size:2.35cqw;line-height:1.45;color:#8b6a6a;position:relative;z-index:2}
+.arrow{position:absolute;right:6cqw;top:25cqw;width:13cqw;height:13cqw;border-right:.8cqw solid #ff4f7b;border-bottom:.8cqw solid #ff4f7b;transform:rotate(-24deg);border-radius:0 0 1.2cqw 0;opacity:.75}
+.arrow:after{content:"";position:absolute;right:-1.1cqw;bottom:-1.1cqw;width:3cqw;height:3cqw;border-right:.8cqw solid #ff4f7b;border-bottom:.8cqw solid #ff4f7b;transform:rotate(-45deg)}
+.empty-card{grid-column:1 / -1;background:#fff;border:.28cqw dashed #382b2b;border-radius:2.6cqw;padding:4cqw;text-align:center;font-weight:900;font-size:3.2cqw;color:#8b6a6a}
+.poster.rows-5 .grid{gap:1.6cqw}
+.poster.rows-5 .card{padding:1.8cqw 2cqw 1.5cqw}
+.poster.rows-5 .name{font-size:3.2cqw}.poster.rows-5 .name span{font-size:2.1cqw;margin-top:.2cqw}
+.poster.rows-5 .price{font-size:4.9cqw;margin-top:1.1cqw}
+.poster.rows-5 .trend-chip{margin-top:1cqw;padding:.6cqw 1.2cqw;font-size:2.3cqw}
+.poster.rows-5 .title{font-size:9.8cqw}
+.poster.rows-5 .tip{margin-top:2.4cqw;padding:2.3cqw 2.6cqw}
+.poster.rows-5 .tip h2{font-size:4.4cqw}
+.poster.rows-5 .tip p{font-size:2.8cqw;line-height:1.5;margin-top:.9cqw}
+.poster.rows-5 .save{margin-top:1.4cqw;gap:1cqw}
+.poster.rows-5 .save span{font-size:2.3cqw;padding:.75cqw 1.3cqw}
+.poster.rows-5 .count{margin-top:1.7cqw;padding:1.7cqw 2.4cqw}
+.poster.rows-5 .count b{font-size:5cqw}
+.poster.rows-5 footer{padding-top:1.5cqw}
+</style>
+</head>
+<body>
+<main class="poster rows-{{row_count}}">
+<div class="tape"></div><div class="tape r"></div><div class="arrow"></div>
+<header><div class="pill">省钱小本本</div><div class="date">{{province_display}} · {{date_md}}</div></header>
+<section class="hero">
+  <div class="title">{{planner_title_html}}</div>
+  <div class="note">{{planner_note}}</div>
+</section>
+<section class="grid">{{planner_cards_html}}</section>
+<section class="tip">
+  <h2>我的加油计划</h2>
+  <p>{{advice_body_html}}</p>
+  <div class="save">{{advice_savings_html}}</div>
+</section>
+<div class="count"><span>距离调价窗口还有</span><b>{{days_text}}</b></div>
+<footer>预测幅度仅供参考，实际以国家发改委公告及加油站挂牌价为准。</footer>
+</main>
+</body>
+</html>

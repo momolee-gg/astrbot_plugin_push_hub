@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>通勤加油提醒插画海报</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{margin:0;padding:0;overflow:hidden}
+body{min-height:100vh;display:grid;place-items:center;background:#203040;font-family:"Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+.poster{width:min(100vw,calc(100vh * 9/16));aspect-ratio:9/16;overflow:hidden;position:relative;container-type:inline-size;background:linear-gradient(#bfe7ff 0%,#eaf7ff 31%,#fff4d8 31%,#fff4d8 100%);color:#17324d;display:flex;flex-direction:column}
+.scene{position:relative;height:31cqw;overflow:hidden;flex:0 0 auto}
+.sun{position:absolute;width:13cqw;height:13cqw;border-radius:50%;background:#ffd45e;right:9cqw;top:5cqw;box-shadow:0 0 0 2cqw rgba(255,212,94,.25)}
+.cloud{position:absolute;background:white;border-radius:999px;opacity:.9}.c1{width:18cqw;height:5cqw;left:8cqw;top:7cqw}.c1:before,.c1:after{content:"";position:absolute;background:white;border-radius:50%}.c1:before{width:7cqw;height:7cqw;left:3cqw;top:-3.2cqw}.c1:after{width:5cqw;height:5cqw;right:3cqw;top:-2.2cqw}.c2{width:13cqw;height:4cqw;left:55cqw;top:13cqw}
+.skyline{position:absolute;left:0;right:0;bottom:8cqw;height:13cqw;display:flex;align-items:flex-end;gap:1.2cqw;padding:0 5cqw}.b{background:#7fb2d7;border-radius:1cqw 1cqw 0 0;opacity:.75}.b1{width:9cqw;height:8cqw}.b2{width:12cqw;height:13cqw}.b3{width:8cqw;height:10cqw}.b4{width:14cqw;height:15cqw}.b5{width:10cqw;height:7cqw}.b6{width:12cqw;height:11cqw}
+.road{position:absolute;left:-10%;right:-10%;bottom:-8cqw;height:18cqw;background:#405166;transform:skewY(-2deg);border-top:.8cqw solid #fff}
+.road:after{content:"";position:absolute;left:0;right:0;top:8cqw;height:.8cqw;background:repeating-linear-gradient(90deg,#ffd45e 0 8cqw,transparent 8cqw 15cqw)}
+.car{position:absolute;width:31cqw;right:12cqw;bottom:2.5cqw;z-index:3}
+header{position:absolute;z-index:5;left:5.2cqw;top:4.5cqw;right:5.2cqw;display:flex;justify-content:space-between;align-items:center;gap:2cqw}
+.pill{background:#17324d;color:white;border-radius:999px;padding:1.4cqw 2.5cqw;font-size:2.9cqw;font-weight:900;white-space:nowrap}.date{background:rgba(255,255,255,.75);border:.18cqw solid rgba(23,50,77,.18);border-radius:999px;padding:1.2cqw 2cqw;font-size:2.7cqw;font-weight:900;max-width:58cqw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.content{position:relative;z-index:4;margin:-2cqw 4.8cqw 0;background:rgba(255,255,255,.92);border:.25cqw solid #17324d;border-radius:3.4cqw;padding:3.6cqw 3.4cqw;box-shadow:0 1cqw 0 #17324d}
+h1{font-weight:900;font-size:8.1cqw;line-height:1.12;letter-spacing:0}.green{color:#0f9d58}.hot{color:#d9482b}.sub{font-size:3.05cqw;line-height:1.55;color:#52677c;margin-top:1.5cqw;font-weight:700}
+.prices{display:grid;grid-template-columns:repeat(4,1fr);gap:1.5cqw;margin-top:2.8cqw}
+.poster.rows-1 .prices{grid-template-columns:1fr}
+.poster.rows-2 .prices{grid-template-columns:repeat(2,1fr)}
+.poster.rows-3 .prices{grid-template-columns:repeat(3,1fr)}
+.poster.rows-5 .prices{grid-template-columns:repeat(5,1fr);gap:1cqw}
+.fuel{border:.22cqw solid #d7e2ec;border-radius:2cqw;background:#f6fbff;padding:2cqw 1.2cqw;text-align:center;min-width:0}
+.fuel b{display:block;font-size:2.9cqw}.fuel strong{display:block;font-family:Arial,sans-serif;font-size:3.7cqw;margin-top:1cqw}.fuel span{display:inline-block;margin-top:1cqw;color:#0f8a49;background:#e2f8ea;border-radius:999px;padding:.55cqw 1.1cqw;font-size:2.25cqw;font-weight:900;white-space:nowrap}
+.fuel span.tone-up{color:#b23a22;background:#ffe3da}.fuel span.tone-flat{color:#8a6216;background:#fff3cf}.fuel span.tone-official{color:#1f4f96;background:#e3efff}.fuel span.tone-neutral{color:#61758a;background:#eef2f7}
+.poster.rows-5 .fuel{padding:1.7cqw .6cqw}.poster.rows-5 .fuel b{font-size:2.5cqw}.poster.rows-5 .fuel strong{font-size:3.1cqw}.poster.rows-5 .fuel span{font-size:1.95cqw;padding:.4cqw .5cqw}
+.empty-card{grid-column:1 / -1;border:.22cqw dashed #b9cbdc;border-radius:2cqw;background:#f6fbff;padding:3cqw;text-align:center;color:#61758a;font-weight:700;font-size:2.9cqw}
+.advice{margin:2.6cqw 4.8cqw 0;background:#ffd45e;border:.25cqw solid #17324d;border-radius:2.8cqw;padding:2.8cqw 3.1cqw;box-shadow:.8cqw .8cqw 0 #17324d}
+.advice h2{font-size:4.1cqw;font-weight:900}.advice p{font-size:2.95cqw;line-height:1.55;margin-top:1.1cqw;font-weight:700}.advice p b{font-weight:900}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:1.7cqw;margin-top:1.9cqw}.row2 div{background:white;border:.2cqw solid #17324d;border-radius:1.8cqw;padding:1.8cqw;font-size:2.65cqw;line-height:1.45;font-weight:700}
+.bottom{margin:2.4cqw 4.8cqw 0;display:flex;align-items:center;justify-content:space-between;gap:2cqw;background:#17324d;color:white;border-radius:2.2cqw;padding:2.2cqw 2.8cqw}.bottom span{font-size:2.8cqw}.bottom b{font-size:4.4cqw;color:#ffd45e;white-space:nowrap}
+footer{margin:auto 5.2cqw 3.8cqw;padding-top:2.2cqw;font-size:2.3cqw;line-height:1.45;color:#60758a}
+</style>
+</head>
+<body>
+<main class="poster rows-{{row_count}}">
+<div class="scene">
+  <div class="sun"></div><div class="cloud c1"></div><div class="cloud c2"></div>
+  <div class="skyline"><i class="b b1"></i><i class="b b2"></i><i class="b b3"></i><i class="b b4"></i><i class="b b5"></i><i class="b b6"></i></div>
+  <div class="road"></div>
+  <svg class="car" viewBox="0 0 320 130" fill="none"><path d="M35 82c10-24 28-34 55-37l30-25c10-8 22-12 36-12h42c22 0 40 9 55 27l24 29c20 3 34 10 42 21 4 6 6 12 6 20v10H25V96c0-7 4-11 10-14Z" fill="#ff6b4a" stroke="#17324d" stroke-width="6"/><path d="M126 48l24-20c5-4 11-6 18-6h28c14 0 25 6 35 18l8 8H126Z" fill="#cfeeff" stroke="#17324d" stroke-width="5"/><circle cx="88" cy="105" r="22" fill="#17324d"/><circle cx="88" cy="105" r="9" fill="#fff"/><circle cx="244" cy="105" r="22" fill="#17324d"/><circle cx="244" cy="105" r="9" fill="#fff"/><path d="M267 78h24" stroke="#ffd45e" stroke-width="8" stroke-linecap="round"/></svg>
+</div>
+<header><div class="pill">通勤加油提醒</div><div class="date">{{province_display}} {{date_mmdd}}</div></header>
+<section class="content">
+  <h1>{{commute_title_html}}</h1>
+  <p class="sub">{{commute_sub}}</p>
+  <div class="prices">{{commute_cells_html}}</div>
+</section>
+<section class="advice">
+  <h2>今天怎么加？</h2>
+  <p>{{advice_body_html}}</p>
+  <div class="row2"><div><b>{{advice_choice1_title}}</b>：{{advice_choice1_body}}</div><div><b>{{advice_choice2_title}}</b>：{{advice_choice2_body}}</div></div>
+</section>
+<div class="bottom"><span>下次调价窗口</span><b>{{commute_window_text}}</b></div>
+<footer>预测幅度仅供参考，实际以国家发改委公告及加油站挂牌价为准。</footer>
+</main>
+</body>
+</html>

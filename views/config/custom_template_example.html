@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} · {{subtitle}}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1080px;
+    height: 1440px;
+    overflow: hidden;
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background: linear-gradient(160deg, #fff7ed 0%, #ffedd5 48%, #fee2e2 100%);
+    color: #1f2937;
+  }
+  .poster {
+    position: relative;
+    width: 1080px;
+    height: 1440px;
+    padding: 64px 64px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 30px;
+  }
+  .top-glow {
+    position: absolute;
+    top: -180px;
+    right: -160px;
+    width: 520px;
+    height: 520px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(251, 146, 60, 0.42), rgba(251, 146, 60, 0));
+    pointer-events: none;
+  }
+  .header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }
+  .brand-icons {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-icons svg { width: 72px; height: 72px; display: block; }
+  .brand-text h1 {
+    font-size: 66px;
+    line-height: 1.08;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #b91c1c;
+  }
+  .brand-text p {
+    margin-top: 8px;
+    font-size: 28px;
+    font-weight: 600;
+    color: #7c2d12;
+  }
+  .date-chip {
+    padding: 14px 24px;
+    border-radius: 18px;
+    background: #b91c1c;
+    color: #fff7ed;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    white-space: nowrap;
+    box-shadow: 0 8px 20px rgba(185, 28, 28, 0.25);
+  }
+  .trend-card {
+    display: flex;
+    align-items: center;
+    gap: 26px;
+    padding: 24px 30px;
+    border-radius: 28px;
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 12px 32px rgba(146, 64, 14, 0.12);
+    border: 1px solid rgba(251, 146, 60, 0.35);
+  }
+  .trend-main { flex: 0 0 auto; min-width: 240px; }
+  .trend-label-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .trend-arrow {
+    font-size: 54px;
+    font-weight: 800;
+    line-height: 1;
+    color: #dc2626;
+  }
+  .trend-label {
+    font-size: 40px;
+    font-weight: 800;
+    color: #9a3412;
+  }
+  .trend-sub {
+    margin-top: 10px;
+    font-size: 24px;
+    color: #6b7280;
+  }
+  .trend-svg-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .trend-svg-wrap svg { width: 360px; height: 108px; display: block; }
+  .rows-card {
+    padding: 22px 26px;
+    border-radius: 28px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 12px 32px rgba(146, 64, 14, 0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .rows-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 6px 4px;
+    font-size: 24px;
+    font-weight: 700;
+    color: #9a3412;
+  }
+  .rows-head small { font-weight: 500; color: #6b7280; }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 18px 22px;
+    border-radius: 20px;
+    background: #fffaf5;
+    border: 1px solid #fde3c8;
+  }
+  .fuel-label {
+    flex: 0 0 200px;
+    font-size: 32px;
+    font-weight: 800;
+    color: #7c2d12;
+  }
+  .fuel-label.fuel-92 { color: #b45309; }
+  .fuel-label.fuel-95 { color: #b91c1c; }
+  .fuel-label.fuel-98 { color: #9d174d; }
+  .fuel-label.fuel-0 { color: #1d4ed8; }
+  .price-wrap {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .now {
+    font-size: 22px;
+    font-weight: 600;
+    color: #9ca3af;
+  }
+  .price-value {
+    font-size: 46px;
+    font-weight: 800;
+    line-height: 1;
+    color: #111827;
+    font-variant-numeric: tabular-nums;
+  }
+  .price-unit {
+    font-size: 22px;
+    color: #6b7280;
+  }
+  .badge {
+    flex: 0 0 auto;
+    padding: 10px 16px;
+    border-radius: 999px;
+    font-size: 22px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .badge-down { background: #dcfce7; color: #15803d; }
+  .badge-up { background: #fee2e2; color: #b91c1c; }
+  .badge-flat { background: #e0e7ff; color: #4338ca; }
+  .badge-official { background: #fef3c7; color: #92400e; }
+  .badge-neutral { background: #f3f4f6; color: #4b5563; }
+  .empty-card {
+    padding: 32px;
+    text-align: center;
+    font-size: 28px;
+    color: #9ca3af;
+  }
+  .forecast-card {
+    padding: 26px 30px;
+    border-radius: 28px;
+    background: linear-gradient(120deg, #7c2d12, #b91c1c);
+    color: #fff7ed;
+    box-shadow: 0 12px 30px rgba(124, 45, 18, 0.28);
+  }
+  .forecast-tag {
+    display: inline-block;
+    padding: 6px 16px;
+    border-radius: 999px;
+    background: rgba(255, 247, 237, 0.18);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 1px;
+  }
+  .forecast-text {
+    margin-top: 14px;
+    font-size: 32px;
+    line-height: 1.45;
+    font-weight: 600;
+  }
+  .advice-card {
+    padding: 26px 30px;
+    border-radius: 28px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 12px 32px rgba(146, 64, 14, 0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .advice-head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .advice-headline {
+    font-size: 34px;
+    font-weight: 800;
+    color: #b91c1c;
+  }
+  .advice-body {
+    font-size: 26px;
+    line-height: 1.55;
+    color: #374151;
+  }
+  .advice-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .advice-tags span {
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: #fff1e6;
+    color: #9a3412;
+    font-size: 22px;
+    font-weight: 600;
+  }
+  .advice-savings {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .advice-savings span {
+    padding: 8px 16px;
+    border-radius: 14px;
+    background: #dcfce7;
+    color: #166534;
+    font-size: 22px;
+    font-weight: 700;
+  }
+  .advice-hint {
+    font-size: 22px;
+    color: #6b7280;
+  }
+  .advice-hint:empty { display: none; }
+  .footer {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 22px 28px;
+    border-radius: 24px;
+    background: rgba(255, 255, 255, 0.82);
+    border: 1px solid rgba(251, 146, 60, 0.35);
+  }
+  .countdown-main {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 26px;
+    font-weight: 600;
+    color: #7c2d12;
+  }
+  .countdown-days {
+    font-size: 40px;
+    font-weight: 800;
+    color: #dc2626;
+  }
+  .window-pill {
+    padding: 12px 22px;
+    border-radius: 18px;
+    background: #fef3c7;
+    color: #92400e;
+    font-size: 24px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .footer-note {
+    padding: 0 8px;
+    text-align: center;
+    font-size: 20px;
+    color: #9ca3af;
+  }
+</style>
+</head>
+<body class="no-bg custom-template">
+  <div class="poster">
+    <div class="top-glow"></div>
+    <div class="header">
+      <div class="brand">
+        <div class="brand-icons">{{bolt_svg}}{{calendar_svg}}</div>
+        <div class="brand-text">
+          <h1>{{title}}</h1>
+          <p>{{subtitle}}</p>
+        </div>
+      </div>
+      <div class="date-chip">{{date_md}} · {{days_text}}</div>
+    </div>
+
+    <div class="trend-card">
+      <div class="trend-main">
+        <div class="trend-label-row">
+          <span class="trend-arrow">{{trend_arrow}}</span>
+          <span class="trend-label">{{trend_label}}</span>
+        </div>
+        <div class="trend-sub">{{province}} · {{date_ymd}}</div>
+      </div>
+      <div class="trend-svg-wrap">{{trend_svg}}</div>
+    </div>
+
+    <div class="rows-card">
+      <div class="rows-head">
+        <span>今日油价（{{row_count}} 个油号）</span>
+        <small>单位：元/升</small>
+      </div>
+      {{rows_html}}
+    </div>
+
+    <div class="forecast-card {{forecast_class}}">
+      <span class="forecast-tag">调价预测 · {{per_ton_text}}</span>
+      <div class="forecast-text">{{forecast_text}}</div>
+    </div>
+
+    <div class="advice-card">
+      <div class="advice-head">
+        <span class="advice-headline">{{advice_headline}}</span>
+        <span class="advice-tags">{{advice_tags_html}}</span>
+      </div>
+      <div class="advice-body">{{advice_body}}</div>
+      <div class="advice-savings">{{advice_savings_html}}</div>
+      <div class="advice-hint">{{advice_saving_summary}}</div>
+    </div>
+
+    <div class="footer">
+      <div class="countdown-main">
+        <span>{{cd_line1}}</span>
+        <span class="countdown-days" data-days="{{cd_days}}" data-has-days="{{cd_has_days}}">{{days_num}}</span>
+        <span>{{cd_unit}}</span>
+        <span>{{cd_line2}}</span>
+      </div>
+      <div class="window-pill">调价窗口：{{window_short}}</div>
+    </div>
+    <div class="footer-note">数据仅供参考，请以当地加油站挂牌价及发改委公告为准 · {{date_mmdd}}</div>
+  </div>
+</body>
+</html>

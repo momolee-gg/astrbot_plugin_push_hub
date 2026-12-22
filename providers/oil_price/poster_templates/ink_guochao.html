@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>油价调整图｜国潮海报</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{margin:0;padding:0;overflow:hidden}
+body{min-height:100vh;display:grid;place-items:center;background:#201812;font-family:"Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+.poster{width:min(100vw,calc(100vh * 9/16));aspect-ratio:9/16;overflow:hidden;position:relative;container-type:inline-size;background:#f5e8cf;color:#2c2117;padding:5.5cqw 5.2cqw 4.5cqw;display:flex;flex-direction:column}
+.poster:before{content:"";position:absolute;inset:2.8cqw;border:.35cqw solid #8c3b2b;pointer-events:none}.poster:after{content:"";position:absolute;inset:3.5cqw;border:.14cqw solid rgba(140,59,43,.55);pointer-events:none}
+.cloud{position:absolute;opacity:.16;pointer-events:none}.c1{width:34cqw;right:-5cqw;top:8cqw}.c2{width:28cqw;left:-6cqw;bottom:16cqw;transform:rotate(180deg)}
+.header{position:relative;z-index:2;display:flex;justify-content:space-between;align-items:flex-start;gap:2cqw}
+.brand{font-family:"Noto Serif CJK SC","Noto Serif SC","Songti SC",serif;font-weight:900;letter-spacing:.16em;font-size:3.4cqw;color:#8c3b2b;line-height:1.25;max-width:66cqw}.brand small{display:block;margin-top:1cqw;font-size:2.35cqw;letter-spacing:.12em;color:#8a7459}
+.seal{width:13cqw;height:13cqw;flex:0 0 auto;background:#a73527;color:#f8e9cf;border-radius:1.4cqw;display:grid;place-items:center;text-align:center;font-family:"Noto Serif CJK SC","Noto Serif SC",serif;font-weight:900;font-size:2.7cqw;line-height:1.15;letter-spacing:-.02em;transform:rotate(7deg);box-shadow:.35cqw .35cqw 0 rgba(44,33,23,.25)}
+.hero{position:relative;z-index:2;text-align:center;margin-top:4.2cqw}
+.kicker{display:inline-block;border-top:.22cqw solid #8c3b2b;border-bottom:.22cqw solid #8c3b2b;padding:1.1cqw 2.8cqw;font-family:"Noto Serif CJK SC","Noto Serif SC",serif;font-weight:700;font-size:3.1cqw;letter-spacing:.18em;color:#8c3b2b}
+h1{font-family:"Noto Serif CJK SC","Noto Serif SC","Songti SC",serif;font-size:11.4cqw;line-height:1.08;margin-top:2.4cqw;font-weight:900;letter-spacing:.03em}
+h1 .green{color:#17734d}h1 .red{color:#b4382b}h1 .amber{color:#a5762a}h1 .muted{color:#7c6a55}
+.sub{font-family:"Noto Serif CJK SC","Noto Serif SC",serif;font-size:3.4cqw;margin-top:2cqw;color:#6d583d;font-weight:700;line-height:1.45}
+.ton{margin:3.4cqw auto 0;width:78%;border:.28cqw solid #2c2117;border-radius:2cqw;background:rgba(255,250,239,.62);padding:2.8cqw;display:flex;align-items:center;justify-content:center;gap:2cqw;box-shadow:.7cqw .7cqw 0 rgba(140,59,43,.18)}
+.ton .arrow{font-size:8cqw;color:#17734d;font-weight:900;line-height:1}.ton b{font-family:Georgia,"Noto Serif CJK SC",serif;font-size:9.2cqw;line-height:.9;color:#17734d}.ton span{font-size:3cqw;font-weight:900;color:#5d4a34}
+.poster.tone-up .ton .arrow,.poster.tone-up .ton b{color:#b4382b}
+.poster.tone-flat .ton .arrow,.poster.tone-flat .ton b{color:#a5762a}
+.poster.tone-official .ton .arrow,.poster.tone-official .ton b{color:#2c5fa8}
+.poster.tone-neutral .ton .arrow,.poster.tone-neutral .ton b{color:#7c6a55}
+.table{position:relative;z-index:2;margin-top:3.6cqw;border-top:.35cqw solid #2c2117}
+.row{display:grid;grid-template-columns:1.15fr 1fr .9fr;align-items:center;gap:1cqw;padding:2.15cqw .8cqw;border-bottom:.16cqw solid rgba(44,33,23,.35)}
+.name{font-family:"Noto Serif CJK SC","Noto Serif SC",serif;font-weight:900;font-size:3.7cqw;min-width:0}.name small{display:block;font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:2.35cqw;color:#8a7459;font-weight:400;margin-top:.4cqw}
+.price{font-family:Georgia,"Noto Serif CJK SC",serif;font-size:4.6cqw;font-weight:700;text-align:right;white-space:nowrap}.price small{font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif;font-size:2.3cqw;color:#8a7459}
+.cut{text-align:right;color:#17734d;font-weight:900;font-size:3.3cqw;white-space:nowrap}
+.cut.tone-up{color:#b4382b}.cut.tone-flat{color:#a5762a}.cut.tone-official{color:#2c5fa8}.cut.tone-neutral{color:#7c6a55}
+.empty-card{padding:4cqw 0;text-align:center;color:#8a7459;font-weight:700;font-size:3cqw;border-bottom:.16cqw solid rgba(44,33,23,.35)}
+.advice{position:relative;z-index:2;margin-top:3.3cqw;background:#2c2117;color:#f7e8cc;border-radius:2.2cqw;padding:3.2cqw 3.4cqw}
+.advice h2{font-family:"Noto Serif CJK SC","Noto Serif SC",serif;font-size:5.4cqw;color:#f2c36b;font-weight:900}.advice p{font-size:2.95cqw;line-height:1.62;margin-top:1.3cqw}.advice b{color:#9be3b8}
+.tags{display:flex;gap:1.5cqw;flex-wrap:wrap;margin-top:2cqw}.tags:empty{display:none}.tags span{border:.18cqw solid rgba(242,195,107,.55);border-radius:999px;padding:1cqw 1.8cqw;font-size:2.55cqw;color:#f2d7a3}
+.window{position:relative;z-index:2;margin-top:2.7cqw;display:flex;justify-content:space-between;align-items:center;gap:2cqw;border:.24cqw dashed #8c3b2b;border-radius:2cqw;padding:2.3cqw 2.8cqw;background:rgba(255,250,239,.45)}
+.window .t{font-size:2.75cqw;color:#6d583d}.window b{font-family:"Noto Serif CJK SC","Noto Serif SC",serif;font-size:4.1cqw;color:#8c3b2b;white-space:nowrap}
+footer{position:relative;z-index:2;margin-top:auto;padding-top:2.4cqw;text-align:center;font-size:2.3cqw;line-height:1.5;color:#8a7459}
+.poster.rows-5 .row{padding:1.45cqw .8cqw}
+.poster.rows-5 .advice{margin-top:2.4cqw;padding:2.6cqw 3.2cqw}
+.poster.rows-5 .table{margin-top:2.8cqw}
+</style>
+</head>
+<body>
+<main class="poster tone-{{copy_kind}} rows-{{row_count}}">
+<svg class="cloud c1" viewBox="0 0 200 80" fill="none"><path d="M20 55h130c18 0 30-9 30-22s-13-22-29-19C145 0 119-2 105 15 91 4 66 9 61 28 42 24 25 34 20 55Z" stroke="#8c3b2b" stroke-width="5" stroke-linecap="round"/></svg>
+<svg class="cloud c2" viewBox="0 0 200 80" fill="none"><path d="M20 55h130c18 0 30-9 30-22s-13-22-29-19C145 0 119-2 105 15 91 4 66 9 61 28 42 24 25 34 20 55Z" stroke="#8c3b2b" stroke-width="5" stroke-linecap="round"/></svg>
+<header class="header">
+  <div class="brand">{{ink_brand}}<small>FUEL NOTICE</small></div>
+  <div class="seal">以官方<br>公告为准</div>
+</header>
+<section class="hero">
+  <div class="kicker">{{ink_kicker}}</div>
+  <h1>{{ink_h1_html}}</h1>
+  <div class="sub">{{ink_sub}}</div>
+  <div class="ton"><span class="arrow">{{ink_ton_arrow}}</span><b>{{per_ton_num}}</b><span>元 / 吨</span></div>
+</section>
+<section class="table">{{ink_rows_html}}</section>
+<section class="advice">
+  <h2>加油宜量力而行</h2>
+  <p>{{advice_body_html}}</p>
+  <div class="tags">{{advice_tags_html}}</div>
+</section>
+<div class="window"><div class="t">下一调价窗口</div><b>{{ink_window_text}}</b></div>
+<footer>预测幅度仅供参考，实际调价以国家发展改革委公告及加油站挂牌价为准。</footer>
+</main>
+</body>
+</html>
