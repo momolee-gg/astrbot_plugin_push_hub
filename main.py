@@ -1,16 +1,8 @@
-"""astrbot_plugin_push_hub —— 聚合推送平台入口。
+"""astrbot_plugin_push_hub —— 推送中心插件入口。
 
-已实现：
-  - 配置读取与校验（hub.config.Prefs）、SQLite 初始化与迁移（hub.db.Database）
-  - 内容源注册表（内置测试订阅源 demo）、目标解析、渲染与投递（hub.delivery）
-  - 订阅服务（hub.subscription）与交互向导流程（hub.flow）
-  - 后台调度（hub.scheduler）：定时推送与失败重试
-  - 指令：/推送中心 /订阅 /我的订阅 /修改订阅 /退订 /立即推送（handlers.commands）
-  - 按钮回调：向导按钮交给流程引擎；推送消息按钮支持「已收到」「再发一条」（handlers.buttons）
-  - Web API：配置页（平台设置 / 内容源配置 / 测试消息 / 会话列表）、
-    订阅管理 / 投递日志 / 统计概览 / 海报引擎 / 油价海报模板（webapi.*）
-
-入口仅负责装配、路由注册与清理；业务逻辑按域拆在 handlers / webapi 子包。
+订阅制多内容源聚合推送平台：会话内自助订阅、修改与退订；内置油价与测试订阅源；
+统一调度、投递、权限管控、审计与配置页管理。入口负责装配、路由注册与清理，
+业务实现按域位于 handlers / webapi / hub / providers 子包。
 """
 
 from __future__ import annotations
@@ -115,8 +107,7 @@ def _data_dir() -> str:
 @register(
     PLUGIN_NAME,
     "momolee-gg",
-    "聚合推送平台：订阅制多内容源推送，飞书 / Telegram 按钮与文本双模自助订阅，"
-    "统一调度投递、权限管控与审计",
+    "订阅制多内容源聚合推送平台：会话内自助订阅、修改与退订，统一调度投递、权限管控与审计",
     PLUGIN_VERSION,
 )
 class PushHubPlugin(
@@ -376,35 +367,43 @@ class PushHubPlugin(
         | EventMessageType.OTHER_MESSAGE
     )
     async def provider_command_dispatch(self, event: AstrMessageEvent):
+        """分发内容源查询指令（如 /油价、/调价窗口）"""
         async for result in self._impl_provider_command_dispatch(event):
             yield result
 
     @filter.command("推送中心")
     async def hub_center_cmd(self, event: AstrMessageEvent):
+        """查看推送中心内容源状态与可用指令"""
         async for result in self._impl_hub_center_cmd(event):
             yield result
 
     @filter.command("订阅")
     async def subscribe_cmd(self, event: AstrMessageEvent):
+        """订阅推送内容（支持向导与快捷参数）"""
         await self._impl_subscribe_cmd(event)
 
     @filter.command("我的订阅")
     async def my_subscriptions_cmd(self, event: AstrMessageEvent):
+        """查看本会话的订阅项"""
         async for result in self._impl_my_subscriptions_cmd(event):
             yield result
 
     @filter.command("修改订阅")
     async def modify_subscription_cmd(self, event: AstrMessageEvent):
+        """修改已有订阅项的参数或推送频率 / 时间"""
         await self._impl_modify_subscription_cmd(event)
 
     @filter.command("退订")
     async def unsubscribe_cmd(self, event: AstrMessageEvent):
+        """退订本会话的推送内容"""
         await self._impl_unsubscribe_cmd(event)
 
     @filter.command("立即推送")
     async def instant_push_cmd(self, event: AstrMessageEvent):
+        """立即向当前会话推送一条指定内容源的消息"""
         await self._impl_instant_push_cmd(event)
 
     @_optional_button_action
     async def on_button_action(self, event: AstrMessageEvent):
+        """处理推送消息与订阅向导的按钮回调"""
         await self._impl_on_button_action(event)
