@@ -24,18 +24,13 @@ from astrbot_plugin_push_hub.providers.oil_price import (
 )
 from astrbot_plugin_push_hub.providers.oil_price.params import (
     DEFAULT_GEN_STYLES,
-    DOUBT_TEMPLATES,
     EVENT_OFFICIAL,
     FUEL_LABELS,
     FUELS,
     LITER_COEFFICIENTS,
-    POSTER_BASE_TEMPLATE,
     PROVINCE_GROUPS,
     PROVINCES,
-    RANGE_WIDTH_THRESHOLD,
     STRANDED_LINE,
-    STYLE_POOL,
-    WORKDAY_THRESHOLD,
 )
 
 
@@ -158,7 +153,7 @@ class OilPriceDeclarationTest(unittest.TestCase):
         self.assertEqual(image.type, "bool")
         self.assertTrue(image.default)
         self.assertEqual(image.label, "海报图片")
-        self.assertIn("AI 海报", image.hint)
+        self.assertIn("油价海报", image.hint)
 
     def test_kind_official_declares_event_trigger(self):
         kind = self.provider.params[0]
@@ -295,16 +290,12 @@ class OilPriceDeclarationTest(unittest.TestCase):
             FUEL_LABELS,
             {"92": "92 号汽油", "95": "95 号汽油", "98": "98 号汽油", "0": "0 号柴油"},
         )
-        self.assertEqual(WORKDAY_THRESHOLD, 9)
-        self.assertEqual(RANGE_WIDTH_THRESHOLD, 250)
         self.assertEqual(STRANDED_LINE, 50)
         self.assertEqual(
             LITER_COEFFICIENTS,
             {"92": 0.00079, "95": 0.00084, "98": 0.00084, "0": 0.00085},
         )
         self.assertEqual(EVENT_OFFICIAL, "oil_adjust_official")
-        self.assertTrue(DOUBT_TEMPLATES)
-        self.assertTrue(STYLE_POOL)
         self.assertEqual(len(DEFAULT_GEN_STYLES), 10)
         names = [item["name"] for item in DEFAULT_GEN_STYLES]
         self.assertEqual(
@@ -322,7 +313,6 @@ class OilPriceDeclarationTest(unittest.TestCase):
                 "国潮水墨风",
             ],
         )
-        self.assertEqual(STYLE_POOL, tuple(names))
         for item in DEFAULT_GEN_STYLES:
             self.assertTrue(item["enabled"])
             self.assertTrue(item["prompt"])
@@ -330,13 +320,6 @@ class OilPriceDeclarationTest(unittest.TestCase):
             self.assertNotIn("逐行照抄", item["prompt"])
             self.assertNotIn("{", item["prompt"])
             self.assertNotIn("}", item["prompt"])
-        for placeholder in (
-            "{province}",
-            "{date}",
-            "{content}",
-            "{style_prompt}",
-        ):
-            self.assertIn(placeholder, POSTER_BASE_TEMPLATE)
 
 
 class OilPriceValidateConfigTest(unittest.TestCase):

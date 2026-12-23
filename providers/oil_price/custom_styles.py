@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from . import poster, poster_html
+from .params import DEFAULT_PROVINCE
 
 CUSTOM_TEMPLATES_DIRNAME = "custom_templates"
 INDEX_FILENAME = "index.json"
@@ -610,7 +611,7 @@ SAMPLE_PREVIEW_HISTORY_PRICES: tuple[float, ...] = (
 def _sample_preview_base() -> dict[str, Any]:
     """预览示例数据模板（日期 / 历史点由 sample_preview_data 按当天填充）。"""
     return {
-        "province": "江苏",
+        "province": DEFAULT_PROVINCE,
         "date": "",
         "fuels": [
             {
@@ -673,7 +674,9 @@ def sample_preview_data() -> dict[str, Any]:
     data = copy.deepcopy(_sample_preview_base())
     data["date"] = today.isoformat()
     data["countdown"] = {
-        "text_main": (f"江苏：距下次调价窗口（{window.month}月{window.day}日 24时）还有"),
+        "text_main": (
+            f"{DEFAULT_PROVINCE}：距下次调价窗口（{window.month}月{window.day}日 24时）还有"
+        ),
         "text_sub": "天",
         "days": 3,
     }

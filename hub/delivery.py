@@ -230,10 +230,6 @@ class DeliveryService:
             index += 1
         return total, chunks_by_index
 
-    def _total_units(self, parts: list[MessagePart], transport: Transport) -> int:
-        """计划发送单元总数，与 _send_parts 的 sent 计数口径完全一致。"""
-        return self._plan_units(parts, transport)[0]
-
     async def _send_parts(
         self, target: Target, parts: list[MessagePart], transport: Transport
     ) -> SendResult:

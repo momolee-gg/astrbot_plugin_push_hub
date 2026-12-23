@@ -20,12 +20,10 @@ from astrbot_plugin_push_hub.providers.oil_price.sources import (
     SourceRequestError,
     parse_bendibao_article,
     parse_bendibao_schedule,
-    parse_eia_html,
     parse_jlc_chengpy,
     parse_longzhong_rollbar,
     parse_sci99_refined_oil,
     parse_showapi_138_49,
-    parse_sina_sc0,
 )
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "oil")
@@ -84,32 +82,6 @@ class OilSourceParseTest(unittest.TestCase):
         )
         with self.assertRaises(SourceEmptyError):
             parse_bendibao_schedule(empty_table)
-
-    def test_eia_parse_brent_and_wti(self):
-        brent = dict(parse_eia_html(_read("eia_brent.html")))
-        self.assertEqual(brent[date(2026, 11, 23)], 91.20)
-        self.assertEqual(brent[date(2026, 11, 27)], 99.91)
-        self.assertEqual(brent[date(2026, 12, 14)], 84.28)
-        self.assertEqual(brent[date(2026, 12, 15)], 83.33)
-        self.assertNotIn(date(2026, 12, 16), brent)
-        self.assertEqual(len(brent), 17)
-        wti = dict(parse_eia_html(_read("eia_wti.html")))
-        self.assertEqual(wti[date(2026, 11, 23)], 81.42)
-        self.assertNotIn(date(2026, 11, 26), wti)
-        self.assertEqual(wti[date(2026, 11, 27)], 83.44)
-        with self.assertRaises(SourceParseError):
-            parse_eia_html("<html><table></table></html>")
-
-    def test_sina_sc0_parse(self):
-        rows = parse_sina_sc0(_read("sina_sc0.json"))
-        self.assertEqual(len(rows), 130)
-        self.assertEqual(rows[0], (date(2026, 6, 10), 572.2))
-        self.assertEqual(rows[-1], (date(2026, 12, 17), 579.3))
-        self.assertEqual([d for d, _ in rows], sorted(d for d, _ in rows))
-        with self.assertRaises(SourceParseError):
-            parse_sina_sc0("null")
-        with self.assertRaises(SourceParseError):
-            parse_sina_sc0("[]")
 
     def test_bendibao_parse(self):
         article = parse_bendibao_article(_read("bendibao_article.html"))
@@ -294,27 +266,6 @@ class OilSourceFetchTest(unittest.TestCase):
         args, _ = guarded.call_args
         self.assertEqual(args[0], "m.bendibao.com")
         self.assertEqual(args[2], "/show999859.html")
-
-    def test_fetch_eia_wti_and_sina(self):
-        html = _read("eia_wti.html").encode("utf-8")
-        with mock.patch.object(
-            sources, "guarded_request", return_value=(200, html)
-        ) as guarded:
-            rows = sources.fetch_eia_wti()
-        self.assertTrue(rows)
-        args, _ = guarded.call_args
-        self.assertEqual(args[0], "www.eia.gov")
-        self.assertIn("s=RWTC", args[2])
-        sina = _read("sina_sc0.json").encode("gbk")
-        with mock.patch.object(
-            sources, "guarded_request", return_value=(200, sina)
-        ) as guarded:
-            sc = sources.fetch_sina_sc0()
-        self.assertEqual(sc[-1], (date(2026, 12, 17), 579.3))
-        args, kwargs = guarded.call_args
-        self.assertEqual(args[0], "stock2.finance.sina.com.cn")
-        self.assertIn("symbol=SC0", args[2])
-        self.assertEqual(kwargs["headers"]["Referer"], "https://finance.sina.com.cn/")
 
 
 class OilBendibaoDiscoveryTest(unittest.TestCase):

@@ -35,8 +35,8 @@ from .params import (
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_RETRIES = 1
 # 取数工作线程上限：单次构建最多同时占用 5 个工作线程。取值理由：一轮油价构建涉及
-# 的独立外联数据源共 5 类（本地宝官方时间表记录 / ShowAPI / 本地宝·卓创·金联创机构源 /
-# EIA Brent+WTI / 新浪 SC0），5 个线程足以覆盖且不会因多省多类型变体并发无限开线程。
+# 本地宝官方时间表 / ShowAPI / 本地宝机构文章 / 卓创 / 金联创 / 隆众等外联，5 个线程
+# 足以覆盖多省与多类型变体并发，又不会无限开线程。
 FETCH_MAX_WORKERS = 5
 # 一次构建的取数总预算（秒）：超时按「取数失败」降级，避免构建无限挂住。
 FETCH_TOTAL_TIMEOUT_SECONDS = 60.0
@@ -55,8 +55,6 @@ USER_AGENT = (
 )
 
 SHOWAPI_HOST = "route.showapi.com"
-EIA_HOST = "www.eia.gov"
-SINA_FUTURES_HOST = "stock2.finance.sina.com.cn"
 BENDIBAO_HOST = "m.bendibao.com"
 SCI99_HOST = "energy.sci99.com"
 JLC_HOST = "oil.315i.com"
@@ -68,7 +66,6 @@ SHOWAPI_FUEL_FIELDS: dict[str, str] = {
     "0": "p0",
     "89": "p89",
 }
-EIA_SERIES = ("RBRTE", "RWTC")
 
 
 class SourceError(RuntimeError):
@@ -505,127 +502,6 @@ def fetch_showapi_province(
         retries=retries,
     )
     return parse_showapi_138_49(text)
-
-
-# ======================== EIA 现货 ========================
-
-_MONTHS = {
-    name: idx + 1
-    for idx, name in enumerate(
-        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    )
-}
-_EIA_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
-_EIA_CELL_B3_RE = re.compile(r"<td[^>]*class=['\"]B3['\"][^>]*>(.*?)</td>", re.S | re.I)
-_EIA_DATE_RE = re.compile(r"(\d{4})\s+([A-Z][a-z]{2})-\s*(\d{1,2})\s+to\b")
-
-
-def parse_eia_html(text: str) -> list[tuple[date, float]]:
-    """解析 EIA 每日现货 HTML 表为升序 [(date, value)]。"""
-    by_date: dict[date, float] = {}
-    for row in _EIA_ROW_RE.findall(text):
-        if "B6" not in row:
-            continue
-        matched = _EIA_DATE_RE.search(row)
-        if not matched or matched.group(2) not in _MONTHS:
-            continue
-        try:
-            start = date(
-                int(matched.group(1)),
-                _MONTHS[matched.group(2)],
-                int(matched.group(3)),
-            )
-        except ValueError:
-            continue
-        cells = _EIA_CELL_B3_RE.findall(row)
-        for offset, cell in enumerate(cells[:5]):
-            value_text = html_lib.unescape(_strip_tags(cell)).replace(",", "").strip()
-            value_text = value_text.replace("\xa0", " ")
-            if not value_text:
-                continue
-            value = _to_float(value_text)
-            if value is None:
-                continue
-            by_date[start + timedelta(days=offset)] = value
-    if not by_date:
-        raise SourceEmptyError("EIA 页面未解析出有效数据")
-    return sorted(by_date.items())
-
-
-def fetch_eia(
-    series: str,
-    *,
-    timeout: float = DEFAULT_TIMEOUT,
-    retries: int = DEFAULT_RETRIES,
-) -> list[tuple[date, float]]:
-    if series not in EIA_SERIES:
-        raise ValueError(f"不支持的 EIA 序列: {series}")
-    query = urllib.parse.urlencode({"n": "PET", "s": series, "f": "D"})
-    text = _http_get(
-        EIA_HOST,
-        f"/dnav/pet/hist/LeafHandler.ashx?{query}",
-        timeout=timeout,
-        retries=retries,
-    )
-    return parse_eia_html(text)
-
-
-def fetch_eia_brent(
-    *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES
-) -> list[tuple[date, float]]:
-    return fetch_eia("RBRTE", timeout=timeout, retries=retries)
-
-
-def fetch_eia_wti(
-    *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES
-) -> list[tuple[date, float]]:
-    return fetch_eia("RWTC", timeout=timeout, retries=retries)
-
-
-# ======================== 新浪 INE SC 连续 ========================
-
-
-def parse_sina_sc0(text: str) -> list[tuple[date, float]]:
-    cleaned = str(text or "").lstrip("\ufeff").strip()
-    if not cleaned:
-        raise SourceEmptyError("新浪 SC0 响应为空")
-    try:
-        rows = json.loads(cleaned)
-    except Exception as exc:
-        raise SourceParseError(f"新浪 SC0 响应非合法 JSON: {exc}") from exc
-    if not isinstance(rows, list):
-        raise SourceParseError("新浪 SC0 响应结构非法")
-    by_date: dict[date, float] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        raw_date = str(row.get("d") or "")[:10]
-        try:
-            day = datetime.strptime(raw_date, "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        close = _to_float(row.get("c"))
-        if close is None:
-            continue
-        by_date[day] = close
-    if not by_date:
-        raise SourceEmptyError("新浪 SC0 无有效行")
-    return sorted(by_date.items())
-
-
-def fetch_sina_sc0(
-    *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES
-) -> list[tuple[date, float]]:
-    path = "/futures/api/json_v2.php/InnerFuturesNewService.getDailyKLine?symbol=SC0"
-    text = _http_get(
-        SINA_FUTURES_HOST,
-        path,
-        timeout=timeout,
-        retries=retries,
-        headers={"Referer": "https://finance.sina.com.cn/"},
-        encoding="gbk",
-    )
-    return parse_sina_sc0(text)
 
 
 # ======================== 本地宝移动版当轮文章 ========================

@@ -86,8 +86,6 @@ MIN_NONZERO_INSTITUTION_PER_TON = 1.0  # 非零幅度下限：落在 (0, 1) 视�
 MAX_OFFICIAL_PER_TON = 5000.0
 
 # 调价规则常量
-WORKDAY_THRESHOLD = 9  # 调价窗口第 9 个工作日门槛
-RANGE_WIDTH_THRESHOLD = 250  # 区间宽度阈值（元/吨）
 STRANDED_LINE = 50  # 搁浅线（元/吨）
 LITER_COEFFICIENTS: dict[str, float] = {
     "92": 0.00079,
@@ -97,39 +95,16 @@ LITER_COEFFICIENTS: dict[str, float] = {
 }
 EVENT_OFFICIAL = "oil_adjust_official"  # 发改委调价公告事件名
 
-# 预测窗口期与自算兜底常量（N3 forecast）
-# 口径近似说明：国内汽柴油调价周期为 10 个工作日，本模块工作日仅按周一至周五
-# 计算，不扣除法定节假日、不补调休工作日，因此近似周期/工作日进度在长假或
-# 调休期间会有偏差；属已知近似口径，不影响窗口日来源（优先机构/ShowAPI 给定日期）。
+# 预测窗口期与历史保留常量（N3 forecast）
+# 工作日口径接入中国法定节假日与调休上班日（见 holidays 模块，内置 2025 / 2026
+# 年国办通知数据，未知年份回退周一至周五）；不影响窗口日来源（优先机构 / ShowAPI
+# 给定日期），仅影响由官方记录推算的近似周期与工作日进度。
 CYCLE_WORKDAYS = 10  # 一个调价周期近似 10 个工作日（用于官方记录推算下次窗口）
 REPOST_GUARD_HOUR = 12  # 窗口日当天此小时之后视为机构文章已在复述上轮结果
 PREDICTION_WINDOW_DAYS = 3  # 预测窗口期 = 调价窗口日 D 及前 3 天（D-3 ~ D）
 # 预测窗口期默认总天数（含调价窗口日当天）：默认 4 = 调价日前 3 天起至窗口日
 DEFAULT_WINDOW_DAYS = PREDICTION_WINDOW_DAYS + 1
-SELF_RANGE_WIDTH = 200  # 自算 range 窗宽上限
-SELF_DIRECTION_MAX_WIDTH = 250  # 自算窗宽超过则只报方向
-RESIDUAL_DEGRADE_THRESHOLD = 300  # 上一轮 |残差| 超过则本轮最高只到 direction
-SC_ROLLOVER_MAX_PCT = 0.15  # SC 相邻交易日涨跌幅超过视为换月跳空异常
 PRICE_HISTORY_KEEP_DAYS = 60  # history:{province} 最多保留天数
-FORECAST_K: dict[str, float] = {
-    "brent": 59.9,
-    "wti": 59.6,
-    "sc": 9.19,
-}
-
-# 固定海报基础模板（不暴露给用户编辑）：风格提示词仅描述视觉风格，
-# 播报正文由 {content} 占位符自动带入。{style_prompt} 由风格名 + 风格提示词拼接填充。
-POSTER_BASE_TEMPLATE = (
-    "根据下面的逐行内容，画一张竖版油价信息海报（{province}，{date}）。"
-    "整体风格：{style_prompt}。适合手机竖屏查看，要求逐行照抄以下原文，数字与单位不得改动。"
-    "排版硬性要求（优先级最高）："
-    "①每个油号独占一行，油号名称、大号价格数字、单位「元/升」必须排在同一行，"
-    "单位紧跟数字右侧且字号小于数字，严禁把「元/升」换行或拆到数字下方；"
-    "②预测涨跌说明放该行右侧或以更小字号附在下方，不得挤压价格与单位；"
-    "③原文中的 emoji 换成简洁图标或省略，不添加原文没有的文字和数字；"
-    "④文字与背景保持高对比、清晰锐利，不要大面积留白或低对比浅色发白效果。"
-    "\n{content}"
-)
 
 # 内置 10 套海报风格：
 # - 旧 5 套（红色促销 / 晴空卡通 / 米白简约 / 暖彩水彩 / 深蓝夜色）名称匹配
@@ -203,13 +178,4 @@ DEFAULT_GEN_STYLES: tuple[dict[str, Any], ...] = (
         "enabled": True,
         "prompt": "内置 HTML 模板，自带背景与装饰（不使用 AI 背景）",
     },
-)
-
-# 内置风格名池（由 DEFAULT_GEN_STYLES 派生，兼容旧引用）
-STYLE_POOL: tuple[str, ...] = tuple(item["name"] for item in DEFAULT_GEN_STYLES)
-
-# N4 占位常量：内置疑词模板
-DOUBT_TEMPLATES: tuple[str, ...] = (
-    "听说{date}油价要调整？",
-    "{province}油价又有新变化？",
 )

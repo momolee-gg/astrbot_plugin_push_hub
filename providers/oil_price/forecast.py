@@ -1,11 +1,11 @@
 """油价调价预测引擎（N3）。
 
-输出统一 Prediction：官方口径优先；窗口期内必须给出预测（仅非窗口期或
-forecast_enable=False 才返回 countdown）：机构值主路（官网优先：本地宝与官网
-不一致时采用官网值；分歧降级为方向）给出点值/区间/方向；机构不可用、被复述
-守卫拦截或与自算方向相反时走自算兜底（缺源、落后、换月异常或数据不足的源
-剔除后用剩余源继续计算，无多数方向时只报方向）；实时取数全部不可用时沿用
-本窗口上次预测缓存。所有时间均可通过 today / now 注入，便于离线测试。
+输出统一 Prediction：官方口径优先；非预测窗口期、forecast_enable=False 或机构
+预测全部不可用时返回 countdown。窗口期内以机构预测为主路：本地宝与官网不一致
+或本地宝缺少字段时采用官网值（卓创 / 金联创 / 隆众），机构分歧仍按中位与区间
+输出，|中位| < 50 视为搁浅；复述守卫拦截窗口日 12:00 后发布的机构值；窗口期内
+实时取数不足且存在本窗口预测缓存时沿用缓存。所有时间均可通过 today / now 注入，
+便于离线测试。
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import asyncio
 import re
 import statistics
 import urllib.parse
-from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Sequence
@@ -26,14 +25,11 @@ from .config_utils import normalize_window_days as _normalize_window_days
 from .config_utils import to_bool
 from .params import (
     CYCLE_WORKDAYS,
+    DEFAULT_PROVINCE,
     DEFAULT_WINDOW_DAYS,
-    FORECAST_K,
     LITER_COEFFICIENTS,
     PRICE_HISTORY_KEEP_DAYS,
     REPOST_GUARD_HOUR,
-    SC_ROLLOVER_MAX_PCT,
-    SELF_DIRECTION_MAX_WIDTH,
-    SELF_RANGE_WIDTH,
     STRANDED_LINE,
 )
 from .sources import (
@@ -49,9 +45,6 @@ from .sources import (
 
 _RATE_TOLERANCE = 0.01  # 百分点
 _PER_TON_TOLERANCE = 1.0  # 元/吨
-_SELF_LOOKBACK = 10
-_SELF_CUTOFF_WORKDAYS = 3
-_STALE_WORKDAYS = 3
 INST_SOURCE_VALUES = ("bendibao", "sci99", "jlc", "longzhong")
 DEFAULT_INST_SOURCES = ("bendibao", "sci99", "jlc")
 
@@ -108,17 +101,6 @@ class Prediction:
         }
 
 
-@dataclass
-class _SelfResult:
-    tier: str
-    direction: str | None = None
-    per_ton: float | None = None
-    per_ton_min: float | None = None
-    per_ton_max: float | None = None
-    notes: list[str] = field(default_factory=list)
-    predictions: dict[str, float] = field(default_factory=dict)
-
-
 # ======================== 日期 / 工作日辅助 ========================
 # 工作日口径：接入中国法定节假日与调休上班日（见 holidays 模块，内置 2025 / 2026
 # 年国办通知数据，未知年份回退周一至周五）；调价周期固定按 CYCLE_WORKDAYS=10 个
@@ -127,14 +109,6 @@ class _SelfResult:
 
 def _add_workdays(day: date, count: int) -> date:
     return holidays.add_workdays(day, count)
-
-
-def _sub_workdays(day: date, count: int) -> date:
-    return holidays.sub_workdays(day, count)
-
-
-def _workdays_between(start: date, end: date) -> int:
-    return holidays.workdays_between(start, end)
 
 
 def _workdays_inclusive(start: date, end: date) -> int:
@@ -154,13 +128,6 @@ def _approx_cycle(
         current = nxt
         nxt = _add_workdays(current, CYCLE_WORKDAYS)
     return nxt - timedelta(days=1), _workdays_inclusive(current, today)
-
-
-def _previous_effective(
-    official_records: Sequence[OfficialAdjustment], today: date
-) -> date | None:
-    candidates = [r.effective_date for r in official_records if r.effective_date <= today]
-    return max(candidates) if candidates else None
 
 
 def _official_hit(
@@ -206,19 +173,6 @@ def _per_liter(per_ton: float) -> dict[str, float]:
 
 def _round2(value: float) -> float:
     return round(float(value), 2)
-
-
-def _majority_direction(quotes: Sequence[InstitutionQuote]) -> str | None:
-    counts: dict[str, int] = {"up": 0, "down": 0, "flat": 0}
-    for quote in quotes:
-        if quote.direction in counts:
-            counts[quote.direction] += 1
-    order = sorted(counts.items(), key=lambda item: item[1], reverse=True)
-    if not order or order[0][1] < 2:
-        return None
-    if len(order) > 1 and order[0][1] == order[1][1]:
-        return None
-    return order[0][0] if order[0][0] in ("up", "down") else "flat"
 
 
 # ======================== 机构交叉校验 ========================
@@ -291,16 +245,22 @@ def _assemble_institutions(
                     notes.append(
                         f"{name} 本地宝与官网不一致（{'；'.join(parts)}），采用官网值"
                     )
-                    quotes.append(
-                        InstitutionQuote(
-                            name=name,
-                            rate=site.rate,
-                            per_ton=site.per_ton,
-                            direction=site.direction,
-                            verified=True,
-                        )
+                elif (inst.rate is None and site.rate is not None) or (
+                    inst.per_ton is None and site.per_ton is not None
+                ):
+                    notes.append(f"{name} 本地宝缺少变化率或幅度，采用官网值")
+                quotes.append(
+                    InstitutionQuote(
+                        name=name,
+                        rate=site.rate if site.rate is not None else inst.rate,
+                        per_ton=site.per_ton if site.per_ton is not None else inst.per_ton,
+                        direction=site.direction
+                        if site.per_ton is not None
+                        else inst.direction,
+                        verified=True,
                     )
-                    continue
+                )
+                continue
             quotes.append(
                 InstitutionQuote(
                     name=name,
@@ -343,6 +303,7 @@ def _published_at(
     local_article: LocalArticle | None,
     sci99: Sci99Quote | None,
     jlc: JlcQuote | None,
+    longzhong: LongzhongQuote | None = None,
 ) -> datetime | None:
     if local_article is not None and local_article.published_at is not None:
         return local_article.published_at
@@ -355,190 +316,14 @@ def _published_at(
             pass
     if jlc is not None and jlc.quote_date is not None:
         fallbacks.append(jlc.quote_date)
+    if longzhong is not None and longzhong.quote_date is not None:
+        fallbacks.append(longzhong.quote_date)
     if not fallbacks:
         return None
     return datetime.combine(max(fallbacks), time(0, 0))
 
 
-# ======================== 自算兜底 ========================
-
-
-def _compute_source_pred(
-    pairs: Sequence[tuple[date, float]],
-    prev_effective: date,
-    cutoff: date,
-    k: float,
-) -> float | None:
-    ordered = sorted(pairs, key=lambda item: item[0])
-    if not ordered:
-        return None
-    dates = [item[0] for item in ordered]
-    values = [float(item[1]) for item in ordered]
-    ka = bisect_right(dates, prev_effective - timedelta(days=1))
-    if ka < _SELF_LOOKBACK:
-        return None
-    previous_mean = sum(values[ka - _SELF_LOOKBACK : ka]) / _SELF_LOOKBACK
-    kb = bisect_right(dates, cutoff)
-    if kb <= ka:
-        return None
-    current_mean = sum(values[ka:kb]) / (kb - ka)
-    return k * (current_mean - previous_mean)
-
-
-def _sc_rollover_anomaly(pairs: Sequence[tuple[date, float]]) -> str | None:
-    ordered = sorted(pairs, key=lambda item: item[0])
-    recent = ordered[-20:]
-    for (d1, v1), (d2, v2) in zip(recent, recent[1:]):
-        if v1 <= 0:
-            continue
-        if abs(v2 / v1 - 1.0) > SC_ROLLOVER_MAX_PCT:
-            return f"SC 换月跳空异常（{d1} {v1} → {d2} {v2}）"
-    return None
-
-
-def _self_calc(
-    series_map: dict[str, Sequence[tuple[date, float]]],
-    prev_effective: date,
-    window_date: date,
-) -> _SelfResult:
-    notes: list[str] = []
-    available: dict[str, Sequence[tuple[date, float]]] = {
-        name: series_map[name] for name in ("brent", "wti", "sc") if series_map.get(name)
-    }
-    missing = [name for name in ("brent", "wti", "sc") if name not in available]
-    if missing:
-        notes.append(f"自算数据源缺失: {', '.join(missing)}，用剩余源继续")
-
-    usable: dict[str, Sequence[tuple[date, float]]] = {}
-    for name, pairs in available.items():
-        if name not in FORECAST_K:
-            continue
-        latest = max(item[0] for item in pairs)
-        lag = _workdays_between(latest, window_date)
-        if lag > _STALE_WORKDAYS:
-            notes.append(
-                f"{name} 最新交易日 {latest} 落后窗口日 {lag} 个工作日 > {_STALE_WORKDAYS}，剔除该源"
-            )
-            continue
-        if name == "sc":
-            anomaly = _sc_rollover_anomaly(pairs)
-            if anomaly:
-                notes.append(f"{anomaly}，剔除该源")
-                continue
-        usable[name] = pairs
-
-    cutoff = _sub_workdays(window_date, _SELF_CUTOFF_WORKDAYS)
-    predictions: dict[str, float] = {}
-    for name in ("brent", "wti", "sc"):
-        if name not in usable:
-            continue
-        value = _compute_source_pred(usable[name], prev_effective, cutoff, FORECAST_K[name])
-        if value is None:
-            notes.append(f"{name} 自算数据不足，剔除该源")
-            continue
-        predictions[name] = value
-
-    if not predictions:
-        return _SelfResult(tier="countdown", notes=notes + ["自算数据源均不可用"])
-
-    values = list(predictions.values())
-    source_label = f"{len(values)} 源"
-    median = statistics.median(values)
-    width = max(values) - min(values)
-    if abs(median) < STRANDED_LINE:
-        return _SelfResult(
-            tier="direction",
-            direction="flat",
-            notes=notes
-            + [f"自算中位 {median:.1f} 在搁浅边界 |<{STRANDED_LINE}|，只报搁浅方向"],
-            predictions=predictions,
-        )
-    directions = [_direction_from_pred(value) for value in values]
-    counts = {key: directions.count(key) for key in ("up", "down", "flat")}
-    top_dir, top_count = max(counts.items(), key=lambda item: item[1])
-    majority = (
-        top_count >= 2 and top_count * 2 > len(directions) and top_dir in ("up", "down")
-    )
-    fallback_direction = _direction_from_pred(median)
-    if fallback_direction == "flat":
-        fallback_direction = "up" if median > 0 else "down"
-    if width > SELF_DIRECTION_MAX_WIDTH:
-        direction = top_dir if majority else fallback_direction
-        return _SelfResult(
-            tier="direction",
-            direction=direction,
-            notes=notes + [f"自算窗宽 {width:.1f} > {SELF_DIRECTION_MAX_WIDTH}，只报方向"],
-            predictions=predictions,
-        )
-    all_same = all(item == directions[0] for item in directions) and directions[0] in (
-        "up",
-        "down",
-    )
-    if all_same and width <= SELF_RANGE_WIDTH:
-        return _SelfResult(
-            tier="range",
-            direction=directions[0],
-            per_ton=_round2(median),
-            per_ton_min=_round2(min(values) - 100.0),
-            per_ton_max=_round2(max(values) + 100.0),
-            notes=notes + [f"{source_label}同向且窗宽≤200，给出中位点与扩展区间"],
-            predictions=predictions,
-        )
-    if all_same and width <= SELF_DIRECTION_MAX_WIDTH:
-        return _SelfResult(
-            tier="direction",
-            direction=directions[0],
-            notes=notes + [f"{source_label}同向但窗宽 {width:.1f} 位于 200–250，只报方向"],
-            predictions=predictions,
-        )
-    if majority and width <= SELF_DIRECTION_MAX_WIDTH:
-        return _SelfResult(
-            tier="direction",
-            direction=top_dir,
-            notes=notes
-            + [
-                f"{source_label} {top_count}:{len(directions) - top_count} 多数一致，只报方向"
-            ],
-            predictions=predictions,
-        )
-    direction = top_dir if majority else fallback_direction
-    return _SelfResult(
-        tier="direction",
-        direction=direction,
-        notes=notes + ["自算方向分歧且无 2:1 多数，只报方向"],
-        predictions=predictions,
-    )
-
-
 # ======================== 状态读写辅助 ========================
-
-
-def load_previous_residual(
-    state: Any, provider_id: str, window_date: date | None
-) -> float | None:
-    if state is None or window_date is None:
-        return None
-    key = f"track:{window_date.isoformat()}"
-    try:
-        raw = state.get(provider_id, key)
-    except Exception as exc:
-        logger.warning(f"[推送中心][oil_price] 读取残差记录失败 {key}: {exc}")
-        return None
-    if raw is None:
-        return None
-    value: Any = raw
-    if isinstance(raw, dict):
-        value = None
-        for field_name in ("abs_residual", "residual", "last_abs_residual", "value"):
-            if field_name in raw:
-                value = raw[field_name]
-                break
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        return abs(float(value))
-    except (TypeError, ValueError):
-        return None
 
 
 def save_institution_state(state: Any, provider_id: str, prediction: Prediction) -> None:
@@ -676,11 +461,11 @@ def _resolve_workday_n(
     jlc: JlcQuote | None,
     longzhong: LongzhongQuote | None = None,
 ) -> int | None:
-    """取最新更新来源的工作日进度（供「第 9 个工作日起输出幅度」门槛判定）。
+    """取最新更新来源的工作日进度（仅用于展示与记录，不作为输出门槛）。
 
-    本地宝聚合文章可能滞后（例如仍停留在两天前的第 7 个工作日），若直接采用会把
-    本轮误判为「早于第 9 个工作日」而只报方向；因此按各来源的更新日期取最新者，
-    同日保持本地宝 > 卓创 > 金联创的原优先级，日期缺失 / 无法解析的视为最早。
+    本地宝聚合文章可能滞后（例如仍停留在两天前的第 7 个工作日），按各来源的更新
+    日期取最新者，同日保持本地宝 > 卓创 > 金联创 > 隆众的优先级，日期缺失 /
+    无法解析的视为最早。
     """
     candidates: list[tuple[date, int, int]] = []
     if local_article is not None and local_article.workday_n is not None:
@@ -726,13 +511,9 @@ def compute_prediction(
     jlc: JlcQuote | None = None,
     longzhong: LongzhongQuote | None = None,
     showapi_window_date: date | None = None,
-    brent: Sequence[tuple[date, float]] | None = None,
-    wti: Sequence[tuple[date, float]] | None = None,
-    sc: Sequence[tuple[date, float]] | None = None,
     state: Any = None,
     provider_id: str = "oil_price",
     forecast_enable: bool = True,
-    inst_verify: bool = True,
     fetch_notes: Sequence[str] | None = None,
     window_days: int = DEFAULT_WINDOW_DAYS,
 ) -> Prediction:
@@ -812,7 +593,7 @@ def compute_prediction(
     # 复述守卫：官方未落地但文章发布时间 >= 窗口日且当前已过窗口日 12:00
     guard_triggered = False
     if window_date is not None:
-        published = _published_at(local_article, sci99, jlc)
+        published = _published_at(local_article, sci99, jlc, longzhong)
         cutoff_time = datetime.combine(window_date, time(REPOST_GUARD_HOUR, 0))
         if published is not None and published.date() >= window_date and now > cutoff_time:
             guard_triggered = True
@@ -820,14 +601,6 @@ def compute_prediction(
                 f"复述守卫触发：内容发布于 {published:%Y-%m-%d %H:%M}，"
                 f"已过窗口日 {window_date} 12:00，弃用机构值"
             )
-
-    series_map: dict[str, Sequence[tuple[date, float]]] = {}
-    if brent:
-        series_map["brent"] = list(brent)
-    if wti:
-        series_map["wti"] = list(wti)
-    if sc:
-        series_map["sc"] = list(sc)
 
     quotes: list[InstitutionQuote] = []
     if not guard_triggered:
@@ -886,11 +659,11 @@ def compute_prediction(
                 in_window=in_window,
                 days_to_window=days_to_window,
             )
-        notes.append("机构值均不可用，回退自算兜底")
+        notes.append("机构预测数值均不可用")
     else:
-        notes.append("无机构预测数据，回退自算兜底")
+        notes.append("无机构预测数据")
 
-    # 3) 自算兜底
+    # 机构预测不可用：窗口期内优先沿用本窗口上次预测缓存，否则只输出倒计时
     if not in_window:
         return Prediction(
             tier="countdown",
@@ -907,80 +680,29 @@ def compute_prediction(
             tier="countdown",
             source="self",
             workday_n=workday_n,
-            notes=notes + ["缺少调价窗口日，无法自算"],
+            notes=notes + ["缺少调价窗口日，暂无预测数值"],
             in_window=in_window,
             days_to_window=days_to_window,
         )
-    prev_effective = _previous_effective(records, today)
-    if prev_effective is None:
-        notes.append("缺少上一生效日，无法自算")
-        cached = _load_cached_prediction(
-            state,
-            provider_id,
-            window_date,
-            workday_n=workday_n,
-            days_to_window=days_to_window,
-            notes=notes,
-        )
-        if cached is not None:
-            return cached
-        return Prediction(
-            tier="countdown",
-            source="self",
-            window_date=window_date,
-            workday_n=workday_n,
-            notes=notes,
-            in_window=in_window,
-            days_to_window=days_to_window,
-        )
-    self_result = _self_calc(series_map, prev_effective, window_date)
-    if self_result.tier == "range" and self_result.per_ton is not None:
-        prediction = Prediction(
-            tier="range",
-            source="self",
-            window_date=window_date,
-            workday_n=workday_n,
-            direction=self_result.direction,
-            per_ton=self_result.per_ton,
-            per_ton_min=self_result.per_ton_min,
-            per_ton_max=self_result.per_ton_max,
-            per_liter=_per_liter(self_result.per_ton),
-            notes=notes + self_result.notes,
-            in_window=in_window,
-            days_to_window=days_to_window,
-        )
-    elif self_result.tier == "direction":
-        prediction = Prediction(
-            tier="direction",
-            source="self",
-            window_date=window_date,
-            workday_n=workday_n,
-            direction=self_result.direction,
-            notes=notes + self_result.notes,
-            in_window=in_window,
-            days_to_window=days_to_window,
-        )
-    else:
-        prediction = Prediction(
-            tier="countdown",
-            source="self",
-            window_date=window_date,
-            workday_n=workday_n,
-            notes=notes + self_result.notes,
-            in_window=in_window,
-            days_to_window=days_to_window,
-        )
-        cached = _load_cached_prediction(
-            state,
-            provider_id,
-            window_date,
-            workday_n=workday_n,
-            days_to_window=days_to_window,
-            notes=prediction.notes,
-        )
-        if cached is not None:
-            return cached
-    return prediction
+    cached = _load_cached_prediction(
+        state,
+        provider_id,
+        window_date,
+        workday_n=workday_n,
+        days_to_window=days_to_window,
+        notes=notes,
+    )
+    if cached is not None:
+        return cached
+    return Prediction(
+        tier="countdown",
+        source="self",
+        window_date=window_date,
+        workday_n=workday_n,
+        notes=notes,
+        in_window=in_window,
+        days_to_window=days_to_window,
+    )
 
 
 # ======================== 取数编排（供 Provider 调用） ========================
@@ -1053,7 +775,7 @@ async def _resolve_discovered_bendibao(
 async def run_forecast(
     *,
     config: dict | None = None,
-    province: str = "江苏",
+    province: str = DEFAULT_PROVINCE,
     state: Any = None,
     provider_id: str = "oil_price",
     now: datetime | None = None,
@@ -1076,9 +798,6 @@ async def run_forecast(
     sci99: Sci99Quote | None = None
     jlc: JlcQuote | None = None
     longzhong: LongzhongQuote | None = None
-    brent: list[tuple[date, float]] = []
-    wti: list[tuple[date, float]] = []
-    sc: list[tuple[date, float]] = []
 
     app_key = str(values.get("app_key") or "").strip()
     inst_sources = normalize_inst_sources(values.get("inst_sources"))
@@ -1199,20 +918,6 @@ async def run_forecast(
                 if name not in attempted:
                     attempted.add(name)
                     await triers[name]()
-        provisional_window: date | None = None
-        if local_article is not None:
-            provisional_window = local_article.window_date
-        elif sci99 is not None and sci99.window_date is not None:
-            provisional_window = sci99.window_date
-        elif jlc is not None and jlc.window_date is not None:
-            provisional_window = jlc.window_date
-        elif longzhong is not None and longzhong.window_date is not None:
-            provisional_window = longzhong.window_date
-        elif province_prices is not None:
-            provisional_window = province_prices.window_date()
-        if provisional_window is None:
-            provisional_window, _ = _approx_cycle(official_records, today)
-
     prediction = compute_prediction(
         today=today,
         now=current,
@@ -1222,13 +927,9 @@ async def run_forecast(
         jlc=jlc,
         longzhong=longzhong,
         showapi_window_date=province_prices.window_date() if province_prices else None,
-        brent=brent,
-        wti=wti,
-        sc=sc,
         state=state,
         provider_id=provider_id,
         forecast_enable=forecast_enable,
-        inst_verify=inst_verify,
         fetch_notes=notes,
         window_days=window_span,
     )

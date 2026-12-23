@@ -13,10 +13,7 @@ from typing import Any
 
 from astrbot.api import logger
 
-FLOW_TYPES = ("subscribe", "modify", "unsubscribe")
-FLOW_MODES = ("text", "buttons")
 FREQUENCIES = ("daily", "weekly", "off", "event")
-PARAM_TYPES = ("multiselect", "select", "text", "bool")
 
 # 布尔解析词表（订阅服务 / 文本流程 / 直达解析共用）
 TRUE_TOKENS = frozenset({"y", "yes", "true", "1", "是", "on"})

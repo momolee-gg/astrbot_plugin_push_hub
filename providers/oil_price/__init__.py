@@ -165,7 +165,7 @@ class OilPriceProvider:
             label="省份",
             type="multiselect",
             options=list(PROVINCES),
-            default=["江苏"],
+            default=[DEFAULT_PROVINCE],
             required=True,
             hint="可多选省份：直接回复省份名（如：浙江），或回复序号；回复 更多 翻页",
             groups={name: list(items) for name, items in PROVINCE_GROUPS.items()},
@@ -193,7 +193,7 @@ class OilPriceProvider:
             type="bool",
             default=True,
             required=False,
-            hint="窗口期播报附带 AI 海报（需平台开启图片生成）",
+            hint="播报附带油价海报（HTML / Pillow 渲染，可叠加模型背景）",
         ),
     ]
     default_schedule = Schedule(frequency="daily", time_hhmm="09:00")
@@ -225,8 +225,8 @@ class OilPriceProvider:
                 "全部移除时回退默认顺序。"
                 "本地宝会按天自动发现当轮文章地址并缓存，无需填写 URL；"
                 "可选隆众资讯价格中心（接口自动抓取，无需登录）；"
-                "开启『校验调价来源』时会用官网交叉校验与兜底，"
-                "本地宝与官网数值不一致时采用官网值。"
+                "开启『校验调价来源』时会用官网（卓创 / 金联创，以及已选的隆众）"
+                "交叉校验与兜底，本地宝与官网不一致或缺少字段时采用官网值。"
             ),
             widget="priority_list",
         ),
@@ -237,8 +237,8 @@ class OilPriceProvider:
             default=True,
             section="数据源",
             hint=(
-                "用卓创资讯/金联创官网交叉校验本地宝机构值；"
-                "数值不一致时采用官网值作为预测依据，本地宝值仅记入说明。"
+                "用卓创资讯 / 金联创 / 隆众官网交叉校验本地宝机构值；"
+                "数值不一致或本地宝缺少字段时采用官网值作为预测依据。"
             ),
         ),
         ConfigField(
@@ -247,7 +247,7 @@ class OilPriceProvider:
             type="bool",
             default=True,
             section="预测",
-            hint="按原油变化率估算调价幅度与搁浅概率",
+            hint="窗口期内按机构预测输出调价幅度 / 区间与每升估算",
         ),
         ConfigField(
             name="window_days",
@@ -935,7 +935,7 @@ class OilPriceProvider:
         }
 
     def _remember_prediction(self, state: Any, prediction: Any) -> None:
-        """保存本轮窗口预测，供官方落地计算残差与实时取数不足时兜底沿用。"""
+        """保存本轮窗口预测，供实时取数不足时沿用与调价留档。"""
         if state is None or prediction is None:
             return
         window_date = coerce_date(getattr(prediction, "window_date", None))
@@ -983,7 +983,7 @@ class OilPriceProvider:
         return value
 
     def _record_track(self, state: Any, window_date: date | None, actual_gas: Any) -> None:
-        """把窗口实际调价幅度与上轮预测残差写入 track:{window_date}。"""
+        """把窗口实际调价幅度与上轮预测偏差写入 track:{window_date}（留档）。"""
         if state is None or window_date is None:
             return
         key = f"track:{window_date.isoformat()}"
@@ -1004,7 +1004,7 @@ class OilPriceProvider:
             "window_date": window_date.isoformat(),
             "actual": actual,
             "predicted": predicted,
-            # 方向档 / 缺失预测时不写 0.0（避免被残差守卫误判为「无残差」），写 None
+            # 方向档 / 缺失预测时写 None，避免被误判为 0 偏差
             "abs_residual": abs(residual) if residual is not None else None,
         }
         try:

@@ -9,7 +9,6 @@ from astrbot_plugin_push_hub.providers.oil_price.content import build_window_que
 from astrbot_plugin_push_hub.providers.oil_price.forecast import (
     Prediction,
     compute_prediction,
-    load_previous_residual,
     normalize_inst_sources,
     run_forecast,
     save_institution_state,
@@ -92,45 +91,6 @@ def _jlc(
         workday_n=workday_n,
         window_date=window,
         quote_date=quote_date,
-    )
-
-
-def _workdays(start, end):
-    days = []
-    cur = start
-    while cur <= end:
-        if cur.weekday() < 5:
-            days.append(cur)
-        cur += timedelta(days=1)
-    return days
-
-
-def _sub_workdays(day, count):
-    cur = day
-    remaining = count
-    while remaining > 0:
-        cur -= timedelta(days=1)
-        if cur.weekday() < 5:
-            remaining -= 1
-    return cur
-
-
-def _series(prev_eff, prev_price, cur_price, window=WINDOW, latest=None):
-    cutoff = _sub_workdays(window, 3)
-    prev_days = _workdays(prev_eff - timedelta(days=20), prev_eff - timedelta(days=1))[-10:]
-    cur_days = _workdays(prev_eff, cutoff)
-    pairs = [(day, prev_price) for day in prev_days]
-    pairs += [(day, cur_price) for day in cur_days]
-    if latest is not None:
-        pairs = [item for item in pairs if item[0] <= latest]
-    return pairs
-
-
-def _self_series_up_range():
-    return (
-        _series(PREV_EFF, 70.0, 72.0),
-        _series(PREV_EFF, 70.0, 71.5),
-        _series(PREV_EFF, 500.0, 510.0),
     )
 
 
@@ -371,8 +331,42 @@ class OilForecastInstitutionTest(unittest.TestCase):
         self.assertTrue(all(item["verified"] for item in pred.sources))
         self.assertEqual(pred.per_ton, -315.0)
 
+    def test_local_missing_field_uses_official_site_value(self):
+        local = _local(inst=[InstitutionQuote("卓创资讯", -6.88, None, "down", True)])
+        pred = compute_prediction(
+            today=date(2026, 12, 22),
+            local_article=local,
+            sci99=_sci99(per_ton=-300),
+            jlc=_jlc(per_ton=-330),
+        )
+        self.assertEqual(pred.source, "inst")
+        self.assertEqual(pred.tier, "range")
+        self.assertEqual(pred.per_ton, -315.0)
+        by_name = {item["name"]: item["per_ton"] for item in pred.sources}
+        self.assertEqual(by_name["卓创资讯"], -300)
+        self.assertTrue(any("缺少变化率或幅度" in note for note in pred.notes))
+
+    def test_repost_guard_includes_longzhong_quote_date(self):
+        longzhong = LongzhongQuote(
+            name="隆众资讯",
+            rate=-5.12,
+            per_ton=-240,
+            direction="down",
+            workday_n=9,
+            window_date=WINDOW,
+            quote_date=date(2026, 12, 24),
+        )
+        pred = compute_prediction(
+            today=date(2026, 12, 24),
+            now=datetime(2026, 12, 24, 13, 0),
+            official_records=[OfficialAdjustment(PREV_EFF)],
+            longzhong=longzhong,
+        )
+        self.assertEqual(pred.tier, "countdown")
+        self.assertIsNone(pred.per_ton)
+        self.assertTrue(any("复述守卫" in note for note in pred.notes))
+
     def test_repost_guard_discards_institutions_after_window_noon(self):
-        brent, wti, sc = _self_series_up_range()
         local = _local(published=datetime(2026, 12, 24, 9, 0))
         guarded = compute_prediction(
             today=date(2026, 12, 24),
@@ -381,13 +375,10 @@ class OilForecastInstitutionTest(unittest.TestCase):
             local_article=local,
             sci99=_sci99(),
             jlc=_jlc(),
-            brent=brent,
-            wti=wti,
-            sc=sc,
         )
         self.assertEqual(guarded.source, "self")
-        self.assertEqual(guarded.tier, "range")
-        self.assertEqual(guarded.per_ton, 91.9)
+        self.assertEqual(guarded.tier, "countdown")
+        self.assertIsNone(guarded.per_ton)
         self.assertTrue(any("复述守卫" in note for note in guarded.notes))
         before_noon = compute_prediction(
             today=date(2026, 12, 24),
@@ -536,8 +527,6 @@ class OilForecastHolidayCalendarTest(unittest.TestCase):
 
     def test_forecast_workday_helpers_follow_holiday_calendar(self):
         self.assertEqual(forecast._add_workdays(date(2025, 1, 27), 1), date(2025, 2, 5))
-        self.assertEqual(forecast._sub_workdays(date(2025, 2, 5), 1), date(2025, 1, 27))
-        self.assertEqual(forecast._workdays_between(date(2025, 1, 27), date(2025, 2, 5)), 1)
         self.assertEqual(
             forecast._workdays_inclusive(date(2025, 1, 28), date(2025, 2, 8)), 4
         )
@@ -545,145 +534,38 @@ class OilForecastHolidayCalendarTest(unittest.TestCase):
         self.assertEqual(forecast._add_workdays(date(2030, 1, 4), 1), date(2030, 1, 7))
 
 
-class OilForecastSelfCalcTest(unittest.TestCase):
-    def _run_self(self, brent, wti, sc, today=date(2026, 12, 23)):
-        return compute_prediction(
-            today=today,
-            official_records=[OfficialAdjustment(PREV_EFF)],
-            showapi_window_date=WINDOW,
-            brent=brent,
-            wti=wti,
-            sc=sc,
-        )
-
-    def test_self_range_when_three_sources_same_direction_and_narrow(self):
-        brent, wti, sc = _self_series_up_range()
-        pred = self._run_self(brent, wti, sc)
-        self.assertEqual(pred.tier, "range")
-        self.assertEqual(pred.source, "self")
-        self.assertEqual(pred.direction, "up")
-        self.assertEqual(pred.per_ton, 91.9)
-        self.assertEqual(pred.per_ton_min, -10.6)
-        self.assertEqual(pred.per_ton_max, 219.8)
-        self.assertEqual(pred.per_liter["92"], 0.07)
-        self.assertTrue(pred.in_window)
-        self.assertEqual(pred.days_to_window, 1)
-
-    def test_self_amplitude_without_workday_gate(self):
-        brent, wti, sc = _self_series_up_range()
-        for day in (date(2026, 12, 22), date(2026, 12, 23), date(2026, 12, 24)):
-            detailed = self._run_self(brent, wti, sc, today=day)
-            self.assertEqual(detailed.tier, "range")
-            self.assertEqual(detailed.direction, "up")
-            self.assertEqual(detailed.per_ton, 91.9)
-            self.assertEqual(detailed.per_liter["92"], 0.07)
-
-    def test_self_direction_when_width_200_to_250_or_two_to_one(self):
-        brent = _series(PREV_EFF, 70.0, 71.0)
-        wti = _series(PREV_EFF, 70.0, 71.0)
-        sc = _series(PREV_EFF, 500.0, 530.0)
-        wide = self._run_self(brent, wti, sc)
-        self.assertEqual(wide.tier, "direction")
-        self.assertEqual(wide.direction, "up")
-        self.assertIsNone(wide.per_ton)
-        self.assertEqual(wide.per_liter, {})
-
-        brent2 = _series(PREV_EFF, 70.0, 70.0 + 100.0 / 59.9)
-        wti2 = _series(PREV_EFF, 70.0, 70.0 + 120.0 / 59.6)
-        sc2 = _series(PREV_EFF, 500.0, 500.0 - 60.0 / 9.19)
-        majority = self._run_self(brent2, wti2, sc2)
-        self.assertEqual(majority.tier, "direction")
-        self.assertEqual(majority.direction, "up")
-        self.assertIsNone(majority.per_ton)
-
-    def test_self_degrades_without_countdown(self):
-        brent, wti, sc = _self_series_up_range()
-        # 窗宽 > 250 → 只报方向
-        wide_sc = _series(PREV_EFF, 500.0, 550.0)
-        too_wide = self._run_self(brent, wti, wide_sc)
-        self.assertEqual(too_wide.tier, "direction")
-        self.assertEqual(too_wide.direction, "up")
-        self.assertIsNone(too_wide.per_ton)
-        self.assertTrue(any("只报方向" in note for note in too_wide.notes))
-        # |中位| < 50 → 搁浅方向
-        small = self._run_self(
-            _series(PREV_EFF, 70.0, 70.1),
-            _series(PREV_EFF, 70.0, 70.1),
-            _series(PREV_EFF, 500.0, 499.9),
-        )
-        self.assertEqual(small.tier, "direction")
-        self.assertEqual(small.direction, "flat")
-        self.assertTrue(any("搁浅边界" in note for note in small.notes))
-        # 任一源最新交易日落后窗口日 > 3 个工作日 → 剔除该源继续
-        stale = self._run_self(
-            brent,
-            _series(PREV_EFF, 70.0, 71.5, latest=date(2026, 12, 14)),
-            sc,
-        )
-        self.assertIn(stale.tier, ("range", "direction"))
-        self.assertEqual(stale.direction, "up")
-        self.assertTrue(any("落后窗口日" in note for note in stale.notes))
-        # SC 换月跳空异常 → 剔除 SC 继续
-        jumped = list(sc)
-        last_day = jumped[-1][0]
-        jumped[-1] = (last_day, jumped[-1][1] + 300.0)
-        anomaly = self._run_self(brent, wti, jumped)
-        self.assertNotEqual(anomaly.tier, "countdown")
-        self.assertEqual(anomaly.direction, "up")
-        self.assertTrue(any("换月" in note for note in anomaly.notes))
-        # 单源数据不足 → 剔除该源继续
-        short_wti = _series(PREV_EFF, 70.0, 71.0)[-5:]
-        short = self._run_self(brent, short_wti, sc)
-        self.assertNotEqual(short.tier, "countdown")
-        self.assertEqual(short.direction, "up")
-        self.assertTrue(any("自算数据不足" in note for note in short.notes))
-        # 数据源缺失 → 用剩余源继续出预测
-        missing = self._run_self(brent, [], sc)
-        self.assertNotEqual(missing.tier, "countdown")
-        self.assertEqual(missing.direction, "up")
-        self.assertTrue(any("缺失" in note for note in missing.notes))
-        self.assertTrue(any("剩余源" in note for note in missing.notes))
-
-    def test_self_all_sources_unavailable_is_countdown(self):
-        pred = self._run_self([], [], [])
-        self.assertEqual(pred.tier, "countdown")
-        self.assertTrue(any("缺失" in note for note in pred.notes))
-        self.assertTrue(any("均不可用" in note for note in pred.notes))
-
-    def test_self_brent_missing_uses_remaining_sources(self):
-        _brent, wti, sc = _self_series_up_range()
-        pred = self._run_self([], wti, sc)
-        self.assertNotEqual(pred.tier, "countdown")
-        self.assertEqual(pred.source, "self")
-        self.assertEqual(pred.direction, "up")
-        self.assertTrue(any("缺失" in note and "brent" in note for note in pred.notes))
-
-    def test_outside_window_never_self_calculates_numbers(self):
-        brent, wti, sc = _self_series_up_range()
+class OilForecastNoInstitutionTest(unittest.TestCase):
+    def test_outside_window_without_institutions_is_countdown(self):
         pred = compute_prediction(
             today=date(2026, 12, 20),
             official_records=[OfficialAdjustment(PREV_EFF)],
             showapi_window_date=WINDOW,
-            brent=brent,
-            wti=wti,
-            sc=sc,
         )
         self.assertFalse(pred.in_window)
         self.assertEqual(pred.tier, "countdown")
         self.assertIsNone(pred.per_ton)
         self.assertEqual(pred.days_to_window, 4)
 
-    def test_institution_conflict_with_self_direction(self):
-        brent, wti, sc = _self_series_up_range()
+    def test_inside_window_without_institutions_is_countdown_without_self_calc(self):
+        pred = compute_prediction(
+            today=date(2026, 12, 23),
+            official_records=[OfficialAdjustment(PREV_EFF)],
+            showapi_window_date=WINDOW,
+        )
+        self.assertTrue(pred.in_window)
+        self.assertEqual(pred.tier, "countdown")
+        self.assertIsNone(pred.per_ton)
+        self.assertEqual(pred.per_liter, {})
+        self.assertTrue(any("无机构预测数据" in note for note in pred.notes))
+        self.assertFalse(any("自算" in note for note in pred.notes))
+
+    def test_institution_conflict_without_self_still_uses_median_range(self):
         pred = compute_prediction(
             today=date(2026, 12, 22),
             official_records=[OfficialAdjustment(PREV_EFF)],
             local_article=_local(),
             sci99=_sci99(),
             jlc=_jlc(),
-            brent=brent,
-            wti=wti,
-            sc=sc,
         )
         self.assertEqual(pred.source, "inst")
         self.assertEqual(pred.tier, "range")
@@ -691,33 +573,6 @@ class OilForecastSelfCalcTest(unittest.TestCase):
         self.assertEqual(pred.direction, "down")
         self.assertIsNotNone(pred.per_ton)
         self.assertTrue(pred.per_liter)
-
-    def test_residual_over_300_degrades_range_to_direction(self):
-        state = FakeState()
-        state.data[("oil_price", "track:2026-12-24")] = {"abs_residual": 350}
-        pred = compute_prediction(
-            today=date(2026, 12, 22),
-            local_article=_local(),
-            sci99=_sci99(),
-            jlc=_jlc(),
-            state=state,
-        )
-        self.assertEqual(pred.tier, "range")
-        self.assertEqual(pred.direction, "down")
-        self.assertIsNotNone(pred.per_ton)
-        self.assertTrue(pred.per_liter)
-        self.assertFalse(any("残差" in note for note in pred.notes))
-        ok_state = FakeState()
-        ok_state.data[("oil_price", "track:2026-12-24")] = 300
-        ok = compute_prediction(
-            today=date(2026, 12, 22),
-            local_article=_local(),
-            sci99=_sci99(),
-            jlc=_jlc(),
-            state=ok_state,
-        )
-        self.assertEqual(ok.tier, "range")
-        self.assertEqual(ok.per_ton, -315.0)
 
     def test_forecast_disabled_returns_countdown(self):
         pred = compute_prediction(
@@ -784,7 +639,7 @@ class OilForecastCacheFallbackTest(unittest.TestCase):
         self.assertEqual(pred.per_liter, {})
         self.assertTrue(pred.in_window)
         self.assertEqual(pred.days_to_window, 2)
-        self.assertTrue(any("缺少上一生效日" in note for note in pred.notes))
+        self.assertTrue(any("无机构预测数据" in note for note in pred.notes))
         self.assertTrue(
             any("实时取数不足，沿用本窗口上次预测缓存" in note for note in pred.notes)
         )
@@ -821,16 +676,6 @@ class OilForecastCacheFallbackTest(unittest.TestCase):
 
 
 class OilForecastStateHelpersTest(unittest.TestCase):
-    def test_load_previous_residual_formats(self):
-        state = FakeState()
-        key = ("oil_price", "track:2026-12-24")
-        state.data[key] = 350
-        self.assertEqual(load_previous_residual(state, "oil_price", WINDOW), 350.0)
-        state.data[key] = {"residual": -400}
-        self.assertEqual(load_previous_residual(state, "oil_price", WINDOW), 400.0)
-        self.assertIsNone(load_previous_residual(state, "oil_price", date(2026, 1, 1)))
-        self.assertIsNone(load_previous_residual(None, "oil_price", WINDOW))
-
     def test_save_institution_state_and_price_history_truncation(self):
         state = FakeState()
         pred = Prediction(
@@ -971,21 +816,6 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(
                 sources, "fetch_jlc_chengpy", return_value=_jlc()
             ) as fetch_jlc,
-            mock.patch.object(
-                sources,
-                "fetch_eia_brent",
-                side_effect=AssertionError("outside window must not fetch prices"),
-            ),
-            mock.patch.object(
-                sources,
-                "fetch_eia_wti",
-                side_effect=AssertionError("outside window must not fetch prices"),
-            ),
-            mock.patch.object(
-                sources,
-                "fetch_sina_sc0",
-                side_effect=AssertionError("outside window must not fetch prices"),
-            ),
         ):
             pred, got_prices = await run_forecast(
                 config={
@@ -1035,9 +865,6 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 "fetch_jlc_chengpy",
                 side_effect=AssertionError("inst_verify=false with local should skip"),
             ),
-            mock.patch.object(sources, "fetch_eia_brent", return_value=[]),
-            mock.patch.object(sources, "fetch_eia_wti", return_value=[]),
-            mock.patch.object(sources, "fetch_sina_sc0", return_value=[]),
         ):
             # 默认窗口 4 天（D-3 ~ D）：D-1 在窗口内
             pred_default, _ = await run_forecast(
@@ -1090,9 +917,6 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 "fetch_jlc_chengpy",
                 side_effect=AssertionError("inst_verify=false with local should skip"),
             ),
-            mock.patch.object(sources, "fetch_eia_brent", return_value=[]),
-            mock.patch.object(sources, "fetch_eia_wti", return_value=[]),
-            mock.patch.object(sources, "fetch_sina_sc0", return_value=[]),
         ):
             pred, got_prices = await run_forecast(
                 config={
@@ -1110,8 +934,7 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pred.days_to_window, 2)
         self.assertNotIn(("oil_price", "history:江苏"), state.data)
 
-    async def test_run_forecast_inside_window_self_fallback_and_notes(self):
-        brent, wti, sc = _self_series_up_range()
+    async def test_run_forecast_inside_window_no_institution_returns_countdown(self):
         with (
             mock.patch.object(
                 sources,
@@ -1132,9 +955,6 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 side_effect=sources.SourceRequestError("down"),
             ),
             mock.patch.object(sources, "fetch_jlc_chengpy", return_value=None),
-            mock.patch.object(sources, "fetch_eia_brent", return_value=brent),
-            mock.patch.object(sources, "fetch_eia_wti", return_value=wti),
-            mock.patch.object(sources, "fetch_sina_sc0", return_value=sc),
         ):
             pred, _ = await run_forecast(
                 config={
@@ -1149,62 +969,10 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(pred.per_ton)
         self.assertTrue(any("卓创官网获取或解析失败" in note for note in pred.notes))
         self.assertTrue(any("本地宝当轮文章发现失败" in note for note in pred.notes))
-        self.assertTrue(any("回退自算" in note for note in pred.notes))
+        self.assertTrue(any("无机构预测数据" in note for note in pred.notes))
+        self.assertFalse(any("自算" in note for note in pred.notes))
         self.assertEqual(pred.window_date, WINDOW)
         discover.assert_called_once()
-
-    async def test_run_forecast_eia_wti_failure_has_no_official_fallback(self):
-        brent, _wti, sc = _self_series_up_range()
-        with (
-            mock.patch.object(
-                sources,
-                "fetch_official_adjustments",
-                return_value=[OfficialAdjustment(PREV_EFF)],
-            ),
-            mock.patch.object(sources, "discover_bendibao_url", return_value=None),
-            mock.patch.object(
-                sources,
-                "fetch_bendibao_article",
-                side_effect=AssertionError("未发现链接时不应抓取本地宝"),
-            ),
-            mock.patch.object(
-                sources,
-                "fetch_sci99_refined_oil",
-                side_effect=sources.SourceRequestError("down"),
-            ),
-            mock.patch.object(sources, "fetch_jlc_chengpy", return_value=None),
-            mock.patch.object(sources, "fetch_eia_brent", return_value=brent),
-            mock.patch.object(
-                sources,
-                "fetch_eia_wti",
-                side_effect=sources.SourceRequestError("eia wti down"),
-            ),
-            mock.patch.object(sources, "fetch_sina_sc0", return_value=sc),
-            mock.patch.object(
-                sources,
-                "guarded_request",
-                side_effect=AssertionError("EIA 失败后不应再发起任何官方记录兜底请求"),
-            ),
-            mock.patch.object(
-                sources,
-                "_http_get",
-                side_effect=AssertionError("EIA WTI 失败后不应再发起兜底请求"),
-            ),
-        ):
-            pred, _ = await run_forecast(
-                config={
-                    "forecast_enable": True,
-                    "inst_verify": True,
-                },
-                province="江苏",
-                now=datetime(2026, 12, 23, 9, 0),
-            )
-        self.assertEqual(pred.source, "self")
-        self.assertEqual(pred.tier, "countdown")
-        self.assertIsNone(pred.per_ton)
-        self.assertTrue(pred.in_window)
-        self.assertEqual(pred.window_date, WINDOW)
-        self.assertFalse(any("官方调价记录获取失败" in note for note in pred.notes))
 
     async def test_run_forecast_bendibao_discovers_and_caches(self):
         state = FakeState()
@@ -1659,8 +1427,7 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pred.per_ton, -330.0)
         self.assertTrue(any("卓创官网获取或解析失败" in note for note in pred.notes))
 
-    async def test_run_forecast_sci99_single_failure_verify_false_self_fallback(self):
-        brent, wti, sc = _self_series_up_range()
+    async def test_run_forecast_sci99_single_failure_verify_false_returns_countdown(self):
         with (
             mock.patch.object(
                 sources,
@@ -1677,9 +1444,6 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 "fetch_jlc_chengpy",
                 side_effect=AssertionError("inst_verify=false 不应抓取兜底官网"),
             ),
-            mock.patch.object(sources, "fetch_eia_brent", return_value=brent),
-            mock.patch.object(sources, "fetch_eia_wti", return_value=wti),
-            mock.patch.object(sources, "fetch_sina_sc0", return_value=sc),
         ):
             pred, _ = await run_forecast(
                 config={
@@ -1694,7 +1458,8 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pred.tier, "countdown")
         self.assertIsNone(pred.per_ton)
         self.assertTrue(any("卓创官网获取或解析失败" in note for note in pred.notes))
-        self.assertTrue(any("回退自算" in note for note in pred.notes))
+        self.assertTrue(any("无机构预测数据" in note for note in pred.notes))
+        self.assertFalse(any("自算" in note for note in pred.notes))
 
     async def test_run_forecast_today_official_skips_institution_fetch(self):
         with (
@@ -1848,15 +1613,6 @@ class ForecastSharedFetchCacheTest(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(
                 sources, "fetch_showapi_province", return_value=self._prices()
             ) as showapi,
-            mock.patch.object(
-                sources, "fetch_eia_brent", side_effect=AssertionError("out window")
-            ),
-            mock.patch.object(
-                sources, "fetch_eia_wti", side_effect=AssertionError("out window")
-            ),
-            mock.patch.object(
-                sources, "fetch_sina_sc0", side_effect=AssertionError("out window")
-            ),
         ):
             await run_forecast(
                 config=dict(config),

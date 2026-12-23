@@ -957,24 +957,6 @@ def _success_rate(sent: int, failed: int) -> float:
     return round(sent / denominator * 100, 1)
 
 
-def _status_counts(
-    db: Any, where_sql: str = "", args: tuple = ()
-) -> tuple[int, dict[str, int]]:
-    rows = db.query(
-        "SELECT status, COUNT(*) AS cnt FROM delivery_log" + where_sql + " GROUP BY status",
-        args,
-    )
-    counts = {"sent": 0, "failed": 0, "pending": 0}
-    total = 0
-    for row in rows:
-        count = int(row["cnt"] or 0)
-        total += count
-        status = str(row["status"] or "")
-        if status in counts:
-            counts[status] = count
-    return total, counts
-
-
 def overview_stats(
     db: Any, registry: Any, *, days: int = 7, today: Any = None, prefs: Any = None
 ) -> dict:

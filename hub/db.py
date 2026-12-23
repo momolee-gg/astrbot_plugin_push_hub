@@ -304,12 +304,6 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def default_db_path() -> str:
-    from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-
-    return os.path.join(get_astrbot_data_path(), "plugin_data", PLUGIN_NAME, "hub.db")
-
-
 class Database:
     """SQLite 访问封装：一个实例持有单连接，线程安全（RLock 串行化）。"""
 

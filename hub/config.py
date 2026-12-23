@@ -482,10 +482,3 @@ class Prefs:
     def is_quiet(self, current_time: time | datetime | str) -> bool:
         """当前时间是否落在 quiet_hours 静默区间内。"""
         return in_quiet_hours(self.quiet_hours, current_time)
-
-    def provider_section(self, provider_id: str) -> dict[str, Any]:
-        """读取 providers.<id>.* 原始配置段（深拷贝一层，缺失返回空 dict）。"""
-        config = getattr(self, "_config", None)
-        providers = config.get("providers") if isinstance(config, dict) else None
-        section = providers.get(provider_id) if isinstance(providers, dict) else None
-        return dict(section) if isinstance(section, dict) else {}

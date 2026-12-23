@@ -3,9 +3,7 @@
 - render_monthly_chart：Pillow 绘制月度走势折线图；未安装 Pillow / 数据不足 /
   绘图失败返回 None（由 Renderer 降级文字）；
 - _normalize_styles / _pick_style：海报风格列表归一化与轮换选择（生产主路，
-  供 provider 选风格与 AI 背景提示词）；
-- render_poster_prompt：旧版整张 AI 海报提示词拼装，**仅测试保留**，生产主路已
-  改为 build_prompt() 返回 None + Pillow / HTML 确定性排版，不在生产路径调用。
+  供 provider 选风格与 AI 背景提示词）。
 
 生图服务调用已上移到公共能力 hub.imagegen；本模块只提供图表与风格辅助。
 Pillow 在函数内延迟导入，缺省安全降级。
@@ -20,7 +18,6 @@ from typing import Any
 
 from astrbot.api import logger
 
-from . import params
 from .config_utils import to_bool
 from .content import coerce_date, history_prices
 
@@ -222,46 +219,3 @@ def _pick_style(
     if last_style and last_style in names:
         return pool[(names.index(last_style) + 1) % len(pool)]
     return pool[0]
-
-
-def _strip_content_placeholder(prompt: str) -> str:
-    """去掉旧风格提示词中误含的 {content} 占位符，避免播报正文重复注入。"""
-    return str(prompt or "").replace("{content}", "").strip()
-
-
-def render_poster_prompt(
-    *,
-    styles: Any,
-    style_mode: str,
-    last_style: Any,
-    fields: Any,
-) -> tuple[str, str]:
-    """按选中风格对象拼装海报提示词，返回 (prompt, style_name)。
-
-    注意：生产主路已不再调用本函数（build_prompt() 恒返回 None，海报改由
-    Pillow / HTML 确定性排版）；保留仅供既有单测验证旧提示词拼装规则。
-
-    styles 为 [{name, prompt, enabled}] 对象列表（空 / 无可用项时回退
-    params.DEFAULT_GEN_STYLES）。prompt 为纯风格描述，把「风格名：风格提示词」
-    作为 {style_prompt} 填入固定基础模板 params.POSTER_BASE_TEMPLATE，再按
-    fields 填充 {province} / {date} / {content} 等占位符（{content} 恒为
-    content.text）；旧风格提示词中误含的 {content} 会被去除；未知占位符原样保留。
-    rotate 按 last_style 轮换启用风格，fixed 取首个启用风格。
-    """
-    pool = _normalize_styles(styles) or _normalize_styles(params.DEFAULT_GEN_STYLES)
-    selected = _pick_style(pool, str(style_mode or "rotate"), str(last_style or "").strip())
-    style_name = selected["name"]
-    style_body = _strip_content_placeholder(selected["prompt"])
-    style_text = f"{style_name}：{style_body}" if style_body else style_name
-    mapping: dict[str, str] = {}
-    if isinstance(fields, dict):
-        for key, value in fields.items():
-            name = str(key)
-            if not name or name in ("style", "style_prompt"):
-                continue
-            mapping[name] = "" if value is None else str(value)
-    mapping["style"] = style_name
-    text = params.POSTER_BASE_TEMPLATE.replace("{style_prompt}", style_text)
-    for key, value in mapping.items():
-        text = text.replace("{" + key + "}", value)
-    return text, style_name
