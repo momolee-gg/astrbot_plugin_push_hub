@@ -668,6 +668,62 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["subscriptions"][0]["session_name"], "")
         lark_user._CACHE.clear()
 
+    async def test_group_aliases_from_umo_alias_table_and_feishu_nickname(self):
+        import astrbot_plugin_push_hub.hub.lark_user as lark_user
+
+        sub_group = self._add_subscription(GROUP_UMO, display_name=None)
+        self._add_item(sub_group, {"topics": ["公告"], "detail": False})
+        sub_private = self._add_subscription(PRIVATE_UMO, display_name=None)
+        self._add_item(sub_private, {"topics": ["日报"], "detail": False})
+
+        class Sender:
+            def __init__(self, umo, sender_id, sender_name=""):
+                self.umo = umo
+                self.sender_id = sender_id
+                self.sender_name = sender_name
+
+        class AliasRow:
+            def __init__(self, umo, auto_name="", user_alias=""):
+                self.umo = umo
+                self.auto_name = auto_name
+                self.user_alias = user_alias
+
+        class FakeDB:
+            async def get_umo_senders(self, search="", limit=50, sender_ids=None, offset=0):
+                # 模拟 AstrBot 按 sender_id 去重：同一发送者只返回最近私聊会话
+                return [
+                    (
+                        Sender(PRIVATE_UMO, "u1", "Albert"),
+                        AliasRow(PRIVATE_UMO, auto_name="Albert"),
+                    )
+                ]
+
+            async def get_umo_aliases(self, umos=None):
+                return [
+                    AliasRow(PRIVATE_UMO, auto_name="Albert"),
+                    AliasRow(GROUP_UMO, auto_name="一亩地"),
+                ]
+
+        self.context.db = FakeDB()
+        web_api.request.query = {"search": "一亩地"}
+        lark_user._CACHE.clear()
+        with (
+            mock.patch.object(lark_user, "_iter_lark_clients", return_value=[object()]),
+            mock.patch.object(lark_user, "_fetch_user_name", return_value="momolee"),
+        ):
+            payload = self._json(await self.plugin._web_subscriptions_list())
+        self.assertEqual([s["umo"] for s in payload["subscriptions"]], [GROUP_UMO])
+        group = payload["subscriptions"][0]
+        self.assertEqual(group["session_name"], "一亩地")
+        self.assertEqual(group["session_name_source"], "alias")
+
+        web_api.request.query = {}
+        payload = self._json(await self.plugin._web_subscriptions_list())
+        by_umo = {s["umo"]: s for s in payload["subscriptions"]}
+        self.assertEqual(by_umo[PRIVATE_UMO]["session_name"], "momolee")
+        self.assertEqual(by_umo[PRIVATE_UMO]["session_name_source"], "feishu")
+        lark_user._CACHE.clear()
+
     async def test_touch_seen_session_records_group_name(self):
         class FakeGroup:
             name = "研发群文字"

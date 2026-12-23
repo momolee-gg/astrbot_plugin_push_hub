@@ -31,6 +31,13 @@ class WebSessionsMixin:
             except Exception as exc:
                 logger.warning(f"[推送中心][sessions] 读取 UMO 发送者失败: {exc}")
                 records = []
+        alias_records: list = []
+        if db is not None and hasattr(db, "get_umo_aliases"):
+            try:
+                alias_records = list(await db.get_umo_aliases() or [])
+            except Exception as exc:
+                logger.warning(f"[推送中心][sessions] 读取 UMO 别名失败: {exc}")
+                alias_records = []
         seen_rows: list = []
         try:
             seen_rows = [
@@ -43,7 +50,7 @@ class WebSessionsMixin:
             ]
         except Exception as exc:
             logger.warning(f"[推送中心][sessions] 读取 seen_sessions 失败: {exc}")
-        sessions = build_sessions(records, seen_rows, search)
+        sessions = build_sessions(records, seen_rows, search, alias_records=alias_records)
         return json_response(
             {
                 "ok": True,

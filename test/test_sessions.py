@@ -19,6 +19,13 @@ class FakeAlias:
         self.auto_name = auto_name
 
 
+class FakeAliasRow:
+    def __init__(self, umo, user_alias="", auto_name=""):
+        self.umo = umo
+        self.user_alias = user_alias
+        self.auto_name = auto_name
+
+
 class BuildSessionsTest(unittest.TestCase):
     def test_aggregates_senders_without_admin_flags(self):
         records = [
@@ -198,6 +205,31 @@ class ResolveSessionNamesTest(unittest.TestCase):
         )[private_umo]
         self.assertEqual((real["name"], real["source"]), ("小助手", "alias"))
         self.assertEqual(real["members"], ["张三"])
+
+    def test_alias_records_fill_sessions_missing_from_sender_dedupe(self):
+        private = "lark:FriendMessage:ou_1"
+        group = "lark:GroupMessage:oc_2"
+        alias_rows = [
+            FakeAliasRow(private, auto_name="Albert"),
+            FakeAliasRow(group, auto_name="一亩地"),
+        ]
+        names = resolve_session_names(
+            [(FakeSender(private, "u1", "Albert"), FakeAlias("Albert"))],
+            alias_records=alias_rows,
+        )
+        self.assertEqual(names[group]["name"], "一亩地")
+        self.assertEqual(names[group]["source"], "alias")
+        self.assertEqual(names[group]["scope"], "group")
+        self.assertEqual(names[private]["name"], "Albert")
+        sessions = {
+            item["umo"]: item
+            for item in build_sessions(
+                [(FakeSender(private, "u1", "Albert"), None)],
+                alias_records=alias_rows,
+            )
+        }
+        self.assertEqual(sessions[group]["label"], "一亩地")
+        self.assertEqual(sessions[group]["scope"], "group")
 
     def test_ignores_broken_records_and_seen_rows(self):
         names = resolve_session_names(

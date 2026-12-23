@@ -37,6 +37,7 @@ def build_sessions(
     sender_records: Any,
     seen_rows: Any = None,
     search: str = "",
+    alias_records: Any = None,
 ) -> list[dict]:
     """聚合会话列表；返回按「名称 + UMO」排序的字典列表。
 
@@ -70,6 +71,21 @@ def build_sessions(
         entry = sessions.setdefault(umo, {"umo": umo, "alias": "", "senders": []})
         if not entry["alias"] and data.get("label"):
             entry["alias"] = str(data["label"])
+    # UMO 级别名表（get_umo_aliases 按 UMO 精确返回，不受 sender 去重影响）
+    for alias in alias_records or []:
+        try:
+            if isinstance(alias, dict):
+                umo = str(alias.get("umo") or "").strip()
+            else:
+                umo = str(getattr(alias, "umo", "") or "").strip()
+            label = _alias_label(alias).strip()
+        except Exception:
+            continue
+        if not umo or not label:
+            continue
+        entry = sessions.setdefault(umo, {"umo": umo, "alias": "", "senders": []})
+        if not _is_id_like(label, umo):
+            entry["alias"] = label
     query = str(search or "").strip().lower()
     result: list[dict] = []
     for umo, entry in sessions.items():
@@ -119,14 +135,17 @@ def _is_id_like(value: str, umo: str) -> bool:
 def resolve_session_names(
     sender_records: Any,
     seen_rows: Any = None,
+    alias_records: Any = None,
 ) -> dict[str, dict]:
     """解析会话显示名（纯函数、容错）：{umo: {name, source, members, member_count, scope}}。
 
     名称优先级（subscriptions.display_name 由调用方按最高优先级覆盖，不在此处理）：
       1. 群聊：seen_sessions.group_name；
-      2. 群聊 / 私聊：会话别名（user_alias / auto_name）；
+      2. 群聊 / 私聊：会话别名（user_alias / auto_name，来自 sender_records 与 alias_records）；
       3. 仅私聊：UMO 发送者 sender_name，其次 seen_sessions.label；
       4. 群聊均缺失时名称为空（不拿成员昵称当群名，避免误导）。
+    alias_records 为 AstrBot get_umo_aliases 返回的按 UMO 别名行，用于补齐
+    get_umo_senders 按发送者去重后缺失的其他会话（如同一发送者的多个群）。
     members 为去重后的成员昵称（sender_name，可再补 seen_sessions.label），列表截断到前 8 个，
     member_count 为去重后的成员总数。损坏 / 缺字段 / 空 umo 的记录一律跳过。
     """
@@ -169,6 +188,21 @@ def resolve_session_names(
             except Exception:
                 alias_text = ""
             entry["alias"] = "" if _is_id_like(alias_text, umo) else alias_text
+
+    for alias in alias_records or []:
+        try:
+            if isinstance(alias, dict):
+                umo = str(alias.get("umo") or "").strip()
+            else:
+                umo = str(getattr(alias, "umo", "") or "").strip()
+            alias_text = _alias_label(alias).strip()
+        except Exception:
+            continue
+        if not umo or not alias_text:
+            continue
+        entry = ensure(umo)
+        if not _is_id_like(alias_text, umo):
+            entry["alias"] = alias_text
 
     for row in seen_rows or []:
         try:

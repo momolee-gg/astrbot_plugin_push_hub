@@ -11,7 +11,7 @@ from astrbot.api.web import error_response, json_response, request
 from ..handlers.common import DEFAULT_TIME_HHMM
 from ..hub import insights
 from ..hub.flow import expand_subscribe_variants
-from ..hub.lark_user import resolve_private_names
+from ..hub.lark_user import private_open_id, resolve_private_names
 from ..hub.models import FREQUENCIES, SubscriptionItem
 from ..hub.planner import variant_effective_schedule
 from ..hub.planner import variant_key as planner_variant_key
@@ -114,25 +114,14 @@ class WebSubscriptionsMixin:
 
         名称数据仅供订阅总览展示；AstrBot DB / seen_sessions 任何异常只记 warning
         并退化为空名称，绝不让订阅列表接口因此报错。
+
+        群聊名称同时读取 AstrBot umo_aliases（get_umo_aliases 按 UMO 精确查询，
+        避免 get_umo_senders 按发送者去重后同一发送者所在多个群缺失别名）；
+        飞书私聊始终尝试用通讯录 nickname 覆盖平台别名（auto_name 可能是企业显示名）。
         """
-        records: list = []
-        db = None
-        try:
-            db = self.context.get_db()
-        except Exception as exc:
-            logger.warning(f"[推送中心][subscriptions] 获取 AstrBot 数据库失败: {exc}")
-        if db is not None and hasattr(db, "get_umo_senders"):
-            try:
-                records = await asyncio.wait_for(
-                    db.get_umo_senders("", 500), timeout=_SESSION_NAMES_TIMEOUT
-                )
-            except Exception as exc:
-                logger.warning(f"[推送中心][subscriptions] 读取 UMO 发送者失败: {exc}")
-                records = []
-        seen_rows: list = []
         umos: list[str] = []
+        seen_rows: list = []
         try:
-            umos = []
             for row in self.db.query("SELECT umo, identity FROM subscriptions"):
                 umo = str(row["umo"] or row["identity"] or "")
                 if umo and umo not in umos:
@@ -164,21 +153,48 @@ class WebSubscriptionsMixin:
         except Exception as exc:
             logger.warning(f"[推送中心][subscriptions] 读取 seen_sessions 失败: {exc}")
             seen_rows = []
+        records: list = []
+        alias_records: list = []
+        db = None
         try:
-            names = resolve_session_names(records, seen_rows)
+            db = self.context.get_db()
+        except Exception as exc:
+            logger.warning(f"[推送中心][subscriptions] 获取 AstrBot 数据库失败: {exc}")
+        if db is not None:
+            if hasattr(db, "get_umo_senders"):
+                try:
+                    records = await asyncio.wait_for(
+                        db.get_umo_senders("", 500), timeout=_SESSION_NAMES_TIMEOUT
+                    )
+                except Exception as exc:
+                    logger.warning(f"[推送中心][subscriptions] 读取 UMO 发送者失败: {exc}")
+                    records = []
+            if umos and hasattr(db, "get_umo_aliases"):
+                try:
+                    alias_records = list(
+                        await asyncio.wait_for(
+                            db.get_umo_aliases(umos), timeout=_SESSION_NAMES_TIMEOUT
+                        )
+                        or []
+                    )
+                except Exception as exc:
+                    logger.warning(f"[推送中心][subscriptions] 读取 UMO 别名失败: {exc}")
+                    alias_records = []
+        try:
+            names = resolve_session_names(records, seen_rows, alias_records)
         except Exception as exc:
             logger.warning(f"[推送中心][subscriptions] 解析会话名称失败: {exc}")
             return {}
-        # 私聊缺名时用飞书客户端补查对方昵称（失败 / 无权限保持空名称，前端回退 UMO）
+        # 飞书私聊：通讯录 nickname 优先于平台别名（auto_name 可能是企业显示名）
         try:
-            missing = [
+            private_targets = [
                 umo
                 for umo in umos
-                if not (names.get(umo) or {}).get("name")
+                if private_open_id(umo)
                 and (names.get(umo) or {}).get("scope", "private") == "private"
             ]
-            if missing:
-                fetched = await resolve_private_names(self.context, missing)
+            if private_targets:
+                fetched = await resolve_private_names(self.context, private_targets)
                 for umo, name in fetched.items():
                     entry = names.setdefault(
                         umo,
