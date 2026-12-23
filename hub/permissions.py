@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from astrbot.api import logger
+
 from .config import Prefs
 
 ROLE_GROUP_ADMIN = "group_admin"
@@ -39,7 +41,6 @@ class PermissionDecision:
     role: str = ROLE_NONE
     reason: str = ""
     self_only: bool = False
-    fallback: bool = False
 
 
 class GroupAdminProbe(Protocol):
@@ -66,6 +67,32 @@ def resolve_role(actor: Actor) -> str:
 
 def is_blocked(umo: str, prefs: Prefs) -> bool:
     return bool(umo) and umo in prefs.blocked_targets
+
+
+def item_is_self_only_owned(actor: Actor | None, item: Any) -> bool:
+    """订阅项是否为该操作者本人的 self_only 项（可见性 / 管理校验共用）。"""
+    sender_id = str(getattr(actor, "sender_id", "") or "") if actor is not None else ""
+    return (
+        bool(sender_id)
+        and getattr(item, "visibility", "") == "self_only"
+        and getattr(item, "owner_sender_id", "") == sender_id
+    )
+
+
+def item_visible_to_actor(actor: Actor | None, subscription: Any, item: Any) -> bool:
+    """订阅项可见性规则（列表 / 可操作项口径，行为与历史保持一致）。
+
+    - 私聊订阅主体内全部项可见；
+    - 群管可见全部项；
+    - 群内其余成员可见群级项（visibility='group'）与本人的 self_only 项。
+    """
+    if getattr(subscription, "scope", "") == "private":
+        return True
+    if actor is not None and resolve_role(actor) == ROLE_GROUP_ADMIN:
+        return True
+    if getattr(item, "visibility", "group") == "group":
+        return True
+    return item_is_self_only_owned(actor, item)
 
 
 def check_can_subscribe(actor: Actor, prefs: Prefs) -> PermissionDecision:
@@ -120,6 +147,41 @@ def check_manage_subscription(
             return PermissionDecision(False, ROLE_MEMBER, "只能管理本群订阅")
         return PermissionDecision(False, ROLE_MEMBER, "仅群管理员可管理本群订阅")
     return PermissionDecision(False, ROLE_NONE, "无法识别的订阅主体类型")
+
+
+def check_manage_item(
+    actor: Actor, subscription: Any, item: Any, prefs: Prefs
+) -> PermissionDecision:
+    """修改 / 退订单个订阅项的管理权限判定（含个人项 self_only 例外）。
+
+    这是订阅项级管理权限的单一判定入口（flow 的 _can_manage_item 委托至此）。
+    """
+    if actor is None:
+        return PermissionDecision(False, ROLE_NONE, "无法识别操作者")
+    if is_blocked(actor.umo, prefs):
+        return PermissionDecision(False, ROLE_NONE, "该会话已被加入黑名单，暂不可操作")
+    if subscription is None:
+        return PermissionDecision(False, ROLE_NONE, "订阅主体不存在")
+    sub_umo = getattr(subscription, "umo", None) or getattr(subscription, "identity", "")
+    if actor.scope == "private":
+        if getattr(subscription, "scope", "") == "private" and sub_umo == actor.umo:
+            return PermissionDecision(True, ROLE_MEMBER)
+        return PermissionDecision(False, ROLE_MEMBER, "只能管理本人的私聊订阅")
+    if getattr(subscription, "scope", "") != "group" or sub_umo != actor.umo:
+        return PermissionDecision(False, ROLE_MEMBER, "只能管理本群订阅")
+    if actor.group_probe_unavailable:
+        return PermissionDecision(
+            False,
+            ROLE_MEMBER,
+            "当前平台无法识别群管理员，请到私聊处理订阅",
+        )
+    if actor.is_platform_group_admin:
+        return PermissionDecision(True, ROLE_GROUP_ADMIN)
+    if prefs.group_member_subscribe == "allow" and item_is_self_only_owned(actor, item):
+        return PermissionDecision(True, ROLE_MEMBER, self_only=True)
+    if getattr(item, "visibility", "") == "self_only":
+        return PermissionDecision(False, ROLE_MEMBER, "只能管理自己的个人订阅")
+    return PermissionDecision(False, ROLE_MEMBER, "仅群管理员可管理本群订阅")
 
 
 def check_query_allowed(
@@ -186,7 +248,8 @@ async def probe_group_admin(probe: GroupAdminProbe | None, event: Any) -> tuple[
         return False, True
     try:
         result = await probe.is_group_admin(event)
-    except Exception:
+    except Exception as exc:
+        logger.warning(f"[推送中心][permissions] 平台群管理探测异常，按不可用处理: {exc}")
         return False, True
     if result is None:
         return False, True
@@ -194,7 +257,12 @@ async def probe_group_admin(probe: GroupAdminProbe | None, event: Any) -> tuple[
 
 
 class PermissionGuard:
-    """绑定配置与平台探测器的权限判定入口。"""
+    """绑定配置与平台探测器的权限判定入口。
+
+    生产主路径使用 actor_from_event 构造 Actor，再经 check_* 函数判定；
+    role / can_subscribe / can_manage / can_query / check_item_limit 供调用方与测试
+    查询判定结果（保留为公开接口，不删除）。
+    """
 
     def __init__(self, prefs: Prefs, probe: GroupAdminProbe | None = None) -> None:
         self.prefs = prefs
@@ -242,7 +310,10 @@ class PermissionGuard:
         if callable(sender_fn):
             try:
                 sender_id = str(sender_fn() or "")
-            except Exception:
+            except Exception as exc:
+                logger.debug(
+                    f"[推送中心][permissions] 读取发送人 ID 失败，按空值处理: {exc}"
+                )
                 sender_id = ""
         resolved_scope = scope or scope_from_umo(umo)
         platform_admin = False

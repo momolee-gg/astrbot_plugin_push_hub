@@ -24,25 +24,34 @@ from astrbot.api import logger
 
 from .config import Prefs
 from .db import now_iso
-from .flow_render import ButtonRenderer, TextRenderer
+from .flow_render import ButtonBuilder, ButtonRenderer, TextRenderer, allow_back
 from .lark_probe import LarkGroupAdminProbe
 from .models import (
     FREQUENCIES,
+    GROUP_MESSAGE_TYPE,
+    PLATFORM_LARK,
+    RECEIVE_ID_TYPE_CHAT_ID,
+    RECEIVE_ID_TYPE_OPEN_ID,
     Draft,
     Step,
     StepError,
     SubscriptionItem,
+    normalize_time_hhmm,
+    parse_bool_token,
+    same_value,
 )
 from .permissions import (
-    ROLE_GROUP_ADMIN,
     ROLE_MEMBER,
+    ROLE_NONE,
     Actor,
     PermissionDecision,
     PermissionGuard,
     check_can_subscribe,
     check_item_limit,
+    check_manage_item,
     check_manage_subscription,
     is_blocked,
+    item_is_self_only_owned,
 )
 from .settings import provider_health, provider_values
 from .subscription import (
@@ -110,11 +119,8 @@ CONTROL_WORDS: dict[str, str] = {
     "?": "help",
 }
 
-_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _TOKEN_SPLIT_RE = re.compile(r"[,，、\s]+")
 _CONFIRM_TOKENS = {"确认", "确定", "是", "y", "yes", "ok"}
-_TRUE_TOKENS = {"y", "yes", "true", "1", "是", "on"}
-_FALSE_TOKENS = {"n", "no", "false", "0", "否", "off"}
 _WEEKDAY_NAMES = {
     1: "周一",
     2: "周二",
@@ -127,9 +133,10 @@ _WEEKDAY_NAMES = {
 _FREQ_LABELS = {"daily": "每天", "weekly": "每周", "event": "仅事件触发", "off": "暂停"}
 _COMMON_TIMES = ("07:00", "08:00", "09:00", "12:00", "18:00", "20:00")
 _BUTTON_STYLES = ("default", "primary", "success", "danger")
+# 交互 / 去重 / 卡片锁表容量上限（淘汰最旧条目）
 _MAX_SEEN_INTERACTIONS = 500
-# 临时关闭原位刷新：飞书侧对同一张卡片的重复更新会导致后续点击不再投递，
-# 先改为每步发送新卡片（每张卡片只被点击一次），排查清楚后再打开。
+# 原位刷新开关：打开时优先对同一张卡片做 CardKit 原位更新，
+# 达到单卡上限或失败时回退发送新卡片。
 _CARD_INPLACE_UPDATE_ENABLED = True
 # 单张卡片最多原位更新次数：飞书侧同一张卡片更新约 5~6 次后，后续按钮点击不再投递；
 # 达到上限就发送一张新卡片继续（新卡片计数从 0 开始）。
@@ -141,6 +148,8 @@ _MAX_RECENT_CLICKS = 500
 _CARD_UPDATE_MIN_INTERVAL_SECONDS = 0.35
 _MAX_CARD_UPDATE_LOCKS = 200
 _CARD_STATE_TTL_SECONDS = 300.0
+# 流程步骤缓存容量上限（按完整草稿内容指纹缓存，LRU 淘汰）
+_STEPS_CACHE_MAX_ENTRIES = 512
 
 
 def parse_control(text: str) -> str | None:
@@ -149,15 +158,6 @@ def parse_control(text: str) -> str | None:
     if not key:
         return None
     return CONTROL_WORDS.get(key)
-
-
-def _normalize_time_str(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    matched = _TIME_RE.match(value.strip())
-    if not matched:
-        return None
-    return f"{int(matched.group(1)):02d}:{matched.group(2)}"
 
 
 def _iso_after(seconds: float) -> str:
@@ -206,7 +206,8 @@ class SenderScopedFilter(SessionFilter):
         if callable(getter):
             try:
                 sender = str(getter() or "")
-            except Exception:
+            except Exception as exc:
+                logger.debug(f"[推送中心][flow] 读取发送人失败: {exc}")
                 sender = ""
         return f"{umo}::{sender}"
 
@@ -278,7 +279,7 @@ def delete_draft(db: Any, umo: str, sender_id: str) -> None:
 def build_param_steps(provider: Any, draft: Draft | None = None) -> list[Step]:
     """按 provider.params 声明顺序生成参数步骤；skip_if 为真的参数跳过。
 
-    type == "multiselect" 的参数（如油价 kind/province、油号）直接生成多选步骤，
+    type == "multiselect" 的参数直接生成多选步骤，
     订阅 / 修改流程一致；多选结果保存为同一条订阅项的列表参数。
     """
     params = dict(draft.params) if draft is not None else {}
@@ -318,9 +319,7 @@ def build_param_steps(provider: Any, draft: Draft | None = None) -> list[Step]:
         }
         groups = getattr(spec, "groups", None)
         if isinstance(groups, dict) and groups:
-            meta["groups"] = {
-                str(name): list(values) for name, values in groups.items()
-            }
+            meta["groups"] = {str(name): list(values) for name, values in groups.items()}
         steps.append(
             Step(
                 key=spec.name,
@@ -337,7 +336,7 @@ def build_param_steps(provider: Any, draft: Draft | None = None) -> list[Step]:
 def expand_subscribe_variants(provider: Any, params: Any) -> list[dict]:
     """把订阅项多选参数展开为多条单值参数 dict，用于确认页预览（不用于创建多条订阅项）。
 
-    优先调用 provider.expand_subscribe_params（如油价按类型 × 省份展开、official 去重）；
+    优先调用 provider.expand_subscribe_params 由内容源自行展开多选参数并去重；
     否则原样返回单个参数 dict。
     """
     source = dict(params) if isinstance(params, dict) else {}
@@ -345,7 +344,8 @@ def expand_subscribe_variants(provider: Any, params: Any) -> list[dict]:
     if callable(hook):
         try:
             expanded = hook(source)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] expand_subscribe_params 异常: {exc}")
             expanded = None
         if isinstance(expanded, list):
             variants = [dict(item) for item in expanded if isinstance(item, dict)]
@@ -362,7 +362,6 @@ class FlowResult:
     draft: Draft | None = None
     step: Step | None = None
     text: str = ""
-    show_all: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -398,6 +397,8 @@ class SubscriptionFlow:
         self._card_update_locks: dict[str, asyncio.Lock] = {}
         self._card_update_last: dict[str, float] = {}
         self._card_sequences: dict[str, int] = {}
+        # 步骤缓存：(会话, 草稿完整指纹) -> 步骤列表；草稿写入 / 内容变化即失效
+        self._steps_cache: OrderedDict[tuple, list[Step]] = OrderedDict()
 
     # ---- 基础访问 ---------------------------------------------------------
 
@@ -411,11 +412,12 @@ class SubscriptionFlow:
                 result = all_fn()
                 if isinstance(result, (list, tuple)):
                     return list(result)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"[推送中心][flow] 枚举内容源异常: {exc}")
         try:
             return list(registry)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 遍历内容源注册表异常: {exc}")
             return []
 
     def _provider(self, provider_id: Any) -> Any:
@@ -426,7 +428,8 @@ class SubscriptionFlow:
         if callable(getter):
             try:
                 return getter(pid)
-            except Exception:
+            except Exception as exc:
+                logger.debug(f"[推送中心][flow] 获取内容源 {pid} 异常: {exc}")
                 return None
         return None
 
@@ -437,12 +440,12 @@ class SubscriptionFlow:
             values = provider_values(provider, self.config)
             if isinstance(values, dict) and "enable" in values:
                 return bool(values.get("enable"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 读取内容源启用配置异常: {exc}")
         return True
 
     @staticmethod
-    def _kind_value_list(raw: Any) -> list[str]:
+    def _value_list(raw: Any) -> list[str]:
         if isinstance(raw, (list, tuple, set)):
             return [str(item).strip() for item in raw if item not in (None, "")]
         if raw in (None, ""):
@@ -450,46 +453,66 @@ class SubscriptionFlow:
         text = str(raw).strip()
         return [text] if text else []
 
-    def _subscribe_kind_values(
-        self, provider: Any, draft: Draft | None
-    ) -> list[str] | None:
-        """provider 的 kind 参数为 multiselect 时返回所选值列表（兼容标量/列表）。
-
-        返回 None 表示不限制（无 kind 多选声明的 provider，如 demo）。
-        订阅与修改流程统一适用。
-        """
-        if provider is None:
-            return None
-        specs = list(getattr(provider, "params", None) or [])
-        kind_spec = next(
-            (spec for spec in specs if getattr(spec, "name", "") == "kind"), None
-        )
-        if kind_spec is None or getattr(kind_spec, "type", "") != "multiselect":
-            return None
-        raw = (
-            (draft.params or {}).get("kind", getattr(kind_spec, "default", None))
-            if draft is not None
-            else getattr(kind_spec, "default", None)
-        )
-        values = self._kind_value_list(raw)
-        if not values:
-            values = self._kind_value_list(getattr(kind_spec, "default", None))
-        return values
+    @staticmethod
+    def _option_trigger(option: Any) -> str:
+        """选项的触发类型：dict 的 "trigger" 元数据，缺省视为 "schedule"。"""
+        if isinstance(option, dict):
+            trigger = option.get("trigger")
+            if isinstance(trigger, str):
+                trigger = trigger.strip().lower()
+                if trigger:
+                    return trigger
+        return "schedule"
 
     @staticmethod
-    def _has_scheduled_kind(kinds: list[str]) -> bool:
-        return any(kind in ("regular", "monthly") for kind in kinds)
+    def _trigger_params(provider: Any) -> list[Any]:
+        """返回选项声明了 trigger 元数据的参数 spec 列表。"""
+        specs: list[Any] = []
+        for spec in getattr(provider, "params", None) or []:
+            options = getattr(spec, "options", None) or []
+            if any(isinstance(opt, dict) and "trigger" in opt for opt in options):
+                specs.append(spec)
+        return specs
 
-    def _frequency_options(
-        self, provider: Any, draft: Draft | None = None
-    ) -> list[dict]:
+    def _has_trigger_meta(self, provider: Any) -> bool:
+        return bool(self._trigger_params(provider))
+
+    def _selected_triggers(self, provider: Any, params: Any) -> list[str]:
+        """带 trigger 元数据的参数所选值对应的触发类型（多选取全部，含默认值回退）。"""
+        params = params if isinstance(params, dict) else {}
+        triggers: list[str] = []
+        for spec in self._trigger_params(provider):
+            name = str(getattr(spec, "name", "") or "")
+            if not name:
+                continue
+            raw = params.get(name, getattr(spec, "default", None))
+            values = self._value_list(raw)
+            if not values:
+                values = self._value_list(getattr(spec, "default", None))
+            option_triggers: dict[str, str] = {}
+            for option in getattr(spec, "options", None) or []:
+                if isinstance(option, dict):
+                    option_triggers[str(option.get("value", ""))] = self._option_trigger(
+                        option
+                    )
+                else:
+                    option_triggers[str(option)] = "schedule"
+            for value in values:
+                triggers.append(option_triggers.get(value, "schedule"))
+        return triggers
+
+    def _is_event_only(self, provider: Any, params: Any) -> bool:
+        """所选值存在且全部为事件触发时返回 True。"""
+        triggers = self._selected_triggers(provider, params)
+        return bool(triggers) and all(item == "event" for item in triggers)
+
+    def _frequency_options(self, provider: Any, draft: Draft | None = None) -> list[dict]:
         options = [
             {"label": "每天", "value": "daily"},
             {"label": "每周", "value": "weekly"},
         ]
-        kinds = self._subscribe_kind_values(provider, draft)
-        if kinds is not None:
-            # 油价等多选订阅向导：仅提供 每天 / 每周（公告事件触发、月度由调度钩子决定）
+        if self._has_trigger_meta(provider):
+            # 带 trigger 元数据的订阅向导：频率只提供 每天 / 每周（事件/特殊调度由值决定）
             return options
         if getattr(provider, "events", None):
             options.append({"label": "仅事件触发", "value": "event"})
@@ -502,21 +525,22 @@ class SubscriptionFlow:
         allowed = {opt["value"] for opt in self._frequency_options(provider, draft)}
         try:
             values = provider_values(provider, self.config)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 读取默认调度配置异常: {exc}")
             values = {}
         raw_freq = values.get("default_frequency") if isinstance(values, dict) else None
         raw_time = values.get("default_time") if isinstance(values, dict) else None
         freq = ""
         if isinstance(raw_freq, str) and raw_freq.strip().lower() in allowed:
             freq = raw_freq.strip().lower()
-        time_hhmm = _normalize_time_str(raw_time)
+        time_hhmm = normalize_time_hhmm(raw_time)
         schedule = getattr(provider, "default_schedule", None)
         if not freq:
             candidate = str(getattr(schedule, "frequency", "daily") or "daily")
             freq = candidate if candidate in allowed else "daily"
         if not time_hhmm:
             time_hhmm = (
-                _normalize_time_str(getattr(schedule, "time_hhmm", "08:00")) or "08:00"
+                normalize_time_hhmm(getattr(schedule, "time_hhmm", "08:00")) or "08:00"
             )
         return freq, time_hhmm
 
@@ -527,9 +551,8 @@ class SubscriptionFlow:
         return build_param_steps(provider, draft)
 
     def schedule_steps(self, provider: Any, draft: Draft) -> list[Step]:
-        kinds = self._subscribe_kind_values(provider, draft)
-        if kinds is not None and not self._has_scheduled_kind(kinds):
-            # 只选了调价公告：事件触发，无需频率/周几/时间步骤
+        if self._is_event_only(provider, draft.params):
+            # 所选值全部为事件触发：无需频率/周几/时间步骤
             return []
         steps = [
             Step(
@@ -558,7 +581,7 @@ class SubscriptionFlow:
         if draft.frequency in ("daily", "weekly"):
             if draft.mode == "buttons":
                 times = list(_COMMON_TIMES)
-                current = _normalize_time_str(draft.time_hhmm)
+                current = normalize_time_hhmm(draft.time_hhmm)
                 if current and current not in times:
                     times.append(current)
                 options = [{"label": value, "value": value} for value in times]
@@ -593,7 +616,8 @@ class SubscriptionFlow:
         if callable(hook):
             try:
                 result = hook(params, frequency, weekdays, time_hhmm)
-            except Exception:
+            except Exception as exc:
+                logger.warning(f"[推送中心][flow] variant_schedule 钩子异常: {exc}")
                 result = None
             if isinstance(result, (tuple, list)) and len(result) == 3:
                 frequency = str(result[0] or frequency)
@@ -602,20 +626,6 @@ class SubscriptionFlow:
         if frequency != "weekly":
             weekdays = []
         return frequency, weekdays, time_hhmm
-
-    @staticmethod
-    def _kind_label(provider: Any, kind: str) -> str:
-        for spec in getattr(provider, "params", None) or []:
-            if getattr(spec, "name", "") != "kind":
-                continue
-            for opt in getattr(spec, "options", None) or []:
-                if isinstance(opt, dict):
-                    if str(opt.get("value", "")) == kind:
-                        return str(opt.get("label") or kind)
-                elif str(opt) == kind:
-                    return str(opt)
-            break
-        return kind
 
     def _variant_summary_text(
         self,
@@ -626,26 +636,16 @@ class SubscriptionFlow:
         time_hhmm: str,
     ) -> str:
         params = params if isinstance(params, dict) else {}
-        kind_values = self._kind_value_list(params.get("kind"))
-        kind = kind_values[0] if kind_values else ""
-        if kind:
-            parts = [self._kind_label(provider, kind)]
-            provinces = self._kind_value_list(params.get("province"))
-            province = provinces[0] if provinces else ""
-            if kind != "official" and province not in (None, ""):
-                parts.append(str(province))
-            if kind == "official":
-                schedule_text = "事件触发（公告发布时推送）"
-            elif kind == "monthly" and str(frequency) == "daily":
-                time_text = _normalize_time_str(time_hhmm) or str(time_hhmm or "")
-                schedule_text = f"每月 1 日 {time_text}".strip()
-            else:
-                schedule_text = format_schedule(frequency, weekdays, time_hhmm)
-            parts.append(schedule_text)
-            return "· " + "｜".join(parts)
-        name = str(
-            getattr(provider, "name", "") or getattr(provider, "id", "") or "订阅"
-        )
+        hook = getattr(provider, "variant_summary", None)
+        if callable(hook):
+            try:
+                summary = hook(params, frequency, list(weekdays or []), time_hhmm)
+            except Exception as exc:
+                logger.warning(f"[推送中心][flow] variant_summary 钩子异常: {exc}")
+                summary = None
+            if summary is not None:
+                return str(summary)
+        name = str(getattr(provider, "name", "") or getattr(provider, "id", "") or "订阅")
         parts = [name]
         param_text = format_params(provider, params)
         if param_text:
@@ -666,9 +666,7 @@ class SubscriptionFlow:
             if key in seen_keys:
                 continue
             seen_keys.add(key)
-            frequency, weekdays, time_hhmm = self._variant_schedule(
-                provider, params, draft
-            )
+            frequency, weekdays, time_hhmm = self._variant_schedule(provider, params, draft)
             plan.append(
                 {
                     "params": params,
@@ -692,21 +690,19 @@ class SubscriptionFlow:
         if params_key is None:
             try:
                 _params, params_key = normalize_params(provider, draft.params)
-            except Exception:
+            except Exception as exc:
+                logger.debug(f"[推送中心][flow] 预检参数规范化失败: {exc}")
                 return False, 0
         actor = self._draft_actor(draft)
         umo = self._draft_umo(draft)
         visibility = "self_only" if draft.scope == "self_only" else "group"
-        owner = (
-            actor.sender_id
-            if visibility == "self_only" and actor is not None
-            else None
-        )
+        owner = actor.sender_id if visibility == "self_only" and actor is not None else None
         subscription = None
         if umo:
             try:
                 subscription = self.service.get_subscription_by_target(umo)
-            except Exception:
+            except Exception as exc:
+                logger.warning(f"[推送中心][flow] 预检查询订阅主体异常: {exc}")
                 subscription = None
         if subscription is None or subscription.id is None:
             return False, 0
@@ -720,15 +716,19 @@ class SubscriptionFlow:
                 owner_sender_id=owner,
             )
             duplicate = conflict is not None
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 预检重复订阅失败: {exc}")
             duplicate = False
         try:
             current = int(self.service.count_items(subscription.id))
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 预检项数失败: {exc}")
             current = 0
         return duplicate, current
 
-    def confirm_step(self, provider: Any, draft: Draft) -> Step:
+    def confirm_step(
+        self, provider: Any, draft: Draft, *, with_checks: bool = True
+    ) -> Step:
         if draft.flow_type == "modify":
             lines = [
                 f"确认修改订阅项 #{draft.item_id}",
@@ -743,13 +743,10 @@ class SubscriptionFlow:
                 kind="confirm",
                 options=[],
             )
-        kinds = self._subscribe_kind_values(provider, draft)
-        if kinds is not None and not self._has_scheduled_kind(kinds):
+        if self._is_event_only(provider, draft.params):
             freq_text = "仅事件触发"
         else:
-            freq_text = format_schedule(
-                draft.frequency, draft.weekdays, draft.time_hhmm
-            )
+            freq_text = format_schedule(draft.frequency, draft.weekdays, draft.time_hhmm)
         lines = [
             "确认订阅信息",
             f"内容源：{provider.name}",
@@ -762,6 +759,7 @@ class SubscriptionFlow:
             _params, params_key = normalize_params(provider, draft.params)
             plan = self._subscribe_plan(provider, draft)
         except Exception as exc:
+            logger.debug(f"[推送中心][flow] 确认页预览参数异常: {exc}")
             plan = []
             params_key = None
             lines.append(f"参数有误：{exc}")
@@ -769,22 +767,23 @@ class SubscriptionFlow:
             lines.append(f"将包含 {len(plan)} 个推送内容：")
             for variant in plan:
                 lines.append(variant["summary"])
-            duplicate, current = self._precheck_subscription(
-                provider, draft, params_key
-            )
-            if duplicate:
-                lines.append(
-                    "已订阅相同内容，可发送 /修改订阅 修改，或回复 退出 取消"
+            # 重复项 / 项数 / 服务查询较重：仅在当前确为确认步时执行
+            # （进入确认步时由 _advance_after_apply 刷新完整确认步）。
+            if with_checks:
+                duplicate, current = self._precheck_subscription(
+                    provider, draft, params_key
                 )
-            elif self.service is not None:
-                decision = check_item_limit(current, self.prefs, delta=1)
-                if not decision.allowed:
-                    limit = self.prefs.max_items_per_target
-                    lines.append(
-                        "⚠️ 超出本会话剩余额度"
-                        f"（上限 {limit} 项，当前 {current} 项），"
-                        "请返回减少选择或先退订"
-                    )
+                if duplicate:
+                    lines.append("已订阅相同内容，可发送 /修改订阅 修改，或回复 退出 取消")
+                elif self.service is not None:
+                    decision = check_item_limit(current, self.prefs, delta=1)
+                    if not decision.allowed:
+                        limit = self.prefs.max_items_per_target
+                        lines.append(
+                            "⚠️ 超出本会话剩余额度"
+                            f"（上限 {limit} 项，当前 {current} 项），"
+                            "请返回减少选择或先退订"
+                        )
         if draft.mode == "text":
             lines.append("回复 确认 完成订阅，返回 修改，退出 取消")
         return Step(
@@ -794,10 +793,12 @@ class SubscriptionFlow:
             options=[],
         )
 
-    def flow_steps(self, provider: Any, draft: Draft) -> list[Step]:
+    def flow_steps(
+        self, provider: Any, draft: Draft, *, with_checks: bool = True
+    ) -> list[Step]:
         steps = build_param_steps(provider, draft)
         steps.extend(self.schedule_steps(provider, draft))
-        steps.append(self.confirm_step(provider, draft))
+        steps.append(self.confirm_step(provider, draft, with_checks=with_checks))
         return steps
 
     def _subscribed_provider_counts(self, draft: Draft) -> dict[str, int]:
@@ -809,7 +810,8 @@ class SubscriptionFlow:
             return {}
         try:
             subscription = self.service.get_subscription_by_target(umo)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 统计已订阅内容源失败: {exc}")
             subscription = None
         if subscription is None or subscription.id is None:
             return {}
@@ -817,7 +819,8 @@ class SubscriptionFlow:
             items = self.service.list_items_for_actor(
                 subscription, self._draft_actor(draft)
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 列出可管理订阅项失败: {exc}")
             return {}
         counts: dict[str, int] = {}
         for item in items or []:
@@ -863,22 +866,26 @@ class SubscriptionFlow:
             ],
         )
 
-    def subscribe_steps(self, draft: Draft) -> list[Step]:
+    def subscribe_steps(self, draft: Draft, *, with_checks: bool = True) -> list[Step]:
         steps = [self._src_step(draft)]
         provider = self._provider(draft.provider_id) if draft.provider_id else None
         if provider is None:
             return steps
-        existing = [
-            item
-            for item in self._manageable_items_for_draft(draft)
-            if item.provider_id == provider.id
-        ]
-        if existing and not draft.ui_state.get("op_done"):
+        if draft.ui_state.get("op_done"):
+            # 已选定操作后不再需要“已有订阅项”分支，省去一次服务查询
+            existing = []
+        else:
+            existing = [
+                item
+                for item in self._manageable_items_for_draft(draft)
+                if item.provider_id == provider.id
+            ]
+        if existing:
             steps.append(self._op_step(len(existing)))
-        steps.extend(self.flow_steps(provider, draft))
+        steps.extend(self.flow_steps(provider, draft, with_checks=with_checks))
         return steps
 
-    def modify_steps(self, draft: Draft) -> list[Step]:
+    def modify_steps(self, draft: Draft, *, with_checks: bool = True) -> list[Step]:
         items = self._manageable_items_for_draft(draft)
         item_options = [
             {
@@ -917,7 +924,7 @@ class SubscriptionFlow:
             steps.extend(build_param_steps(provider, draft))
         if scope in ("schedule", "all"):
             steps.extend(self.schedule_steps(provider, draft))
-        steps.append(self.confirm_step(provider, draft))
+        steps.append(self.confirm_step(provider, draft, with_checks=with_checks))
         return steps
 
     def unsubscribe_steps(self, draft: Draft) -> list[Step]:
@@ -979,16 +986,77 @@ class SubscriptionFlow:
             ],
         )
 
+    def _steps_cache_key(self, draft: Draft) -> tuple:
+        """步骤缓存键：会话 + 流程类型 + 完整草稿内容指纹（任一字段变化即失效）。"""
+        actor = self._draft_actor(draft)
+        umo = actor.umo if actor is not None else ""
+        sender_id = actor.sender_id if actor is not None else ""
+        try:
+            payload = draft.to_dict()
+        except Exception:
+            payload = {
+                "flow_type": draft.flow_type,
+                "mode": draft.mode,
+                "step_key": draft.step_key,
+                "provider_id": draft.provider_id,
+                "item_id": draft.item_id,
+                "params": draft.params,
+                "frequency": draft.frequency,
+                "weekdays": draft.weekdays,
+                "time_hhmm": draft.time_hhmm,
+                "scope": draft.scope,
+                "ui_state": draft.ui_state,
+            }
+        try:
+            fingerprint = json.dumps(
+                payload, sort_keys=True, ensure_ascii=False, default=str
+            )
+        except (TypeError, ValueError):
+            fingerprint = repr(payload)
+        return (umo, sender_id, str(draft.flow_type or ""), fingerprint)
+
+    def _purge_steps_cache(
+        self, umo: str, sender_id: str, *, keep_key: tuple | None = None
+    ) -> None:
+        """清除指定会话的步骤缓存；keep_key 指定与持久化草稿内容一致的条目。"""
+        umo = str(umo or "")
+        sender_id = str(sender_id or "")
+        for cached_key in list(self._steps_cache.keys()):
+            if cached_key[0] != umo or cached_key[1] != sender_id:
+                continue
+            if keep_key is not None and cached_key == keep_key:
+                continue
+            self._steps_cache.pop(cached_key, None)
+
+    def _remember_steps(self, draft: Draft, steps: list[Step]) -> None:
+        """按当前草稿状态登记步骤列表（LRU 容量上限）。"""
+        cache_key = self._steps_cache_key(draft)
+        self._steps_cache[cache_key] = list(steps)
+        self._steps_cache.move_to_end(cache_key)
+        while len(self._steps_cache) > _STEPS_CACHE_MAX_ENTRIES:
+            self._steps_cache.popitem(last=False)
+
     def _steps_for(self, draft: Draft) -> list[Step]:
+        cache_key = self._steps_cache_key(draft)
+        cached = self._steps_cache.get(cache_key)
+        if cached is not None:
+            self._steps_cache.move_to_end(cache_key)
+            return list(cached)
+        # 只有当前确实停在确认步时才执行重复项 / 额度等较重查询；
+        # 其它步骤返回轻量确认步占位，真正进入确认步时由
+        # _advance_after_apply 重新生成完整确认步。
+        with_checks = draft.step_key == STEP_CONFIRM
         if draft.flow_type == "modify":
-            steps = self.modify_steps(draft)
+            steps = self.modify_steps(draft, with_checks=with_checks)
             conflict_id = draft.ui_state.get("conflict_item_id")
             if conflict_id is not None:
                 steps = list(steps) + [self._conflict_step(conflict_id, draft)]
-            return steps
-        if draft.flow_type == "unsubscribe":
-            return self.unsubscribe_steps(draft)
-        return self.subscribe_steps(draft)
+        elif draft.flow_type == "unsubscribe":
+            steps = self.unsubscribe_steps(draft)
+        else:
+            steps = self.subscribe_steps(draft, with_checks=with_checks)
+        self._remember_steps(draft, steps)
+        return list(steps)
 
     def _find_step(self, steps: list[Step], key: str) -> Step | None:
         for step in steps:
@@ -1019,39 +1087,10 @@ class SubscriptionFlow:
     def _can_manage_item(
         self, actor: Actor | None, subscription: Any, item: Any
     ) -> PermissionDecision:
+        """订阅项管理权限：统一委托 check_manage_item（黑名单 / 角色 / 个人项）。"""
         if actor is None:
-            return PermissionDecision(True, ROLE_MEMBER)
-        if is_blocked(actor.umo, self.prefs):
-            return PermissionDecision(False, "none", "该会话已被加入黑名单，暂不可操作")
-        if subscription is None:
-            return PermissionDecision(False, "none", "订阅主体不存在")
-        sub_umo = getattr(subscription, "umo", None) or getattr(
-            subscription, "identity", ""
-        )
-        if actor.scope == "private":
-            if getattr(subscription, "scope", "") == "private" and sub_umo == actor.umo:
-                return PermissionDecision(True, ROLE_MEMBER)
-            return PermissionDecision(False, ROLE_MEMBER, "只能管理本人的私聊订阅")
-        if getattr(subscription, "scope", "") != "group" or sub_umo != actor.umo:
-            return PermissionDecision(False, ROLE_MEMBER, "只能管理本群订阅")
-        if actor.group_probe_unavailable:
-            return PermissionDecision(
-                False,
-                ROLE_MEMBER,
-                "当前平台无法识别群管理员，请到私聊处理订阅",
-            )
-        if actor.is_platform_group_admin:
-            return PermissionDecision(True, ROLE_GROUP_ADMIN)
-        if (
-            self.prefs.group_member_subscribe == "allow"
-            and getattr(item, "visibility", "") == "self_only"
-            and actor.sender_id
-            and getattr(item, "owner_sender_id", "") == actor.sender_id
-        ):
-            return PermissionDecision(True, ROLE_MEMBER, self_only=True)
-        if getattr(item, "visibility", "") == "self_only":
-            return PermissionDecision(False, ROLE_MEMBER, "只能管理自己的个人订阅")
-        return PermissionDecision(False, ROLE_MEMBER, "仅群管理员可管理本群订阅")
+            return PermissionDecision(False, ROLE_NONE, "无法识别操作者")
+        return check_manage_item(actor, subscription, item, self.prefs)
 
     def _manage_access(self, actor: Actor, subscription: Any) -> PermissionDecision:
         if subscription is None:
@@ -1069,10 +1108,7 @@ class SubscriptionFlow:
             and actor.sender_id
         ):
             items = self.service.list_items(subscription.id) if self.service else []
-            if any(
-                item.visibility == "self_only" and item.owner_sender_id == actor.sender_id
-                for item in items
-            ):
+            if any(item_is_self_only_owned(actor, item) for item in items):
                 return PermissionDecision(True, ROLE_MEMBER, self_only=True)
         return decision
 
@@ -1144,11 +1180,14 @@ class SubscriptionFlow:
             draft,
             expires_at=self._expiry_for_save(draft),
         )
+        # 草稿写入后失效该会话的旧缓存；仅保留与刚写入内容完全一致的条目
+        self._purge_steps_cache(umo, sender_id, keep_key=self._steps_cache_key(draft))
 
     def _delete_draft(self, umo: str, sender_id: str) -> None:
         if self.db is None:
             return
         delete_draft(self.db, umo, sender_id)
+        self._purge_steps_cache(umo, sender_id)
 
     # ---- 步骤进入初始化 ---------------------------------------------------
 
@@ -1159,13 +1198,6 @@ class SubscriptionFlow:
         if not isinstance(groups, dict) or not groups:
             return {}
         return {str(name): list(values) for name, values in groups.items()}
-
-    @staticmethod
-    def _step_allows_back(step: Step) -> bool:
-        meta = step.meta if isinstance(step.meta, dict) else {}
-        if meta.get("back") is False:
-            return False
-        return bool(meta.get("allow_back", True))
 
     def _clear_nav_state(self, draft: Draft) -> None:
         draft.ui_state.pop("group", None)
@@ -1233,27 +1265,6 @@ class SubscriptionFlow:
 
     # ---- 输入匹配辅助 -----------------------------------------------------
 
-    @staticmethod
-    def _same_value(left: Any, right: Any) -> bool:
-        if isinstance(left, bool) or isinstance(right, bool):
-            return isinstance(left, bool) and isinstance(right, bool) and left == right
-        return str(left).strip().lower() == str(right).strip().lower()
-
-    @staticmethod
-    def _strip_admin_suffix(text: str) -> str:
-        for suffix in (
-            "特别行政区",
-            "维吾尔自治区",
-            "壮族自治区",
-            "回族自治区",
-            "自治区",
-            "省",
-            "市",
-        ):
-            if len(text) > len(suffix) and text.endswith(suffix):
-                return text[: -len(suffix)]
-        return text
-
     def _match_option(self, step: Step, token: Any) -> Any:
         text = str(token or "").strip()
         if not text:
@@ -1267,6 +1278,32 @@ class SubscriptionFlow:
         def norm(value: Any) -> str:
             return "".join(str(value or "").split()).lower()
 
+        provider = None
+        provider_id = (step.meta or {}).get("provider_id")
+        if provider_id:
+            provider = self._provider(provider_id)
+        forms_hook = getattr(provider, "option_input_forms", None)
+        if not callable(forms_hook):
+            forms_hook = None
+
+        def forms(value: Any) -> set[str]:
+            base = norm(value)
+            result = {base} if base else set()
+            if forms_hook is not None and base:
+                try:
+                    extra = forms_hook(base)
+                except Exception as exc:
+                    logger.warning(f"[推送中心][flow] option_input_forms 钩子异常: {exc}")
+                    extra = None
+                if isinstance(extra, str):
+                    extra = [extra]
+                if isinstance(extra, (list, tuple, set)):
+                    for item in extra:
+                        form = norm(item)
+                        if form:
+                            result.add(form)
+            return result
+
         target = norm(text)
         for option in options:
             label = option.get("label")
@@ -1277,26 +1314,15 @@ class SubscriptionFlow:
         for option in options:
             if norm(option.get("value")) == target:
                 return option.get("value")
-        # 行政区划后缀兜底：浙江省 / 北京市 / 内蒙古自治区 命中简称；歧义时不猜测
-        variants = {target, self._strip_admin_suffix(target)}
-        variants.discard("")
+        target_forms = forms(text)
         matched_values: list[Any] = []
         for option in options:
             label = option.get("label")
             if label is None or label == "":
                 label = option.get("value")
             value = option.get("value")
-            label_norm = norm(label)
-            value_norm = norm(value)
-            forms = {
-                label_norm,
-                value_norm,
-                self._strip_admin_suffix(label_norm),
-                self._strip_admin_suffix(value_norm),
-            }
-            forms.discard("")
-            if variants & forms:
-                if not any(self._same_value(value, seen) for seen in matched_values):
+            if target_forms & (forms(label) | forms(value)):
+                if not any(same_value(value, seen) for seen in matched_values):
                     matched_values.append(value)
         if len(matched_values) == 1:
             return matched_values[0]
@@ -1321,19 +1347,16 @@ class SubscriptionFlow:
         text = str(raw or "").strip()
         if not text:
             raise StepError("请输入 y 或 n")
-        lowered = text.lower()
-        if lowered in _TRUE_TOKENS:
-            return True
-        if lowered in _FALSE_TOKENS:
-            return False
+        parsed = parse_bool_token(text)
+        if parsed is not None:
+            return parsed
         matched = self._match_option(step, text)
         if isinstance(matched, bool):
             return matched
         if matched is not None:
-            if str(matched).strip().lower() in _TRUE_TOKENS:
-                return True
-            if str(matched).strip().lower() in _FALSE_TOKENS:
-                return False
+            parsed = parse_bool_token(matched)
+            if parsed is not None:
+                return parsed
         raise StepError("请输入 y/n 或 是/否")
 
     def _canonical_multi(self, step: Step, values: list[Any]) -> list[Any]:
@@ -1355,8 +1378,8 @@ class SubscriptionFlow:
             opt_value = option.get("value")
             if str(opt_value) == "__all__":
                 continue
-            if any(self._same_value(opt_value, value) for value in values):
-                if not any(self._same_value(opt_value, seen) for seen in ordered):
+            if any(same_value(opt_value, value) for value in values):
+                if not any(same_value(opt_value, seen) for seen in ordered):
                     ordered.append(opt_value)
         return ordered
 
@@ -1382,7 +1405,7 @@ class SubscriptionFlow:
                         opt_value = option.get("value")
                         if str(opt_value) == "__all__":
                             continue
-                        if not any(self._same_value(opt_value, seen) for seen in values):
+                        if not any(same_value(opt_value, seen) for seen in values):
                             values.append(opt_value)
                 continue
             if options:
@@ -1390,7 +1413,7 @@ class SubscriptionFlow:
                 if matched is None:
                     ignored.append(token)
                     continue
-                if not any(self._same_value(matched, seen) for seen in values):
+                if not any(same_value(matched, seen) for seen in values):
                     values.append(matched)
             else:
                 if token not in values:
@@ -1411,7 +1434,7 @@ class SubscriptionFlow:
         if kind == "bool":
             return self._parse_bool(step, text), ""
         if kind == "time":
-            normalized = _normalize_time_str(text)
+            normalized = normalize_time_hhmm(text)
             if normalized is None:
                 raise StepError("时间格式应为 HH:MM（如 08:30）")
             return normalized, ""
@@ -1438,7 +1461,7 @@ class SubscriptionFlow:
         if step.kind == "confirm":
             raise StepError("请点击确认或取消")
         if step.kind == "time":
-            normalized = _normalize_time_str(str(value))
+            normalized = normalize_time_hhmm(str(value))
             if normalized is None:
                 raise StepError("时间格式应为 HH:MM（如 08:30）")
             return normalized, ""
@@ -1448,7 +1471,7 @@ class SubscriptionFlow:
         if options:
             for option in options:
                 opt_value = option.get("value")
-                if self._same_value(opt_value, value):
+                if same_value(opt_value, value):
                     return opt_value, ""
             raise StepError("无效选项")
         return value, ""
@@ -1512,6 +1535,12 @@ class SubscriptionFlow:
     ) -> FlowResult:
         if self._timed_out(draft):
             return FlowResult("finish", text="⏰ 订阅流程已超时，未保存")
+        if actor is not None:
+            decision = self._recheck_flow_permission(actor, draft)
+            if not decision.allowed:
+                return FlowResult(
+                    "finish", text=decision.reason or "无权继续该流程，已结束"
+                )
         steps = self._steps_for(draft)
         step = self._find_step(steps, draft.step_key)
         if step is None:
@@ -1534,9 +1563,7 @@ class SubscriptionFlow:
             if stripped == "更多":
                 options = list(step.options or [])
                 if len(options) > MENU_PAGE_SIZE:
-                    total_pages = (
-                        len(options) + MENU_PAGE_SIZE - 1
-                    ) // MENU_PAGE_SIZE
+                    total_pages = (len(options) + MENU_PAGE_SIZE - 1) // MENU_PAGE_SIZE
                     try:
                         current = int(draft.ui_state.get("page", 1) or 1)
                     except (TypeError, ValueError):
@@ -1547,16 +1574,10 @@ class SubscriptionFlow:
                         draft.ui_state["page_step"] = step.key
                         draft.ui_state["invalid"] = 0
                         return FlowResult("prompt", draft=draft, step=step)
-                    return FlowResult(
-                        "prompt", draft=draft, step=step, text="已是最后一页"
-                    )
+                    return FlowResult("prompt", draft=draft, step=step, text="已是最后一页")
                 return self._invalid(draft, step, "没有更多选项", from_button=False)
 
-        if (
-            from_button
-            and isinstance(value, str)
-            and value.startswith(GROUP_VALUE_PREFIX)
-        ):
+        if from_button and isinstance(value, str) and value.startswith(GROUP_VALUE_PREFIX):
             group_name = value[len(GROUP_VALUE_PREFIX) :]
             groups = self._step_groups(step)
             if not groups:
@@ -1639,9 +1660,7 @@ class SubscriptionFlow:
                 draft.ui_state["group_step"] = step.key
                 draft.ui_state["invalid"] = 0
                 return FlowResult("prompt", draft=draft, step=step)
-            return FlowResult(
-                "prompt", draft=draft, step=step, text="当前不在大区选择中"
-            )
+            return FlowResult("prompt", draft=draft, step=step, text="当前不在大区选择中")
         if step.key == STEP_CONFLICT and control == "back":
             return self._conflict_back(draft)
         if control == "back":
@@ -1675,9 +1694,7 @@ class SubscriptionFlow:
                 draft.ui_state["pending_key"] = step.key
                 draft.ui_state["invalid"] = 0
                 return FlowResult("prompt", draft=draft, step=step)
-            return FlowResult(
-                "prompt", draft=draft, step=step, text="当前步骤无需全选"
-            )
+            return FlowResult("prompt", draft=draft, step=step, text="当前步骤无需全选")
         if control == "workdays":
             if step.kind == "weekdays" or step.key == STEP_WD:
                 draft.ui_state["pending"] = [1, 2, 3, 4, 5]
@@ -1719,15 +1736,13 @@ class SubscriptionFlow:
             canonical = None
             for option in step.options or []:
                 opt_value = option.get("value")
-                if self._same_value(opt_value, value):
+                if same_value(opt_value, value):
                     canonical = opt_value
                     break
             if canonical is None:
                 return FlowResult("prompt", draft=draft, step=step, text="无效选项")
-            if any(self._same_value(canonical, seen) for seen in pending):
-                pending = [
-                    seen for seen in pending if not self._same_value(canonical, seen)
-                ]
+            if any(same_value(canonical, seen) for seen in pending):
+                pending = [seen for seen in pending if not same_value(canonical, seen)]
             else:
                 pending = list(pending) + [canonical]
         draft.ui_state["pending"] = pending
@@ -1776,7 +1791,7 @@ class SubscriptionFlow:
                 parsed = [default]
             parsed = self._canonical_multi(step, parsed) or parsed
         elif step.kind == "time":
-            normalized = _normalize_time_str(default)
+            normalized = normalize_time_hhmm(default)
             if normalized is None:
                 return FlowResult("prompt", draft=draft, step=step, text="该步骤默认值无效")
             parsed = normalized
@@ -1803,16 +1818,17 @@ class SubscriptionFlow:
         draft.ui_state.pop("awaiting_text", None)
         self._clear_nav_state(draft)
         self._prepare_step(draft, previous)
+        self._remember_steps(draft, steps)
         return FlowResult("prompt", draft=draft, step=previous)
 
     def _conflict_back(self, draft: Draft) -> FlowResult:
+        """冲突页返回：回到确认页之前的最后一个步骤（跳过 confirm）。"""
         draft.ui_state.pop("conflict_item_id", None)
         steps = self._steps_for(draft)
-        if not steps:
+        candidates = [step for step in steps if step.key != STEP_CONFIRM]
+        if not candidates:
             return FlowResult("finish", text="流程步骤已失效，请回复 /订阅 重新开始")
-        target = steps[-2] if len(steps) >= 2 else steps[0]
-        if target.key == STEP_CONFIRM and len(steps) >= 3:
-            target = steps[-2]
+        target = candidates[-1]
         self._prepare_step(draft, target)
         return FlowResult("prompt", draft=draft, step=target)
 
@@ -1826,6 +1842,7 @@ class SubscriptionFlow:
         draft.frequency = "daily"
         draft.weekdays = []
         draft.time_hhmm = "08:00"
+        draft.step_key = ""
         # 重来只重置业务字段，保留自己发出的卡片标识以便继续原位刷新
         card_state = {
             key: draft.ui_state[key]
@@ -1846,6 +1863,7 @@ class SubscriptionFlow:
         if step is None:
             return FlowResult("finish", text="流程步骤已失效，请回复 /订阅 重新开始")
         self._prepare_step(draft, step)
+        self._remember_steps(draft, steps)
         return FlowResult("prompt", draft=draft, step=step, text="已重置流程")
 
     async def _apply_value(
@@ -2000,7 +2018,7 @@ class SubscriptionFlow:
             draft.ui_state.pop("pending_key", None)
             return None
         if key == STEP_TIME:
-            normalized = _normalize_time_str(value)
+            normalized = normalize_time_hhmm(value)
             if normalized is None:
                 raise StepError("时间格式应为 HH:MM（如 08:30）")
             draft.time_hhmm = normalized
@@ -2075,6 +2093,14 @@ class SubscriptionFlow:
             and self._modify_unchanged(draft)
         ):
             return FlowResult("finish", text="未做修改")
+        if next_step.key == STEP_CONFIRM:
+            # 进入确认步：重新取带重复项 / 额度检查的完整确认步
+            refreshed = self._find_step(self._steps_for(draft), STEP_CONFIRM)
+            if refreshed is not None:
+                next_step = refreshed
+        else:
+            # 步进只改草稿状态，非确认步骤列表与 step_key 无关，直接登记复用
+            self._remember_steps(draft, new_steps)
         return FlowResult("prompt", draft=draft, step=next_step, text=notice)
 
     # ---- 确认执行 ---------------------------------------------------------
@@ -2090,6 +2116,56 @@ class SubscriptionFlow:
             return await self._execute_subscribe(draft, actor)
         return FlowResult("prompt", draft=draft, step=step, text="当前步骤无法确认")
 
+    @staticmethod
+    def _execute_schedule(draft: Draft) -> tuple[str, list[int], str, str]:
+        """校验并规范化执行期调度（频率 / 推送日 / 推送时间）。
+
+        返回 (frequency, weekdays, time_hhmm, error)；error 非空表示校验失败。
+        脏 weekdays 等异常在此收敛为错误文案，不再向调用方抛出。
+        """
+        frequency = str(draft.frequency or "")
+        if frequency not in FREQUENCIES:
+            return "", [], "", "推送频率不合法"
+        try:
+            weekdays = (
+                sorted({int(day) for day in draft.weekdays})
+                if frequency == "weekly"
+                else []
+            )
+        except (TypeError, ValueError):
+            return "", [], "", "星期取值应为 1-7"
+        time_hhmm = normalize_time_hhmm(draft.time_hhmm)
+        if time_hhmm is None:
+            return "", [], "", "推送时间格式应为 HH:MM"
+        return frequency, weekdays, time_hhmm, ""
+
+    @staticmethod
+    def _updated_item(
+        item: SubscriptionItem,
+        *,
+        params: dict,
+        params_key: str,
+        frequency: str,
+        weekdays: list[int],
+        time_hhmm: str,
+    ) -> SubscriptionItem:
+        """基于原订阅项构造更新后的副本（保留 id / 可见性 / 创建时间等）。"""
+        return SubscriptionItem(
+            id=item.id,
+            subscription_id=item.subscription_id,
+            provider_id=item.provider_id,
+            params=params,
+            params_key=params_key,
+            frequency=frequency,
+            weekdays=weekdays,
+            time_hhmm=time_hhmm,
+            enabled=item.enabled,
+            visibility=item.visibility,
+            owner_sender_id=item.owner_sender_id,
+            created_at=item.created_at,
+            updated_at=item.updated_at,
+        )
+
     async def _execute_subscribe(self, draft: Draft, actor: Actor | None) -> FlowResult:
         provider = self._provider(draft.provider_id)
         if provider is None:
@@ -2100,20 +2176,22 @@ class SubscriptionFlow:
             params, params_key = normalize_params(provider, draft.params)
         except Exception as exc:
             return FlowResult("finish", text=f"参数有误：{exc}，回复 /订阅 重新开始")
-        visibility = "self_only" if draft.scope == "self_only" else "group"
-        owner = (
-            actor.sender_id
-            if visibility == "self_only" and actor is not None
-            else None
-        )
+        scope = draft.scope
+        if actor is not None:
+            decision = check_can_subscribe(actor, self.prefs)
+            if not decision.allowed:
+                return FlowResult("finish", text=decision.reason or "订阅被拒绝")
+            scope = self._scope_for(actor, decision)
+            draft.scope = scope
+        visibility = "self_only" if scope == "self_only" else "group"
+        owner = actor.sender_id if visibility == "self_only" and actor is not None else None
         umo = actor.umo if actor is not None else self._draft_umo(draft)
         sender_id = actor.sender_id if actor is not None else ""
         frequency = str(draft.frequency or "daily")
         if frequency not in FREQUENCIES:
             frequency = "daily"
-        kinds = self._subscribe_kind_values(provider, draft)
-        if kinds is not None and not self._has_scheduled_kind(kinds):
-            # 仅调价公告：事件触发
+        if self._is_event_only(provider, draft.params):
+            # 所选值全部为事件触发
             frequency = "event"
         weekdays = list(draft.weekdays or []) if frequency == "weekly" else []
         time_hhmm = str(draft.time_hhmm or "08:00")
@@ -2155,7 +2233,8 @@ class SubscriptionFlow:
             return FlowResult("finish", text=f"订阅失败：{exc}")
         try:
             count = int(self.service.count_items(subscription.id))
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 统计会话订阅项数失败: {exc}")
             count = 0
         if count <= 0:
             count = 1
@@ -2185,20 +2264,9 @@ class SubscriptionFlow:
             params, params_key = normalize_params(provider, draft.params)
         except Exception as exc:
             return FlowResult("finish", text=f"参数有误：{exc}")
-        frequency = str(draft.frequency or "")
-        if frequency not in FREQUENCIES:
-            return FlowResult("finish", text="推送频率不合法")
-        try:
-            weekdays = (
-                sorted({int(day) for day in draft.weekdays})
-                if frequency == "weekly"
-                else []
-            )
-        except (TypeError, ValueError):
-            return FlowResult("finish", text="星期取值应为 1-7")
-        time_hhmm = _normalize_time_str(draft.time_hhmm)
-        if time_hhmm is None:
-            return FlowResult("finish", text="推送时间格式应为 HH:MM")
+        frequency, weekdays, time_hhmm, error = self._execute_schedule(draft)
+        if error:
+            return FlowResult("finish", text=error)
         if (
             self._params_semantically_equal(provider, params, item.params)
             and frequency == item.frequency
@@ -2206,20 +2274,13 @@ class SubscriptionFlow:
             and time_hhmm == item.time_hhmm
         ):
             return FlowResult("finish", text="未做修改")
-        updated = SubscriptionItem(
-            id=item.id,
-            subscription_id=item.subscription_id,
-            provider_id=item.provider_id,
+        updated = self._updated_item(
+            item,
             params=params,
             params_key=params_key,
             frequency=frequency,
             weekdays=weekdays,
             time_hhmm=time_hhmm,
-            enabled=item.enabled,
-            visibility=item.visibility,
-            owner_sender_id=item.owner_sender_id,
-            created_at=item.created_at,
-            updated_at=item.updated_at,
         )
         try:
             saved = self.service.update_item(updated, actor=actor)
@@ -2270,33 +2331,20 @@ class SubscriptionFlow:
             params, params_key = normalize_params(provider, draft.params)
         except Exception as exc:
             return FlowResult("finish", text=f"参数有误：{exc}")
-        frequency = str(draft.frequency or "")
-        if frequency not in FREQUENCIES:
-            return FlowResult("finish", text="推送频率不合法")
-        weekdays = (
-            sorted({int(day) for day in draft.weekdays}) if frequency == "weekly" else []
+        frequency, weekdays, time_hhmm, error = self._execute_schedule(draft)
+        if error:
+            return FlowResult("finish", text=error)
+        updated = self._updated_item(
+            item,
+            params=params,
+            params_key=params_key,
+            frequency=frequency,
+            weekdays=weekdays,
+            time_hhmm=time_hhmm,
         )
-        time_hhmm = _normalize_time_str(draft.time_hhmm)
-        if time_hhmm is None:
-            return FlowResult("finish", text="推送时间格式应为 HH:MM")
         try:
-            self.service.merge_item(item_id, conflict_id, actor=actor)
-            updated = SubscriptionItem(
-                id=item.id,
-                subscription_id=item.subscription_id,
-                provider_id=item.provider_id,
-                params=params,
-                params_key=params_key,
-                frequency=frequency,
-                weekdays=weekdays,
-                time_hhmm=time_hhmm,
-                enabled=item.enabled,
-                visibility=item.visibility,
-                owner_sender_id=item.owner_sender_id,
-                created_at=item.created_at,
-                updated_at=item.updated_at,
-            )
-            self.service.update_item(updated, actor=actor)
+            # 合并与更新在同一事务内完成，任一步失败整体回滚
+            self.service.merge_item_update(item_id, conflict_id, updated, actor=actor)
         except SubscriptionAlreadyExists as exc:
             conflict_id = getattr(getattr(exc, "item", None), "id", None)
             draft.ui_state["conflict_item_id"] = conflict_id
@@ -2361,13 +2409,11 @@ class SubscriptionFlow:
     def _param_compare_value(spec: Any, value: Any) -> Any:
         """参数比较值：多选参数兼容标量 / 列表，统一为字符串列表比较。"""
         if getattr(spec, "type", "") == "multiselect":
-            return SubscriptionFlow._kind_value_list(value)
+            return SubscriptionFlow._value_list(value)
         return value
 
     @classmethod
-    def _params_semantically_equal(
-        cls, provider: Any, left: Any, right: Any
-    ) -> bool:
+    def _params_semantically_equal(cls, provider: Any, left: Any, right: Any) -> bool:
         specs = list(getattr(provider, "params", None) or [])
         left = left if isinstance(left, dict) else {}
         right = right if isinstance(right, dict) else {}
@@ -2383,16 +2429,21 @@ class SubscriptionFlow:
         return True
 
     @staticmethod
-    def _weekdays_text(days: Any) -> str:
-        values = []
+    def _normalize_weekdays(days: Any) -> list[int]:
+        """把任意 weekdays 输入规范为 1-7 的排序列表；非法值忽略。"""
+        values: set[int] = set()
         for raw in days or []:
             try:
                 day = int(raw)
             except (TypeError, ValueError):
                 continue
             if 1 <= day <= 7:
-                values.append(day)
-        values = sorted(set(values))
+                values.add(day)
+        return sorted(values)
+
+    @classmethod
+    def _weekdays_text(cls, days: Any) -> str:
+        values = cls._normalize_weekdays(days)
         if not values:
             return "无"
         return "、".join(_WEEKDAY_NAMES[day] for day in values)
@@ -2404,7 +2455,8 @@ class SubscriptionFlow:
         old_params = original.get("params") or {}
         try:
             new_params, _ = normalize_params(provider, draft.params)
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 修改预览参数规范化失败: {exc}")
             new_params = dict(draft.params or {})
         lines: list[str] = []
         for spec in getattr(provider, "params", None) or []:
@@ -2435,16 +2487,8 @@ class SubscriptionFlow:
             new_days = draft.weekdays if new_freq == "weekly" else []
             old_days_text = self._weekdays_text(old_days)
             new_days_text = self._weekdays_text(new_days)
-            old_sorted = (
-                sorted({int(d) for d in old_days if 1 <= int(d) <= 7})
-                if old_freq == "weekly"
-                else []
-            )
-            new_sorted = (
-                sorted({int(d) for d in new_days if 1 <= int(d) <= 7})
-                if new_freq == "weekly"
-                else []
-            )
+            old_sorted = self._normalize_weekdays(old_days) if old_freq == "weekly" else []
+            new_sorted = self._normalize_weekdays(new_days) if new_freq == "weekly" else []
             if old_sorted == new_sorted:
                 lines.append(f"推送日：{new_days_text}（不变）")
             else:
@@ -2466,7 +2510,8 @@ class SubscriptionFlow:
             return False
         try:
             new_params, _ = normalize_params(provider, draft.params)
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 修改无变更检测参数规范化失败: {exc}")
             return False
         if not self._params_semantically_equal(
             provider, new_params, (original.get("params") or {})
@@ -2474,7 +2519,7 @@ class SubscriptionFlow:
             return False
         if str(draft.frequency) != str(original.get("frequency") or "daily"):
             return False
-        old_days = sorted({int(d) for d in original.get("weekdays") or []})
+        old_days = self._normalize_weekdays(original.get("weekdays"))
         if draft.frequency == "weekly":
             try:
                 new_days = sorted({int(d) for d in draft.weekdays})
@@ -2500,12 +2545,8 @@ class SubscriptionFlow:
         except (TypeError, ValueError):
             return 1
 
-    def _render_text_prompt(
-        self, step: Step, notice: str = "", show_all: bool = False, page: int = 1
-    ) -> str:
-        rendered = TextRenderer(page_size=MENU_PAGE_SIZE).render(
-            step, show_all=show_all, page=page
-        )
+    def _render_text_prompt(self, step: Step, notice: str = "", page: int = 1) -> str:
+        rendered = TextRenderer(page_size=MENU_PAGE_SIZE).render(step, page=page)
         if notice:
             return f"{notice}\n{rendered}"
         return rendered
@@ -2515,12 +2556,9 @@ class SubscriptionFlow:
         event: Any,
         step: Step,
         notice: str = "",
-        show_all: bool = False,
         page: int = 1,
     ) -> None:
-        await self._send_plain(
-            event, self._render_text_prompt(step, notice, show_all, page=page)
-        )
+        await self._send_plain(event, self._render_text_prompt(step, notice, page=page))
 
     def _pending_labels(self, step: Step, pending: list[Any]) -> str:
         if not pending:
@@ -2530,7 +2568,7 @@ class SubscriptionFlow:
         for value in pending:
             label = str(value)
             for option in options:
-                if self._same_value(option.get("value"), value):
+                if same_value(option.get("value"), value):
                     label = str(option.get("label") or option.get("value"))
                     break
             labels.append(label)
@@ -2539,14 +2577,9 @@ class SubscriptionFlow:
     def _render_grouped_buttons(
         self, step: Step, draft: Draft, groups: dict[str, list[Any]]
     ) -> list[list[dict]]:
+        """分组选项按钮：复用 ButtonBuilder 的选项行 / ✅ 前缀 / 控制行与连续 id。"""
         key = step.key
-        seq = 0
-
-        def next_id() -> str:
-            nonlocal seq
-            seq += 1
-            return f"b{seq}"
-
+        builder = ButtonBuilder(key)
         multi = step.kind == "multiselect"
         current_group = draft.ui_state.get("group")
         in_group = isinstance(current_group, str) and current_group in groups
@@ -2580,36 +2613,14 @@ class SubscriptionFlow:
                     count = sum(
                         1
                         for item in pending
-                        if any(
-                            self._same_value(item, value) for value in member_values
-                        )
+                        if any(same_value(item, value) for value in member_values)
                     )
                     if count:
                         label = f"{label}（已选 {count}）"
-                options.append(
-                    {"label": label, "value": f"{GROUP_VALUE_PREFIX}{name}"}
-                )
+                options.append({"label": label, "value": f"{GROUP_VALUE_PREFIX}{name}"})
             selected = []
-        option_buttons: list[dict] = []
-        for option in options:
-            label = str(option["label"])
-            value = option["value"]
-            style = "default"
-            if selected and any(self._same_value(value, item) for item in selected):
-                if not label.startswith("✅"):
-                    label = "✅ " + label
-                style = "success"
-            option_buttons.append(
-                {
-                    "id": next_id(),
-                    "label": label,
-                    "data": {"s": key, "v": value},
-                    "style": style,
-                }
-            )
-        rows.extend(
-            option_buttons[i : i + 2] for i in range(0, len(option_buttons), 2)
-        )
+        rows.extend(builder.option_buttons(options, selected, per_row=2))
+        can_back = allow_back(step)
         controls: list[tuple[str, str, str]] = []
         if in_group:
             if multi:
@@ -2619,34 +2630,24 @@ class SubscriptionFlow:
                 controls.append(("取消", "quit", "danger"))
             else:
                 controls.append(("返回大区", "back_group", "default"))
-                if self._step_allows_back(step):
+                if can_back:
                     controls.append(("上一步", "back", "default"))
                 controls.append(("取消", "quit", "danger"))
         else:
             if multi:
                 controls.append(("✅ 完成", "ok", "success"))
                 controls.append(("默认", "default", "default"))
-                if self._step_allows_back(step):
+                if can_back:
                     controls.append(("上一步", "back", "default"))
                 controls.append(("取消", "quit", "danger"))
             else:
                 if step.default is not None:
                     controls.append(("默认", "default", "default"))
-                if self._step_allows_back(step):
+                if can_back:
                     controls.append(("上一步", "back", "default"))
                 controls.append(("取消", "quit", "danger"))
-        control_row: list[dict] = []
-        for label, code, style in controls:
-            control_row.append(
-                {
-                    "id": next_id(),
-                    "label": label,
-                    "data": {"s": key, "c": code},
-                    "style": style,
-                }
-            )
-        if control_row:
-            rows.append(control_row)
+        if controls:
+            rows.append(builder.control_buttons(controls))
         return rows
 
     def _render_buttons_body(
@@ -2662,9 +2663,7 @@ class SubscriptionFlow:
         else:
             rows = ButtonRenderer().render(
                 step,
-                pending=pending
-                if step.kind in ("multiselect", "weekdays")
-                else None,
+                pending=pending if step.kind in ("multiselect", "weekdays") else None,
             )
             if step.kind == "weekdays":
                 rows.append(
@@ -2778,7 +2777,8 @@ class SubscriptionFlow:
         if callable(getter):
             try:
                 platform = str(getter() or "")
-            except Exception:
+            except Exception as exc:
+                logger.debug(f"[推送中心][flow] 读取平台名失败: {exc}")
                 platform = ""
         if not platform:
             umo = str(getattr(event, "unified_msg_origin", "") or "")
@@ -2803,7 +2803,8 @@ class SubscriptionFlow:
         success = getattr(response, "success", None)
         try:
             return bool(success()) if callable(success) else False
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 读取响应成功标记失败: {exc}")
             return False
 
     @staticmethod
@@ -2824,12 +2825,11 @@ class SubscriptionFlow:
             return ""
         try:
             return str(getter() or "").strip()
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 读取事件字段 {getter_name} 失败: {exc}")
             return ""
 
-    def _build_card_json(
-        self, components: list[Any], message_type: str
-    ) -> str | None:
+    def _build_card_json(self, components: list[Any], message_type: str) -> str | None:
         """用飞书适配器的方法构建卡片 JSON，并确保 config.update_multi=True。
 
         平台适配器或 lark_oapi 不可用、构建异常时返回 None。
@@ -2858,11 +2858,6 @@ class SubscriptionFlow:
         except Exception as exc:
             logger.warning(f"[推送中心][flow] 构建卡片异常，回退发送新消息: {exc}")
             return None
-
-    def _next_card_sequence(self, card_id: str) -> int:
-        sequence = int(self._card_sequences.get(card_id, 0)) + 1
-        self._card_sequences[card_id] = sequence
-        return sequence
 
     def _card_update_lock(self, card_id: str) -> asyncio.Lock:
         lock = self._card_update_locks.get(card_id)
@@ -2925,7 +2920,7 @@ class SubscriptionFlow:
         且建卡与发送均成功时返回 True；任一条件不满足或失败返回 False，
         由调用方回退 event.send 发送卡片。
         """
-        if self._event_platform(event) != "lark":
+        if self._event_platform(event) != PLATFORM_LARK:
             return False
         if draft is None or not components or not message_type:
             return False
@@ -2953,9 +2948,7 @@ class SubscriptionFlow:
             return False
         card_json = self._build_card_json(components, message_type)
         if card_json is None:
-            logger.warning(
-                "[推送中心][flow] 构建卡片失败，回退发送新消息"
-            )
+            logger.warning("[推送中心][flow] 构建卡片失败，回退发送新消息")
             return False
         # 1) CardKit 建实体卡，拿到 card_id
         try:
@@ -2971,9 +2964,7 @@ class SubscriptionFlow:
             )
             create_response = await card_api.acreate(create_request)
         except Exception as exc:
-            logger.warning(
-                f"[推送中心][flow] 创建实体卡片异常，回退发送新消息: {exc}"
-            )
+            logger.warning(f"[推送中心][flow] 创建实体卡片异常，回退发送新消息: {exc}")
             return False
         if not self._response_ok(create_response):
             logger.warning(
@@ -2984,21 +2975,17 @@ class SubscriptionFlow:
             return False
         card_id = self._response_field(create_response, "card_id")
         if not card_id:
-            logger.warning(
-                "[推送中心][flow] 创建实体卡片未返回 card_id，回退发送新消息"
-            )
+            logger.warning("[推送中心][flow] 创建实体卡片未返回 card_id，回退发送新消息")
             return False
         # 2) 发送实体卡消息：群聊发到 chat_id，私聊发给发送者 open_id
-        if str(message_type) == "GroupMessage":
-            receive_id_type = "chat_id"
+        if str(message_type) == GROUP_MESSAGE_TYPE:
+            receive_id_type = RECEIVE_ID_TYPE_CHAT_ID
             receive_id = self._event_str(event, "get_group_id")
         else:
-            receive_id_type = "open_id"
+            receive_id_type = RECEIVE_ID_TYPE_OPEN_ID
             receive_id = self._event_str(event, "get_sender_id")
         if not receive_id:
-            logger.warning(
-                "[推送中心][flow] 缺少卡片接收方 ID，回退发送新消息"
-            )
+            logger.warning("[推送中心][flow] 缺少卡片接收方 ID，回退发送新消息")
             return False
         content = json.dumps(
             {"type": "card", "data": {"card_id": card_id}}, ensure_ascii=False
@@ -3018,9 +3005,7 @@ class SubscriptionFlow:
             )
             send_response = await message_api.acreate(send_request)
         except Exception as exc:
-            logger.warning(
-                f"[推送中心][flow] 发送实体卡片消息异常，回退发送新消息: {exc}"
-            )
+            logger.warning(f"[推送中心][flow] 发送实体卡片消息异常，回退发送新消息: {exc}")
             return False
         if not self._response_ok(send_response):
             logger.warning(
@@ -3034,8 +3019,7 @@ class SubscriptionFlow:
         draft.ui_state["card_message_id"] = message_id
         self._save_draft(draft)
         logger.info(
-            "[推送中心][flow] 已发送实体卡片 "
-            f"card_id={card_id} message_id={message_id}"
+            f"[推送中心][flow] 已发送实体卡片 card_id={card_id} message_id={message_id}"
         )
         return True
 
@@ -3045,6 +3029,8 @@ class SubscriptionFlow:
         draft: Draft,
         components: list[Any],
         message_type: str,
+        *,
+        force: bool = False,
     ) -> bool:
         """用飞书 CardKit 实体更新接口原位刷新自己发出的卡片。
 
@@ -3052,17 +3038,18 @@ class SubscriptionFlow:
         读取原消息。仅当平台为 lark、草稿有 card_id、事件带飞书 bot（含
         cardkit）且适配器卡片构建方法与 lark_oapi 接口均可用时执行；任一条件
         不满足或调用失败均返回 False，由调用方决定回退策略。
+
+        单卡原位更新次数上限在卡片锁内检查，失败 / 异常不消耗额度；
+        force=True（收尾卡片）时忽略次数上限。
         """
         if not _CARD_INPLACE_UPDATE_ENABLED:
             return False
-        if self._event_platform(event) != "lark":
+        if self._event_platform(event) != PLATFORM_LARK:
             return False
         if draft is None or not components or not message_type:
             return False
         card_id = str((draft.ui_state or {}).get("card_id") or "").strip()
         if not card_id:
-            return False
-        if self._card_sequences.get(card_id, 0) >= _MAX_CARD_UPDATES_PER_CARD:
             return False
         bot = getattr(event, "bot", None)
         if bot is None:
@@ -3081,15 +3068,16 @@ class SubscriptionFlow:
             return False
         card_json = self._build_card_json(components, message_type)
         if card_json is None:
-            logger.warning(
-                "[推送中心][flow] 构建卡片失败，无法原位刷新"
-            )
+            logger.warning("[推送中心][flow] 构建卡片失败，无法原位刷新")
             return False
         # 同一张卡片的 CardKit 更新串行并限速，避免连点并发更新被飞书限流丢弃
         lock = self._card_update_lock(card_id)
         async with lock:
+            current = int(self._card_sequences.get(card_id, 0))
+            if not force and current >= _MAX_CARD_UPDATES_PER_CARD:
+                return False
             await self._wait_card_update_interval(card_id)
-            sequence = self._next_card_sequence(card_id)
+            sequence = current + 1
             try:
                 card_obj = Card.builder().type("card_json").data(card_json).build()
                 body = (
@@ -3100,10 +3088,7 @@ class SubscriptionFlow:
                     .build()
                 )
                 request = (
-                    UpdateCardRequest.builder()
-                    .card_id(card_id)
-                    .request_body(body)
-                    .build()
+                    UpdateCardRequest.builder().card_id(card_id).request_body(body).build()
                 )
             except Exception as exc:
                 logger.warning(
@@ -3113,21 +3098,21 @@ class SubscriptionFlow:
             try:
                 response = await card_api.aupdate(request)
             except Exception as exc:
-                logger.warning(
-                    f"[推送中心][flow] 原位刷新卡片异常，回退发送新消息: {exc}"
-                )
+                logger.warning(f"[推送中心][flow] 原位刷新卡片异常，回退发送新消息: {exc}")
                 return False
             finally:
                 self._card_update_last[card_id] = time.monotonic()
-        if self._response_ok(response):
-            logger.info(f"[推送中心][flow] 原位刷新卡片成功 card_id={card_id}")
-            return True
-        logger.warning(
-            "[推送中心][flow] 原位刷新卡片失败，回退发送新消息: "
-            f"code={getattr(response, 'code', None)} "
-            f"msg={getattr(response, 'msg', None)}"
-        )
-        return False
+            if not self._response_ok(response):
+                logger.warning(
+                    "[推送中心][flow] 原位刷新卡片失败，回退发送新消息: "
+                    f"code={getattr(response, 'code', None)} "
+                    f"msg={getattr(response, 'msg', None)}"
+                )
+                return False
+            # 仅成功响应才提交 sequence，失败不消耗单卡更新额度
+            self._card_sequences[card_id] = sequence
+        logger.info(f"[推送中心][flow] 原位刷新卡片成功 card_id={card_id}")
+        return True
 
     async def _send_or_update_step_card(
         self, event: Any, draft: Draft, step: Step, notice: str = ""
@@ -3148,17 +3133,7 @@ class SubscriptionFlow:
     def _buttons_available(self, event: Any) -> bool:
         if ActionRow is None or Button is None:
             return False
-        platform = ""
-        getter = getattr(event, "get_platform_name", None)
-        if callable(getter):
-            try:
-                platform = str(getter() or "")
-            except Exception:
-                platform = ""
-        if not platform:
-            umo = str(getattr(event, "unified_msg_origin", "") or "")
-            platform = umo.split(":", 1)[0] if umo else ""
-        platform = platform.strip().lower()
+        platform = self._event_platform(event)
         allowed = {str(item).strip().lower() for item in self.prefs.button_platforms}
         return bool(platform) and platform in allowed
 
@@ -3177,8 +3152,8 @@ class SubscriptionFlow:
         else:
             try:
                 guard.prefs = self.prefs
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"[推送中心][flow] 同步权限配置失败: {exc}")
         actor, _ = await guard.actor_from_event(event)
         return actor
 
@@ -3207,13 +3182,12 @@ class SubscriptionFlow:
             await self._send_plain(event, "流程步骤不可用，请回复 /订阅 重新开始")
             return
         self._prepare_step(draft, step)
+        self._remember_steps(draft, steps)
         if draft.mode == "buttons":
             if step.kind in ("text", "time") and not step.options:
                 draft.ui_state["awaiting_text"] = step.key
                 self._save_draft(draft, actor)
-                await self._send_text_prompt(
-                    event, step, page=self._draft_page(draft)
-                )
+                await self._send_text_prompt(event, step, page=self._draft_page(draft))
                 await self._await_buttons_text(event, draft, actor)
                 return
             self._save_draft(draft, actor)
@@ -3227,16 +3201,21 @@ class SubscriptionFlow:
                 return
             draft.mode = "text"
             self._save_draft(draft, actor)
-            await self._send_text_prompt(
-                event, step, page=self._draft_page(draft)
-            )
+            await self._send_text_prompt(event, step, page=self._draft_page(draft))
             await self._run_text_loop(event, draft, actor)
             return
         self._save_draft(draft, actor)
         await self._send_text_prompt(event, step, page=self._draft_page(draft))
         await self._run_text_loop(event, draft, actor)
 
-    async def _run_text_loop(self, event: Any, draft: Draft, actor: Actor) -> None:
+    async def _run_text_waiter(
+        self, event: Any, draft: Draft, actor: Actor, *, send_prompt: Any
+    ) -> None:
+        """文本输入等待循环（文本流程与按钮流程等待文字输入共用）。
+
+        send_prompt(ev, step, notice) 负责发送当前步骤提示，返回 True 表示继续
+        等待，False 表示已切回按钮卡片、结束等待。
+        """
         timeout = self.prefs.flow_step_timeout
 
         @session_waiter(timeout=timeout)
@@ -3256,14 +3235,11 @@ class SubscriptionFlow:
                 controller.stop()
                 ev.stop_event()
                 return
-            self._save_draft(draft, actor)
-            await self._send_text_prompt(
-                ev,
-                step,
-                result.text,
-                show_all=result.show_all,
-                page=self._draft_page(draft),
-            )
+            keep = await send_prompt(ev, step, result.text)
+            if not keep:
+                controller.stop()
+                ev.stop_event()
+                return
             controller.keep(timeout=timeout, reset_timeout=True)
 
         try:
@@ -3277,73 +3253,43 @@ class SubscriptionFlow:
         finally:
             event.stop_event()
 
-    async def _await_buttons_text(self, event: Any, draft: Draft, actor: Actor) -> None:
-        timeout = self.prefs.flow_step_timeout
+    async def _run_text_loop(self, event: Any, draft: Draft, actor: Actor) -> None:
+        async def send_prompt(ev: Any, step: Step, notice: str) -> bool:
+            self._save_draft(draft, actor)
+            await self._send_text_prompt(ev, step, notice, page=self._draft_page(draft))
+            return True
 
-        @session_waiter(timeout=timeout)
-        async def handler(controller: Any, ev: Any) -> None:
-            raw = str(getattr(ev, "message_str", "") or "")
-            result = await self._process(draft, raw=raw, actor=actor)
-            if result.kind == "finish":
-                self._delete_draft(actor.umo, actor.sender_id)
-                await self._send_plain(ev, result.text)
-                controller.stop()
-                ev.stop_event()
-                return
-            step = result.step
-            if step is None:
-                self._delete_draft(actor.umo, actor.sender_id)
-                await self._send_plain(ev, result.text or "流程已结束")
-                controller.stop()
-                ev.stop_event()
-                return
+        await self._run_text_waiter(event, draft, actor, send_prompt=send_prompt)
+
+    async def _await_buttons_text(self, event: Any, draft: Draft, actor: Actor) -> None:
+        async def send_prompt(ev: Any, step: Step, notice: str) -> bool:
             if draft.mode == "buttons":
                 if draft.ui_state.get("awaiting_text") == step.key:
                     self._save_draft(draft, actor)
                     await self._send_text_prompt(
-                        ev, step, result.text, page=self._draft_page(draft)
+                        ev, step, notice, page=self._draft_page(draft)
                     )
-                    controller.keep(timeout=timeout, reset_timeout=True)
-                    return
+                    return True
                 if step.options or step.kind == "confirm":
                     self._save_draft(draft, actor)
-                    sent = await self._send_step_buttons(
-                        ev, draft, step, notice=result.text
-                    )
+                    sent = await self._send_step_buttons(ev, draft, step, notice=notice)
                     if sent:
-                        controller.stop()
-                        ev.stop_event()
-                        return
+                        return False
                     draft.mode = "text"
                     self._save_draft(draft, actor)
                     await self._send_text_prompt(
-                        ev, step, result.text, page=self._draft_page(draft)
+                        ev, step, notice, page=self._draft_page(draft)
                     )
-                    controller.keep(timeout=timeout, reset_timeout=True)
-                    return
+                    return True
                 draft.ui_state["awaiting_text"] = step.key
                 self._save_draft(draft, actor)
-                await self._send_text_prompt(
-                    ev, step, result.text, page=self._draft_page(draft)
-                )
-                controller.keep(timeout=timeout, reset_timeout=True)
-                return
+                await self._send_text_prompt(ev, step, notice, page=self._draft_page(draft))
+                return True
             self._save_draft(draft, actor)
-            await self._send_text_prompt(
-                ev, step, result.text, page=self._draft_page(draft)
-            )
-            controller.keep(timeout=timeout, reset_timeout=True)
+            await self._send_text_prompt(ev, step, notice, page=self._draft_page(draft))
+            return True
 
-        try:
-            await handler(event, session_filter=SenderScopedFilter())
-        except TimeoutError:
-            self._delete_draft(actor.umo, actor.sender_id)
-            await self._send_plain(
-                event,
-                "⏰ 等待超时，订阅流程已结束，未保存，可重新发送 /订阅",
-            )
-        finally:
-            event.stop_event()
+        await self._run_text_waiter(event, draft, actor, send_prompt=send_prompt)
 
     # ---- 命令入口 ---------------------------------------------------------
 
@@ -3364,7 +3310,7 @@ class SubscriptionFlow:
             return
         scope = self._scope_for(actor, decision)
         if text:
-            draft, error = self.service.parse_direct(text, actor=actor)
+            draft, error = self.service.parse_direct(text)
             if draft is None:
                 message = error or "参数解析失败，请改用交互式订阅：/订阅"
                 if "/订阅" not in message:
@@ -3408,6 +3354,37 @@ class SubscriptionFlow:
             await self._send_plain(event, "暂无可修改的订阅项，请先发送 /订阅 添加订阅")
             return
         mode = self._choose_mode(event)
+        text = str(args or "").strip()
+        if text:
+            selected = self._select_items_by_arg(items, text)
+            if not selected:
+                await self._send_plain(
+                    event, "未找到对应的订阅项，可发送 /修改订阅 进入向导"
+                )
+                return
+            if len(selected) > 1:
+                await self._send_plain(
+                    event, "一次只能修改一个订阅项，可发送 /修改订阅 进入向导选择"
+                )
+                return
+            item = selected[0]
+            draft = self._new_draft(
+                "modify", mode, STEP_SCOPE, self._scope_for_actor(actor), actor
+            )
+            draft.item_id = item.id
+            draft.provider_id = item.provider_id
+            draft.params = copy.deepcopy(item.params)
+            draft.frequency = item.frequency
+            draft.weekdays = list(item.weekdays)
+            draft.time_hhmm = item.time_hhmm
+            draft.ui_state["original"] = {
+                "params": copy.deepcopy(item.params),
+                "frequency": item.frequency,
+                "weekdays": list(item.weekdays),
+                "time_hhmm": item.time_hhmm,
+            }
+            await self._launch(event, draft, actor)
+            return
         draft = self._new_draft(
             "modify", mode, STEP_ITEM, self._scope_for_actor(actor), actor
         )
@@ -3497,23 +3474,32 @@ class SubscriptionFlow:
             self._seen_interactions.popitem(last=False)
         return False
 
-    def _is_duplicate_click(self, umo: str, sender_id: str, data: dict) -> bool:
+    @staticmethod
+    def _click_context_key(draft: Draft) -> str:
+        """按钮去重的卡片 / 流程代次维度：card_id（无则消息 id）与流程 started_at。"""
+        ui_state = draft.ui_state or {}
+        card = str(ui_state.get("card_id") or ui_state.get("card_message_id") or "").strip()
+        started = str(ui_state.get("started_at") or "").strip()
+        return f"{card}|{started}"
+
+    def _is_duplicate_click(
+        self, umo: str, sender_id: str, data: dict, context: str = ""
+    ) -> bool:
         """同一会话同一发送人在短窗口内重复点击同一按钮时返回 True。
 
-        去重键由会话、发送人与按钮 data 组成，不同按钮互不影响；
-        命中时调用方直接忽略本次点击（不回复、不刷新卡片）。
+        去重键由会话、发送人、卡片 / 流程代次（context）与按钮 data 组成，
+        不同按钮、不同卡片或重开的流程互不影响；命中时调用方直接忽略本次
+        点击（不回复、不刷新卡片）。
         """
         now = time.monotonic()
         store = self._recent_clicks
         stale = [
-            key
-            for key, ts in store.items()
-            if now - ts >= _BUTTON_DEDUP_WINDOW_SECONDS
+            key for key, ts in store.items() if now - ts >= _BUTTON_DEDUP_WINDOW_SECONDS
         ]
         for key in stale:
             store.pop(key, None)
         key = (
-            f"{umo}|{sender_id}|"
+            f"{umo}|{sender_id}|{context}|"
             f"{json.dumps(data, sort_keys=True, ensure_ascii=False)}"
         )
         last = store.get(key)
@@ -3533,7 +3519,8 @@ class SubscriptionFlow:
                 "AND sender_id <> ? AND expires_at >= ? LIMIT 1",
                 (str(umo or ""), str(sender_id or ""), now_iso()),
             )
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 查询其它草稿失败: {exc}")
             return False
         return bool(rows)
 
@@ -3547,26 +3534,35 @@ class SubscriptionFlow:
         )
         return self._manage_access(actor, subscription)
 
-    async def _close_source_card(
-        self, event: Any, draft: Draft, text: str
-    ) -> None:
+    async def _close_source_card(self, event: Any, draft: Draft, text: str) -> None:
         """流程结束/卡片失效时，把原卡片改成已结束状态（去掉按钮）。
 
-        使用草稿记录的 card_id 走同一套 CardKit 更新；仅尽力而为：平台不
-        支持、没有 card_id 或调用失败时静默忽略，不影响已经发出的结果消息。
+        使用草稿记录的 card_id 走同一套 CardKit 更新（force=True 跳过单卡
+        更新次数上限）；仅尽力而为：平台不支持、没有 card_id 或调用失败时
+        忽略，不影响已经发出的结果消息。
         """
-        try:
-            components = [Plain(str(text or "流程已结束"))]
-        except Exception:
-            return
+        components = [Plain(str(text or "流程已结束"))]
         try:
             await self._try_update_card(
-                event, draft, components, self._message_type_for_event(event)
+                event,
+                draft,
+                components,
+                self._message_type_for_event(event),
+                force=True,
             )
         except Exception as exc:  # pragma: no cover - 兜底，绝不影响主流程
             logger.warning(f"[推送中心][flow] 收尾原卡片失败: {exc}")
 
     async def handle_button(self, event: Any) -> None:
+        """按钮回调入口：兜底记录异常，避免单次回调异常外抛影响适配器。"""
+        try:
+            await self._handle_button(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 处理按钮回调异常: {exc}")
+
+    async def _handle_button(self, event: Any) -> None:
         getter = getattr(event, "get_button_interaction", None)
         interaction = getter() if callable(getter) else None
         if interaction is None:
@@ -3581,8 +3577,6 @@ class SubscriptionFlow:
         actor = await self._resolve_actor(event)
         umo = actor.umo
         sender_id = actor.sender_id
-        if self._is_duplicate_click(umo, sender_id, data):
-            return
         draft = load_draft(self.db, umo, sender_id) if self.db is not None else None
         if draft is None:
             if self._other_draft_exists(umo, sender_id):
@@ -3597,9 +3591,9 @@ class SubscriptionFlow:
             self._delete_draft(umo, sender_id)
             reason = decision.reason or "无权操作"
             await self._send_plain(event, reason)
-            await self._close_source_card(
-                event, draft, f"{reason}\n\n—— 流程已结束 ——"
-            )
+            await self._close_source_card(event, draft, f"{reason}\n\n—— 流程已结束 ——")
+            return
+        if self._is_duplicate_click(umo, sender_id, data, self._click_context_key(draft)):
             return
         if draft.ui_state.get("awaiting_text"):
             await self._send_plain(event, "当前步骤请直接发文字")
@@ -3607,9 +3601,7 @@ class SubscriptionFlow:
         if str(data.get("s")) != str(draft.step_key):
             # 点到旧按钮：优先把卡片原位刷新为当前草稿步骤，失败才提示重发
             # （不关闭卡片，也不新发实体卡）
-            current_step = self._find_step(
-                self._steps_for(draft), str(draft.step_key)
-            )
+            current_step = self._find_step(self._steps_for(draft), str(draft.step_key))
             if current_step is not None:
                 components = self._build_step_components(draft, current_step)
                 if components and await self._try_update_card(
@@ -3666,13 +3658,9 @@ class SubscriptionFlow:
             await self._await_buttons_text(event, draft, actor)
             return
         self._save_draft(draft, actor)
-        if await self._send_or_update_step_card(
-            event, draft, step, notice=result.text
-        ):
+        if await self._send_or_update_step_card(event, draft, step, notice=result.text):
             return
         draft.mode = "text"
         self._save_draft(draft, actor)
-        await self._send_text_prompt(
-            event, step, result.text, page=self._draft_page(draft)
-        )
+        await self._send_text_prompt(event, step, result.text, page=self._draft_page(draft))
         await self._run_text_loop(event, draft, actor)

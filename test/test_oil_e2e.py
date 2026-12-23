@@ -341,8 +341,8 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
             "oil_price",
             "history:江苏",
             [
-                {"date": "2027-01-01", "fuels": {"92": {"price": 7.99}}},
-                {"date": "2027-01-15", "fuels": {"92": {"price": 7.85}}},
+                {"date": "2026-12-01", "fuels": {"92": {"price": 7.99}}},
+                {"date": "2026-12-15", "fuels": {"92": {"price": 7.85}}},
             ],
         )
         provider = OilPriceProvider()
@@ -356,7 +356,7 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(transport.calls), 1)
         rows = log_rows(db)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["content_key"], "oil:monthly:2027-01:江苏:92")
+        self.assertEqual(rows[0]["content_key"], "oil:monthly:2026-12:江苏:92")
         if HAS_PILLOW:
             self.assertEqual(transport.calls[0][0], "image")
             self.assertTrue(os.path.isfile(transport.calls[0][2]))
@@ -364,7 +364,7 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
         else:
             self.assertEqual(transport.calls[0][0], "text")
             text = transport.calls[0][2]
-            self.assertIn("江苏油价月度走势（2027-01）", text)
+            self.assertIn("江苏油价月度走势（2026-12）", text)
             self.assertIn("最高 7.99 元/升", text)
             self.assertIn("月末 7.85", text)
         with mock.patch.object(sources, "fetch_official_adjustments", return_value=[]):
@@ -397,6 +397,57 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["skipped"], 1)
         self.assertEqual(transport.calls, [])
         self.assertEqual(log_rows(db), [])
+
+    async def test_same_tick_provinces_share_province_independent_fetches(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        now = datetime(2026, 12, 18, 9, 0, 30)
+        add_item(
+            db,
+            sub_id,
+            params={
+                "kind": "regular",
+                "province": ["江苏", "浙江"],
+                "fuels": ["92"],
+                "show_forecast": True,
+            },
+            time_hhmm="09:00",
+        )
+        seed_window_cache(db, now.date())
+        provider = OilPriceProvider()
+        provider.events = []  # 关闭事件通道轮询，只观察常规播报取数
+        config = {
+            "providers": {
+                "oil_price": {
+                    "app_key": "k",
+                    "forecast_enable": False,
+                    "event_poll_seconds": 60,
+                }
+            }
+        }
+        scheduler, transport = make_scheduler(db, provider, config=config)
+        with (
+            mock.patch.object(
+                sources,
+                "fetch_official_adjustments",
+                return_value=[OfficialAdjustment(date(2026, 11, 27))],
+            ) as fetch_official,
+            mock.patch.object(
+                sources, "fetch_showapi_province", return_value=make_prices()
+            ) as fetch_showapi,
+        ):
+            summary = await scheduler.tick(now)
+
+        self.assertEqual(summary["sent"], 2, summary)
+        self.assertEqual(len(transport.calls), 2)
+        # 与省份无关的官方调价记录：同轮两个变体 plan 共享一次取数
+        self.assertEqual(fetch_official.call_count, 1)
+        # 省份相关的 ShowAPI 油价：江苏、浙江各自取数一次
+        self.assertEqual(fetch_showapi.call_count, 2)
+        self.assertEqual(
+            {call.args[1] for call in fetch_showapi.call_args_list},
+            {"江苏", "浙江"},
+        )
 
 
 class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
@@ -449,7 +500,9 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content.meta["form"], "text_then_image")
         self.assertIsNone(provider.build_prompt(content, ctx))
 
-        def fake_render(data, *, background_path=None, out_dir="", style_name="", date_str=""):
+        def fake_render(
+            data, *, background_path=None, out_dir="", style_name="", date_str=""
+        ):
             os.makedirs(out_dir, exist_ok=True)
             path = os.path.join(
                 out_dir, f"poster_{date_str}_{data.get('province')}_{style_name}.png"
@@ -484,7 +537,10 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
             rendered = await renderer.render(provider, content, ctx)
         self.assertFalse(rendered.degraded)
         self.assertIsNotNone(rendered.image_path)
-        self.assertIn(os.path.join("posters", "poster_2026-12-22_江苏_清爽蓝.png"), rendered.image_path)
+        self.assertIn(
+            os.path.join("posters", "poster_2026-12-22_江苏_清爽蓝.png"),
+            rendered.image_path,
+        )
         self.assertIsNone(rendered.prompt)
         self.assertEqual(provider._selected_style, "清爽蓝")
         self.assertEqual(content.meta["poster_style"], "清爽蓝")
@@ -502,7 +558,9 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["timeout"], 120)
         render.assert_called_once()
         self.assertTrue(
-            os.path.isfile(os.path.join(self.tmp.name, "posters", "bg_red_promo_2026-12-22.png"))
+            os.path.isfile(
+                os.path.join(self.tmp.name, "posters", "bg_red_promo_2026-12-22.png")
+            )
         )
 
         ctx2 = self.make_ctx("2026-12-23", state)
@@ -568,7 +626,9 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
             image_settings={"enable": False},
         )
 
-        def fake_render(data, *, background_path=None, out_dir="", style_name="", date_str=""):
+        def fake_render(
+            data, *, background_path=None, out_dir="", style_name="", date_str=""
+        ):
             os.makedirs(out_dir, exist_ok=True)
             path = os.path.join(out_dir, f"poster_{date_str}_{data.get('province')}.png")
             with open(path, "wb") as handle:

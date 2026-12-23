@@ -1,6 +1,5 @@
 import asyncio
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -120,7 +119,7 @@ class BuildPosterHtmlTest(unittest.TestCase):
             self.assertIn("江苏：距下次调价窗口", html)
             self.assertIn("（12月24日 24时）还有", html)
             self.assertIn("trend-svg", html)
-            self.assertIn("viewBox=\"0 0 300 90\"", html)
+            self.assertIn('viewBox="0 0 300 90"', html)
             self.assertNotIn("{{theme_css}}", html)
             self.assertNotIn("{{", html)
             self.assertNotIn("}}", html)
@@ -198,7 +197,7 @@ class BuildPosterHtmlTest(unittest.TestCase):
         self.assertIn(expected_row, html)
         self.assertIn(">8.00<", html)
         for fuel in ("92", "95", "98", "0"):
-            self.assertIn(f'fuel-label fuel-{fuel}', html)
+            self.assertIn(f"fuel-label fuel-{fuel}", html)
         for kind in ("flat", "up", "official"):
             self.assertIn(f"badge-{kind}", html)
 
@@ -259,7 +258,7 @@ class BuildPosterHtmlTest(unittest.TestCase):
             self.assertIn(">7.99<", rows_and_below)
             self.assertIn("trend-neutral", html)
             self.assertIn("等待窗口", html)
-            self.assertIn(f'fc-neutral', html)
+            self.assertIn("fc-neutral", html)
             # 有历史价格时即使无预测方向也画真实折线
             self.assertIn("<polyline", html)
 
@@ -282,7 +281,7 @@ class BuildPosterHtmlTest(unittest.TestCase):
             # 无历史 → 装饰曲线（无 polyline、无渐变面积）
             self.assertNotIn("<polyline", html)
             self.assertNotIn("trendArea", html)
-            self.assertIn("<svg class=\"trend-svg\"", html)
+            self.assertIn('<svg class="trend-svg"', html)
         neutral = poster_html.build_poster_html(
             _sample_poster_data(fuels=[], history=[]), style_name="深蓝夜色"
         )
@@ -307,7 +306,11 @@ class BuildPosterHtmlTest(unittest.TestCase):
         # 历史解析：过滤非法项、屏蔽 bool、最多保留 14 个
         raw = [{"date": "d0", "price": True}, {"date": "", "price": 7.0}]
         raw += [{"date": f"d{i}", "price": 7.0 + i * 0.01} for i in range(1, 20)]
-        raw += [{"date": "bad", "price": "x"}, "not-a-dict", {"date": "none", "price": None}]
+        raw += [
+            {"date": "bad", "price": "x"},
+            "not-a-dict",
+            {"date": "none", "price": None},
+        ]
         cleaned = poster_html.normalize_history({"history": raw})
         self.assertEqual(len(cleaned), 14)
         self.assertEqual(cleaned[-1][0], "d19")
@@ -328,7 +331,13 @@ class BuildPosterHtmlTest(unittest.TestCase):
             _fuel("95", "95号汽油", 8.49, "预测 ↓降约 0.25~0.28", "down"),
             _fuel("98", "98号汽油", 9.29, "预测 ↓降约 0.27~0.30", "down"),
             _fuel("0", "0号柴油", 7.65, "预测 ↓降约 0.22~0.24", "down"),
-            _fuel("-10", "-10号柴油", 8.10, "预测 下调约 0.24~0.26 元/升（机构均值 0.25）", "down"),
+            _fuel(
+                "-10",
+                "-10号柴油",
+                8.10,
+                "预测 下调约 0.24~0.26 元/升（机构均值 0.25）",
+                "down",
+            ),
         ]
         for style, _ in OLD_STYLE_KEYS:
             html = poster_html.build_poster_html(
@@ -396,7 +405,11 @@ class BuildPosterHtmlTest(unittest.TestCase):
     def test_countdown_without_bracket_single_line(self):
         html = poster_html.build_poster_html(
             _sample_poster_data(
-                countdown={"text_main": "下次调价窗口于 12月24日 24时 开启", "text_sub": "", "days": 3}
+                countdown={
+                    "text_main": "下次调价窗口于 12月24日 24时 开启",
+                    "text_sub": "",
+                    "days": 3,
+                }
             ),
             style_name="米白简约",
         )
@@ -457,9 +470,7 @@ class BuildPosterHtmlTest(unittest.TestCase):
 
     def test_background_data_uri_and_bg_class(self):
         for style, key in OLD_STYLE_KEYS:
-            plain = poster_html.build_poster_html(
-                _sample_poster_data(), style_name=style
-            )
+            plain = poster_html.build_poster_html(_sample_poster_data(), style_name=style)
             self.assertIn(
                 f'class="no-bg {key} rows-2 trend-down has-days no-advice"', plain
             )
@@ -504,9 +515,7 @@ class BuildPosterHtmlTest(unittest.TestCase):
         html = poster_html.build_poster_html(
             _sample_poster_data(), style_name="不存在的风格"
         )
-        self.assertIn(
-            'class="no-bg red_promo rows-2 trend-down has-days no-advice"', html
-        )
+        self.assertIn('class="no-bg red_promo rows-2 trend-down has-days no-advice"', html)
         self.assertIn("radial-gradient(ellipse 120% 80% at 50% -10%", html)
 
 
@@ -570,8 +579,7 @@ def _trend_style_data(kind):
         return _new_style_data(fuels=fuels, prediction=prediction)
     if kind == "flat":
         fuels = [
-            _fuel(fuel, label, price, "预计搁浅", "flat")
-            for fuel, label, price in labels
+            _fuel(fuel, label, price, "预计搁浅", "flat") for fuel, label, price in labels
         ]
         prediction = dict(
             base["prediction"],
@@ -591,9 +599,7 @@ def _trend_style_data(kind):
             base["prediction"], tier="official", direction="down", in_window=False
         )
         return _new_style_data(fuels=fuels, prediction=prediction)
-    fuels = [
-        _fuel(fuel, label, price, "", "neutral") for fuel, label, price in labels
-    ]
+    fuels = [_fuel(fuel, label, price, "", "neutral") for fuel, label, price in labels]
     return _new_style_data(
         fuels=fuels,
         show_forecast=False,
@@ -623,8 +629,16 @@ class NewStyleTemplatesTest(unittest.TestCase):
             self.assertIn("0.24", html)
             self.assertIn("12月24日", html)
             for bad in (
-                "上海", "沪上", "SHANGHAI", "290", "12-21",
-                "{{", "}}", "http://", "https://", "<link",
+                "上海",
+                "沪上",
+                "SHANGHAI",
+                "290",
+                "12-21",
+                "{{",
+                "}}",
+                "http://",
+                "https://",
+                "<link",
             ):
                 self.assertNotIn(bad, html, f"{key} 含 {bad}")
         alias_html = poster_html.build_poster_html(
@@ -714,7 +728,7 @@ class NewStyleTemplatesTest(unittest.TestCase):
 
     def test_new_styles_escape_dynamic_text(self):
         data = _new_style_data(
-            province='<江苏&"\'>',
+            province="<江苏&\"'>",
             fuels=[
                 _fuel(
                     "92",
@@ -765,7 +779,14 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
             captured = {}
 
             async def fake_render(
-                html_text, out_path, *, width=1080, height=1440, scale=1, data_dir="", timeout=45.0
+                html_text,
+                out_path,
+                *,
+                width=1080,
+                height=1440,
+                scale=1,
+                data_dir="",
+                timeout=45.0,
             ):
                 captured["html"] = html_text
                 captured["out_path"] = out_path
@@ -811,7 +832,14 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
             captured = {}
 
             async def fake_render(
-                html_text, out_path, *, width=1080, height=1440, scale=1, data_dir="", timeout=45.0
+                html_text,
+                out_path,
+                *,
+                width=1080,
+                height=1440,
+                scale=1,
+                data_dir="",
+                timeout=45.0,
             ):
                 captured["html"] = html_text
                 captured["width"] = width
@@ -825,7 +853,10 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 "astrbot_plugin_push_hub.hub.htmlshot.render_html_to_png",
                 new=fake_render,
             ):
-                for style, marker in (("手账种草风", "省钱小本本"), ("国潮水墨风", "以官方")):
+                for style, marker in (
+                    ("手账种草风", "省钱小本本"),
+                    ("国潮水墨风", "以官方"),
+                ):
                     path = await poster_html.render_poster_html(
                         _new_style_data(),
                         out_dir=tmp,
@@ -857,7 +888,10 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 "astrbot_plugin_push_hub.hub.htmlshot.render_html_to_png", new=first
             ):
                 path1 = await poster_html.render_poster_html(
-                    _sample_poster_data(), out_dir=tmp, style_name="红色促销", date_str="2026-12-22"
+                    _sample_poster_data(),
+                    out_dir=tmp,
+                    style_name="红色促销",
+                    date_str="2026-12-22",
                 )
             self.assertIsNotNone(path1)
             with open(path1, "rb") as handle:
@@ -867,7 +901,10 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 new=mock.AsyncMock(side_effect=AssertionError("复用已有文件不应再截图")),
             ) as render2:
                 path2 = await poster_html.render_poster_html(
-                    _sample_poster_data(), out_dir=tmp, style_name="红色促销", date_str="2026-12-22"
+                    _sample_poster_data(),
+                    out_dir=tmp,
+                    style_name="红色促销",
+                    date_str="2026-12-22",
                 )
             self.assertEqual(path1, path2)
             self.assertEqual(render2.await_count, 0)
@@ -876,6 +913,7 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_history_changes_output_hash_and_filename(self):
         with tempfile.TemporaryDirectory() as tmp:
+
             async def write_png(html_text, out_path, **kwargs):
                 with open(out_path, "wb") as handle:
                     handle.write(b"png")
@@ -886,7 +924,10 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 new=mock.AsyncMock(side_effect=write_png),
             ):
                 path_plain = await poster_html.render_poster_html(
-                    _sample_poster_data(), out_dir=tmp, style_name="米白简约", date_str="2026-12-22"
+                    _sample_poster_data(),
+                    out_dir=tmp,
+                    style_name="米白简约",
+                    date_str="2026-12-22",
                 )
                 path_hist = await poster_html.render_poster_html(
                     _sample_poster_data(history=HISTORY),
@@ -952,16 +993,25 @@ class RenderPosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 new=mock.AsyncMock(side_effect=write_png),
             ) as render:
                 path_a = await poster_html.render_poster_html(
-                    _sample_poster_data(), background_path=bg_a, out_dir=out_dir,
-                    style_name="红色促销", date_str="2026-12-22",
+                    _sample_poster_data(),
+                    background_path=bg_a,
+                    out_dir=out_dir,
+                    style_name="红色促销",
+                    date_str="2026-12-22",
                 )
                 path_b = await poster_html.render_poster_html(
-                    _sample_poster_data(), background_path=bg_b, out_dir=out_dir,
-                    style_name="红色促销", date_str="2026-12-22",
+                    _sample_poster_data(),
+                    background_path=bg_b,
+                    out_dir=out_dir,
+                    style_name="红色促销",
+                    date_str="2026-12-22",
                 )
                 path_none = await poster_html.render_poster_html(
-                    _sample_poster_data(), background_path=None, out_dir=out_dir,
-                    style_name="红色促销", date_str="2026-12-22",
+                    _sample_poster_data(),
+                    background_path=None,
+                    out_dir=out_dir,
+                    style_name="红色促销",
+                    date_str="2026-12-22",
                 )
                 path_missing = await poster_html.render_poster_html(
                     _sample_poster_data(),
@@ -1067,6 +1117,32 @@ class HtmlShotTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(ok)
             self.assertFalse(os.path.exists(out))
             self.assertTrue(warn.called)
+
+
+class SharedHistoryAndCountdownReuseTest(unittest.TestCase):
+    def test_normalize_history_reuses_shared_parser(self):
+        data = {
+            "history": [
+                {"date": "d1", "price": 7.7},
+                {"date": "d2", "price": None},
+                {"date": "d3", "price": 7.9},
+                {"date": "d4", "price": True},
+            ]
+        }
+        self.assertEqual(poster_html.normalize_history(data), [("d1", 7.7), ("d3", 7.9)])
+        self.assertEqual(poster_html.normalize_history({}), [])
+
+    def test_countdown_fields_use_shared_default_text(self):
+        self.assertEqual(
+            poster_html._countdown_fields({}),
+            ("下次调价窗口待定", "", None),
+        )
+        self.assertEqual(
+            poster_html._countdown_fields(
+                {"countdown": {"text_main": "还有", "text_sub": "天", "days": 3}}
+            ),
+            ("还有", "天", "3"),
+        )
 
 
 if __name__ == "__main__":

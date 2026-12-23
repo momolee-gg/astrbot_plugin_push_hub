@@ -780,9 +780,7 @@ class CommandDispatcherTest(unittest.IsolatedAsyncioTestCase):
                     )
 
                 return [
-                    CommandSpec(
-                        "探针命令", handler=handler, requires_subscription=False
-                    )
+                    CommandSpec("探针命令", handler=handler, requires_subscription=False)
                 ]
 
         registry = ProviderRegistry()
@@ -791,9 +789,7 @@ class CommandDispatcherTest(unittest.IsolatedAsyncioTestCase):
         reply = await dispatcher.handle(
             AstrMessageEvent(text="/探针命令 hi", umo=PRIVATE_UMO, sender_id="ou_1")
         )
-        self.assertEqual(
-            reply, f"hi|{PRIVATE_UMO}|private|ou_1|True"
-        )
+        self.assertEqual(reply, f"hi|{PRIVATE_UMO}|private|ou_1|True")
         self.assertEqual(len(seen), 1)
         cctx = seen[0]
         self.assertIs(cctx.db, db)

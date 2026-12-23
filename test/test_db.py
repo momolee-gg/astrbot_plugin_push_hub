@@ -9,6 +9,8 @@ from astrbot_plugin_push_hub.hub.db import (
     _STATEMENTS_V2,
     _STATEMENTS_V3,
     _STATEMENTS_V4,
+    _STATEMENTS_V5,
+    _STATEMENTS_V7,
     MIGRATIONS,
     Database,
 )
@@ -57,9 +59,13 @@ class DatabaseTest(unittest.TestCase):
             row["name"] for row in self.db.query("PRAGMA table_info(subscription_items)")
         }
         self.assertTrue({"visibility", "owner_sender_id", "cancelled_at"} <= item_cols)
+        seen_cols = {
+            row["name"] for row in self.db.query("PRAGMA table_info(seen_sessions)")
+        }
+        self.assertIn("group_name", seen_cols)
         log_cols = {row["name"] for row in self.db.query("PRAGMA table_info(delivery_log)")}
         self.assertTrue(
-            {"content_text", "content_image_path", "variant_key"} <= log_cols
+            {"content_text", "content_image_path", "variant_key", "pending_at"} <= log_cols
         )
         delivery_indexes = {
             row["name"]
@@ -68,7 +74,25 @@ class DatabaseTest(unittest.TestCase):
                 "AND tbl_name='delivery_log'"
             )
         }
+        self.assertIn("idx_delivery_item_date", delivery_indexes)
         self.assertIn("idx_delivery_item_date_variant", delivery_indexes)
+        self.assertTrue(
+            {
+                "idx_delivery_status_retry",
+                "idx_delivery_date_id",
+                "idx_delivery_status_date",
+                "idx_delivery_provider",
+            }
+            <= delivery_indexes
+        )
+        cache_indexes = {
+            row["name"]
+            for row in self.db.query(
+                "SELECT name FROM sqlite_master WHERE type='index' "
+                "AND tbl_name='content_cache'"
+            )
+        }
+        self.assertIn("idx_content_cache_expires", cache_indexes)
         index_rows = self.db.query(
             "SELECT name FROM sqlite_master WHERE type='index' "
             "AND tbl_name='subscription_items'"
@@ -85,7 +109,7 @@ class DatabaseTest(unittest.TestCase):
         rows = self.db.query("SELECT version FROM schema_migrations ORDER BY version")
         versions = [row["version"] for row in rows]
         self.assertEqual(versions, [version for version, _ in MIGRATIONS])
-        self.assertEqual(versions, [1, 2, 3, 4, 5])
+        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
         self.assertEqual(self.db.migrate(), [])
         rows = self.db.query("SELECT version FROM schema_migrations ORDER BY version")
         versions_again = [row["version"] for row in rows]
@@ -277,14 +301,14 @@ class DatabaseTest(unittest.TestCase):
 
         upgraded = Database(path).connect()
         try:
-            self.assertEqual(upgraded.migrate(), [2, 3, 4, 5])
+            self.assertEqual(upgraded.migrate(), [2, 3, 4, 5, 6, 7, 8])
             versions = [
                 row["version"]
                 for row in upgraded.query(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 )
             ]
-            self.assertEqual(versions, [1, 2, 3, 4, 5])
+            self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
             tables = {
                 row["name"]
                 for row in upgraded.query(
@@ -375,14 +399,14 @@ class DatabaseTest(unittest.TestCase):
 
         upgraded = Database(path).connect()
         try:
-            self.assertEqual(upgraded.migrate(), [3, 4, 5])
+            self.assertEqual(upgraded.migrate(), [3, 4, 5, 6, 7, 8])
             versions = [
                 row["version"]
                 for row in upgraded.query(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 )
             ]
-            self.assertEqual(versions, [1, 2, 3, 4, 5])
+            self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
             rows = upgraded.query("SELECT * FROM subscription_items")
             self.assertEqual(len(rows), 1)
             old_id = rows[0]["id"]
@@ -467,14 +491,14 @@ class DatabaseTest(unittest.TestCase):
 
         upgraded = Database(path).connect()
         try:
-            self.assertEqual(upgraded.migrate(), [4, 5])
+            self.assertEqual(upgraded.migrate(), [4, 5, 6, 7, 8])
             versions = [
                 row["version"]
                 for row in upgraded.query(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 )
             ]
-            self.assertEqual(versions, [1, 2, 3, 4, 5])
+            self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
             logs = upgraded.query("SELECT * FROM delivery_log")
             self.assertEqual(len(logs), 1)
             self.assertEqual(logs[0]["content_key"], "ck-v3")
@@ -513,8 +537,7 @@ class DatabaseTest(unittest.TestCase):
                 for stmt in statements:
                     conn.execute(stmt)
                 conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) "
-                    "VALUES (?, ?)",
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (version, f"t{version}"),
                 )
             cur = conn.execute(
@@ -548,14 +571,14 @@ class DatabaseTest(unittest.TestCase):
 
         upgraded = Database(path).connect()
         try:
-            self.assertEqual(upgraded.migrate(), [5])
+            self.assertEqual(upgraded.migrate(), [5, 6, 7, 8])
             versions = [
                 row["version"]
                 for row in upgraded.query(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 )
             ]
-            self.assertEqual(versions, [1, 2, 3, 4, 5])
+            self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
             logs = upgraded.query("SELECT * FROM delivery_log")
             self.assertEqual(len(logs), 1)
             self.assertEqual(logs[0]["content_key"], "oil:key")
@@ -578,6 +601,177 @@ class DatabaseTest(unittest.TestCase):
             self.assertEqual(upgraded.migrate(), [])
         finally:
             upgraded.close()
+
+    def test_v5_database_upgrades_to_v6_preserving_data_and_unique_key(self):
+        path = os.path.join(self.tmp.name, "v5.db")
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "CREATE TABLE schema_migrations ("
+                "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+            for statements, version in (
+                (_STATEMENTS_V1, 1),
+                (_STATEMENTS_V2, 2),
+                (_STATEMENTS_V3, 3),
+                (_STATEMENTS_V4, 4),
+                (_STATEMENTS_V5, 5),
+            ):
+                for stmt in statements:
+                    conn.execute(stmt)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (version, f"t{version}"),
+                )
+            # 模拟已运行过旧版 migrate 的 v5 库：pending_at 已由幂等补列创建
+            conn.execute("ALTER TABLE delivery_log ADD COLUMN pending_at TEXT")
+            conn.execute(
+                "INSERT INTO delivery_log "
+                "(item_id, provider_id, target_identity, content_key, "
+                "scheduled_date, status, attempts, content_text, "
+                "content_image_path, variant_key, pending_at) "
+                "VALUES (7, 'oil_price', 'g5', 'oil:old', '2026-12-16', "
+                "'failed', 2, '旧快照', '/tmp/old.png', '', '2026-12-16T08:00:00')"
+            )
+            conn.execute(
+                "INSERT INTO delivery_log "
+                "(item_id, provider_id, target_identity, content_key, "
+                "scheduled_date, status, attempts, content_text, "
+                "content_image_path, variant_key, pending_at) "
+                "VALUES (7, 'oil_price', 'g5', 'oil:new', '2026-12-16', "
+                "'sent', 1, '新快照', '/tmp/new.png', "
+                '\'{"kind":"regular"}\', NULL)'
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        upgraded = Database(path).connect()
+        try:
+            self.assertEqual(upgraded.migrate(), [6, 7, 8])
+            versions = [
+                row["version"]
+                for row in upgraded.query(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                )
+            ]
+            self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
+            logs = upgraded.query("SELECT * FROM delivery_log ORDER BY id")
+            self.assertEqual(len(logs), 2)
+            old_row, new_row = logs[0], logs[1]
+            self.assertEqual(old_row["content_key"], "oil:old")
+            self.assertEqual(old_row["status"], "failed")
+            self.assertEqual(old_row["attempts"], 2)
+            self.assertEqual(old_row["content_text"], "旧快照")
+            self.assertEqual(old_row["content_image_path"], "/tmp/old.png")
+            self.assertEqual(old_row["variant_key"], "")
+            self.assertEqual(old_row["pending_at"], "2026-12-16T08:00:00")
+            self.assertEqual(new_row["content_key"], "oil:new")
+            self.assertEqual(new_row["content_text"], "新快照")
+            self.assertEqual(new_row["content_image_path"], "/tmp/new.png")
+            self.assertEqual(new_row["variant_key"], '{"kind":"regular"}')
+            self.assertIsNone(new_row["pending_at"])
+            index_names = {
+                row["name"]
+                for row in upgraded.query(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name='delivery_log'"
+                )
+            }
+            self.assertIn("idx_delivery_item_date", index_names)
+            self.assertIn("idx_delivery_item_date_variant", index_names)
+            # 新唯一键允许同 item+content_key+date 下不同 variant 共存
+            upgraded.execute(
+                "INSERT INTO delivery_log "
+                "(item_id, provider_id, target_identity, content_key, "
+                "scheduled_date, status, variant_key) "
+                "VALUES (7, 'oil_price', 'g5', 'oil:new', '2026-12-16', "
+                "'sent', '{\"kind\":\"monthly\"}')"
+            )
+            self.assertEqual(
+                upgraded.query(
+                    "SELECT COUNT(*) AS c FROM delivery_log "
+                    "WHERE item_id = 7 AND content_key = 'oil:new' "
+                    "AND scheduled_date = '2026-12-16'"
+                )[0]["c"],
+                2,
+            )
+            # 四列完全相同的行仍被唯一约束拒绝
+            with self.assertRaises(sqlite3.IntegrityError):
+                upgraded.execute(
+                    "INSERT INTO delivery_log "
+                    "(item_id, provider_id, target_identity, content_key, "
+                    "scheduled_date, status, variant_key) "
+                    "VALUES (7, 'oil_price', 'g5', 'oil:new', '2026-12-16', "
+                    "'failed', '{\"kind\":\"monthly\"}')"
+                )
+            self.assertEqual(upgraded.migrate(), [])
+        finally:
+            upgraded.close()
+
+    def test_v6_database_upgrades_to_v7_recreating_indexes(self):
+        old_indexes = (
+            "idx_delivery_status_retry",
+            "idx_content_cache_expires",
+            "idx_delivery_date_id",
+            "idx_delivery_status_date",
+            "idx_delivery_provider",
+        )
+        for name in old_indexes:
+            self.db.execute(f"DROP INDEX IF EXISTS {name}")
+        self.db.execute("DELETE FROM schema_migrations WHERE version = 7")
+        before = {
+            row["name"]
+            for row in self.db.query("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+        self.assertNotIn("idx_delivery_date_id", before)
+        self.assertEqual(self.db.migrate(), [7])
+        versions = [
+            row["version"]
+            for row in self.db.query(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            )
+        ]
+        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
+        index_rows = self.db.query(
+            "SELECT name, tbl_name FROM sqlite_master WHERE type='index'"
+        )
+        by_name = {row["name"]: row["tbl_name"] for row in index_rows}
+        expected = {
+            "idx_delivery_status_retry": "delivery_log",
+            "idx_content_cache_expires": "content_cache",
+            "idx_delivery_date_id": "delivery_log",
+            "idx_delivery_status_date": "delivery_log",
+            "idx_delivery_provider": "delivery_log",
+        }
+        for name, table in expected.items():
+            self.assertEqual(by_name.get(name), table, name)
+        # 既有索引不被 v7 删除
+        self.assertIn("idx_delivery_item_date", by_name)
+        self.assertIn("idx_delivery_item_date_variant", by_name)
+        self.assertIn("idx_audit_ts", by_name)
+        # v7 语句使用 IF NOT EXISTS：重复执行不报错（幂等）
+        for stmt in _STATEMENTS_V7:
+            self.db.execute(stmt)
+        self.assertEqual(self.db.migrate(), [])
+        # 索引列与迁移定义一致
+        col_rows = self.db.query(
+            "SELECT name, sql FROM sqlite_master WHERE type='index' AND name IN "
+            "('idx_delivery_status_retry', 'idx_content_cache_expires', "
+            "'idx_delivery_date_id', 'idx_delivery_status_date', 'idx_delivery_provider')"
+        )
+        sql_by_name = {row["name"]: row["sql"] for row in col_rows}
+        self.assertIn(
+            "delivery_log(status, next_retry_at)", sql_by_name["idx_delivery_status_retry"]
+        )
+        self.assertIn("content_cache(expires_at)", sql_by_name["idx_content_cache_expires"])
+        self.assertIn(
+            "delivery_log(scheduled_date, id)", sql_by_name["idx_delivery_date_id"]
+        )
+        self.assertIn(
+            "delivery_log(status, scheduled_date)", sql_by_name["idx_delivery_status_date"]
+        )
+        self.assertIn("delivery_log(provider_id)", sql_by_name["idx_delivery_provider"])
 
     def test_transaction_rollback(self):
         with self.assertRaises(RuntimeError):

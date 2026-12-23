@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import html as html_lib
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from . import poster, poster_html
@@ -46,23 +48,28 @@ DEFAULT_CUSTOM_SIZE: tuple[int, int] = (1080, 1440)
 _KEY_RE = re.compile(r"^custom_[a-z0-9_]+$")
 _PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_CSS_ESCAPE_HEX_RE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?")
+_CSS_ESCAPE_CHAR_RE = re.compile(r"\\(.)")
+_TAG_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>", re.S)
+_EVENT_ATTR_RE = re.compile(r"(?:\s|/)(on[a-z]{2,})\s*=", re.I)
 
+# 违禁标签 / 协议：统一在“去注释 + 实体解码 + CSS 转义解码”后的文本上扫描
 _FORBIDDEN_CONTENT: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("<script", re.compile(r"<\s*script\b", re.I)),
     ("<iframe", re.compile(r"<\s*iframe\b", re.I)),
     ("<object", re.compile(r"<\s*object\b", re.I)),
     ("<embed", re.compile(r"<\s*embed\b", re.I)),
     ("javascript:", re.compile(r"javascript\s*:", re.I)),
+    ("<meta http-equiv", re.compile(r"<\s*meta\b[^>]*\bhttp-equiv\s*=", re.I | re.S)),
 )
 
 _ATTR_URL_RE = re.compile(
-    r"\b(?:src|href|srcset|poster|action|formaction|data|background|xlink:href)"
+    r"\b(src|href|srcset|poster|action|formaction|data|background|xlink:href)"
     r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))",
     re.I,
 )
-_CSS_URL_RE = re.compile(
-    r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)]*))\)", re.I
-)
+_CSS_URL_RE = re.compile(r"url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)]*))\)", re.I)
 _CSS_IMPORT_RE = re.compile(
     r"@import\s+(?:url\(\s*)?(?:\"([^\"]*)\"|'([^']*)'|([^\s;\)]+))", re.I
 )
@@ -78,11 +85,7 @@ class CustomStyleError(Exception):
 
 
 def _now_iso() -> str:
-    return (
-        datetime.now(timezone.utc)
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z")
-    )
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def custom_templates_dir(provider_dir: Any) -> str:
@@ -258,51 +261,110 @@ def resolve_dimensions(width: Any = None, height: Any = None) -> tuple[int, int]
     return width_int, height_int
 
 
+def _decode_css_escapes(text: str) -> str:
+    """解码 CSS 反斜杠转义（如 \\75 rl() → url()），仅用于校验扫描。"""
+
+    def _hex(match: re.Match[str]) -> str:
+        try:
+            code = int(match.group(1), 16)
+        except ValueError:
+            return match.group(0)
+        if 0 < code <= 0x10FFFF:
+            return chr(code)
+        return ""
+
+    decoded = _CSS_ESCAPE_HEX_RE.sub(_hex, text)
+    return _CSS_ESCAPE_CHAR_RE.sub(lambda match: match.group(1), decoded)
+
+
+def _normalize_for_scan(html: str) -> str:
+    """校验统一扫描口径：去 HTML / CSS 注释 → 解码 HTML 实体与 CSS 转义。
+
+    所有校验项（违禁标签、事件属性、外链 / 协议、占位符）都在此结果上执行，
+    避免注释误报或实体 / CSS 转义绕过。
+    """
+    text = _COMMENT_RE.sub("", html)
+    text = _CSS_COMMENT_RE.sub("", text)
+    for _ in range(2):
+        updated = _decode_css_escapes(html_lib.unescape(text))
+        if updated == text:
+            break
+        text = updated
+    return text
+
+
+def _event_attr_hits(scan_text: str) -> list[str]:
+    """收集标签内的事件属性名（onerror / onload 等）。"""
+    hits: list[str] = []
+    for tag in _TAG_RE.finditer(scan_text):
+        for match in _EVENT_ATTR_RE.finditer(tag.group(0)):
+            name = match.group(1).lower()
+            if name not in hits:
+                hits.append(name)
+    return hits
+
+
+def _is_allowed_ref(value: str, *, allow_https: bool = False) -> bool:
+    """协议白名单：资源仅允许 data: / #；导航链接额外允许 https:。"""
+    text = str(value or "").strip()
+    if not text:
+        return True
+    lowered = text.lower()
+    if lowered.startswith("data:") or lowered.startswith("#"):
+        return True
+    if allow_https and lowered.startswith("https:"):
+        return True
+    return False
+
+
 def _external_refs(scan_html: str) -> list[str]:
-    """收集违规外链引用（属性 / CSS url() / @import）。"""
+    """收集违规资源引用（属性 / CSS url() / @import）。
+
+    - src / srcset / poster / action / formaction / data / background / xlink:href
+      与 CSS url()/@import 仅允许 data: 或 #（自包含，拒绝 http/https/ 相对路径/
+      file: 等其它协议）；
+    - <a href> 为导航链接，额外允许 https:。
+    """
     found: list[str] = []
 
-    def _check_attr_value(raw: str) -> None:
-        value = str(raw or "").strip()
-        if not value:
-            return
-        lowered = value.lower()
-        if "http://" in lowered or "https://" in lowered:
-            found.append(value[:80])
-            return
-        for part in value.split(","):
-            piece = part.strip()
-            if piece.startswith("//"):
-                found.append(piece[:80])
-                return
+    def _add(value: str) -> None:
+        text = value[:80]
+        if text and text not in found:
+            found.append(text)
 
-    for match in _ATTR_URL_RE.finditer(scan_html):
-        value = next((g for g in match.groups() if g is not None), "")
-        _check_attr_value(value)
-
-    def _check_css_ref(raw: str) -> None:
-        value = str(raw or "").strip()
-        if not value:
-            return
-        lowered = value.lower()
-        if lowered.startswith("data:") or lowered.startswith("#"):
-            return
-        if "http://" in lowered or "https://" in lowered or lowered.startswith("//"):
-            found.append(value[:80])
+    for tag in _TAG_RE.finditer(scan_html):
+        tag_name = tag.group(1).lower()
+        for match in _ATTR_URL_RE.finditer(tag.group(0)):
+            attr_name = match.group(1).lower()
+            value = next((g for g in match.groups()[1:] if g is not None), "")
+            value = str(value or "").strip()
+            if not value:
+                continue
+            if attr_name == "srcset" and not value.lower().startswith("data:"):
+                pieces = [
+                    part.strip().split()[0] for part in value.split(",") if part.strip()
+                ]
+            else:
+                pieces = [value]
+            allow_https = tag_name == "a" and attr_name == "href"
+            for piece in pieces:
+                if not _is_allowed_ref(piece, allow_https=allow_https):
+                    _add(piece)
+                    break
 
     for regex in (_CSS_URL_RE, _CSS_IMPORT_RE):
         for match in regex.finditer(scan_html):
             value = next((g for g in match.groups() if g is not None), "")
-            _check_css_ref(value)
+            value = str(value or "").strip()
+            if not value:
+                continue
+            if not _is_allowed_ref(value):
+                _add(value)
 
-    # 去重保序
-    unique: list[str] = []
-    seen: set[str] = set()
-    for item in found:
-        if item not in seen:
-            seen.add(item)
-            unique.append(item)
-    return unique
+    # 兜底：URL 属性之外的裸 file: / 绝对路径不会自动加载，仍按原规则拒绝协议
+    for match in re.finditer(r"file:\s*//[^\s\"'<>)]+", scan_html, re.I):
+        _add(match.group(0))
+    return found
 
 
 def validate_template_html(html: Any) -> list[str]:
@@ -316,30 +378,26 @@ def validate_template_html(html: Any) -> list[str]:
         return [f"模板文件过大（{len(raw_bytes)} 字节），最大 512KB"]
 
     errors: list[str] = []
+    scan_html = _normalize_for_scan(html)
     forbidden_hits: list[str] = []
     for label, regex in _FORBIDDEN_CONTENT:
-        if regex.search(html):
+        if regex.search(scan_html):
             forbidden_hits.append(label)
+    for attr_name in _event_attr_hits(scan_html):
+        forbidden_hits.append(f"事件属性 {attr_name}")
     if forbidden_hits:
-        errors.append(
-            "模板包含不允许的标签或脚本：" + "、".join(forbidden_hits)
-        )
+        errors.append("模板包含不允许的标签或脚本：" + "、".join(forbidden_hits))
 
-    scan_html = _COMMENT_RE.sub("", html)
     external = _external_refs(scan_html)
     if external:
         listed = "、".join(external[:3])
         errors.append(f"模板不允许引用外部资源：{listed}")
 
-    names = _PLACEHOLDER_RE.findall(html)
+    names = _PLACEHOLDER_RE.findall(scan_html)
     if "rows_html" not in names:
         errors.append("模板必须包含 {{rows_html}} 占位符")
     unsupported = sorted(
-        {
-            name
-            for name in names
-            if name not in poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS
-        }
+        {name for name in names if name not in poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS}
     )
     if unsupported:
         listed = "、".join("{{" + name + "}}" for name in unsupported)
@@ -458,9 +516,7 @@ def save_style(
         if any(item["key"] == key for item in styles):
             raise CustomStyleError("风格标识冲突，请更换风格名称", 400)
         if len(styles) >= MAX_CUSTOM_STYLES:
-            raise CustomStyleError(
-                f"自定义风格数量已达上限（{MAX_CUSTOM_STYLES} 个）", 400
-            )
+            raise CustomStyleError(f"自定义风格数量已达上限（{MAX_CUSTOM_STYLES} 个）", 400)
 
     now = _now_iso()
     created_at = now
@@ -526,9 +582,7 @@ def example_template_path() -> str:
     plugin_root = os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
-    return os.path.join(
-        plugin_root, "views", "config", "custom_template_example.html"
-    )
+    return os.path.join(plugin_root, "views", "config", "custom_template_example.html")
 
 
 def example_html() -> str:
@@ -540,11 +594,24 @@ def example_html() -> str:
         return ""
 
 
-def sample_preview_data() -> dict[str, Any]:
-    """自定义模板预览用标准样例数据：4 油号、历史折线、down 趋势、3 天窗口。"""
+# 自定义模板预览用示例数据（非真实行情）：价格与预测为演示占位值，日期由
+# sample_preview_data() 按当天动态生成，不写死具体日期。
+SAMPLE_PREVIEW_HISTORY_PRICES: tuple[float, ...] = (
+    7.72,
+    7.78,
+    7.84,
+    7.81,
+    7.90,
+    7.96,
+    7.99,
+)
+
+
+def _sample_preview_base() -> dict[str, Any]:
+    """预览示例数据模板（日期 / 历史点由 sample_preview_data 按当天填充）。"""
     return {
         "province": "江苏",
-        "date": "2026-12-22",
+        "date": "",
         "fuels": [
             {
                 "fuel": "92",
@@ -578,26 +645,45 @@ def sample_preview_data() -> dict[str, Any]:
         "forecast_text": "预计每吨下调约 300–330 元，以发改委公告为准",
         "show_forecast": True,
         "countdown": {
-            "text_main": "江苏：距下次调价窗口（12月25日 24时）还有",
+            "text_main": "",
             "text_sub": "天",
             "days": 3,
         },
-        "history": [
-            {"date": "2026-12-16", "price": 7.72},
-            {"date": "2026-12-17", "price": 7.78},
-            {"date": "2026-12-18", "price": 7.84},
-            {"date": "2026-12-19", "price": 7.81},
-            {"date": "2026-12-20", "price": 7.90},
-            {"date": "2026-12-21", "price": 7.96},
-            {"date": "2026-12-22", "price": 7.99},
-        ],
+        "history": [],
         "prediction": {
             "tier": "direction",
             "direction": "down",
             "in_window": True,
-            "window_date": "2026-12-25",
+            "window_date": "",
             "per_ton_min": 300,
             "per_ton_max": 330,
             "per_liter": {"92": 0.24, "95": 0.25, "98": 0.26, "0": 0.24},
         },
     }
+
+
+def sample_preview_data() -> dict[str, Any]:
+    """自定义模板预览用示例数据：4 油号、历史折线、down 趋势、3 天窗口。
+
+    示例数据（非真实行情）：价格 / 涨跌 / 预测幅度为演示占位值；日期、倒计时
+    与历史点日期按今天动态生成，避免写死具体日期。
+    """
+    today = date.today()
+    window = today + timedelta(days=3)
+    data = copy.deepcopy(_sample_preview_base())
+    data["date"] = today.isoformat()
+    data["countdown"] = {
+        "text_main": (f"江苏：距下次调价窗口（{window.month}月{window.day}日 24时）还有"),
+        "text_sub": "天",
+        "days": 3,
+    }
+    count = len(SAMPLE_PREVIEW_HISTORY_PRICES)
+    data["history"] = [
+        {
+            "date": (today - timedelta(days=count - 1 - index)).isoformat(),
+            "price": price,
+        }
+        for index, price in enumerate(SAMPLE_PREVIEW_HISTORY_PRICES)
+    ]
+    data["prediction"]["window_date"] = window.isoformat()
+    return data

@@ -196,8 +196,9 @@ class NormalizeParamsTest(unittest.TestCase):
         )
         normalized, _ = normalize_params(provider, {"mode": "A"})
         self.assertEqual(normalized["mode"], "A")
-        normalized, _ = normalize_params(provider, {"mode": "非法"})
-        self.assertEqual(normalized["mode"], "B")
+        with self.assertRaises(SubscriptionDenied) as ctx:
+            normalize_params(provider, {"mode": "非法"})
+        self.assertIn("无效选项", str(ctx.exception))
         normalized, _ = normalize_params(provider, {})
         self.assertEqual(normalized["mode"], "B")
 
@@ -220,14 +221,16 @@ class NormalizeParamsTest(unittest.TestCase):
         provider = FakeProvider(
             params=[ParamSpec(name="flag", label="开关", type="bool", default=False)]
         )
-        for raw in ("y", "yes", "true", "1", "是", "YES", True):
+        for raw in ("y", "yes", "true", "1", "是", "YES", True, "on", "ON"):
             normalized, _ = normalize_params(provider, {"flag": raw})
             self.assertTrue(normalized["flag"], raw)
-        for raw in ("n", "no", "false", "0", "否", "NO", False):
+        for raw in ("n", "no", "false", "0", "否", "NO", False, "off", "OFF"):
             normalized, _ = normalize_params(provider, {"flag": raw})
             self.assertFalse(normalized["flag"], raw)
-        normalized, _ = normalize_params(provider, {"flag": "随便"})
-        self.assertTrue(normalized["flag"])
+        # 未知非空值不再落到 bool(text)=True，而是明确报错
+        with self.assertRaises(SubscriptionDenied) as ctx:
+            normalize_params(provider, {"flag": "随便"})
+        self.assertIn("无法识别", str(ctx.exception))
         normalized, _ = normalize_params(provider, {})
         self.assertFalse(normalized["flag"])
 
@@ -983,6 +986,57 @@ class SubscriptionCrudTest(_BaseServiceTest):
         with self.assertRaises(SubscriptionDenied):
             self.service.merge_item(9999, keep.id)
 
+    def test_blacklist_rejects_update_delete_merge(self):
+        sub = self.service.ensure_subscription(umo="g:GroupMessage:1")
+        first = self.service.create_item(sub, self._item(sub, params={"topics": ["公告"]}))
+        second = self.service.create_item(sub, self._item(sub, params={"topics": ["日报"]}))
+        blocked = Prefs({"hub": {"blocked_targets": ["g:GroupMessage:1"]}})
+        service = self._build_service(prefs=blocked)
+        loaded = service.get_item(first.id)
+        loaded.time_hhmm = "10:00"
+        with self.assertRaises(SubscriptionDenied) as ctx:
+            service.update_item(loaded)
+        self.assertEqual(str(ctx.exception), "该会话已被加入黑名单，暂不可操作")
+        with self.assertRaises(SubscriptionDenied) as ctx:
+            service.delete_items([first.id])
+        self.assertEqual(str(ctx.exception), "该会话已被加入黑名单，暂不可操作")
+        with self.assertRaises(SubscriptionDenied) as ctx:
+            service.merge_item(first.id, second.id)
+        self.assertEqual(str(ctx.exception), "该会话已被加入黑名单，暂不可操作")
+        # 均未落地
+        self.assertEqual(service.get_item(first.id).time_hhmm, "09:00")
+        self.assertFalse(service.get_item(first.id).cancelled)
+        self.assertFalse(service.get_item(second.id).cancelled)
+
+    def test_merge_item_update_is_atomic(self):
+        sub = self.service.ensure_subscription(umo="g:GroupMessage:1")
+        keep = self.service.create_item(sub, self._item(sub, params={"topics": ["公告"]}))
+        drop = self.service.create_item(sub, self._item(sub, params={"topics": ["日报"]}))
+        bad_item = self.service.get_item(keep.id)
+        bad_item.time_hhmm = "07:30"
+        bad_item.visibility = "bogus"
+        with self.assertRaises(SubscriptionDenied):
+            self.service.merge_item_update(keep.id, drop.id, bad_item)
+        # 更新失败整体回滚：drop 未退订，keep 未更新
+        self.assertFalse(self.service.get_item(drop.id).cancelled)
+        self.assertEqual(self.service.get_item(keep.id).time_hhmm, "09:00")
+        ok_item = self.service.get_item(keep.id)
+        ok_item.time_hhmm = "07:30"
+        saved = self.service.merge_item_update(keep.id, drop.id, ok_item)
+        self.assertEqual(saved.time_hhmm, "07:30")
+        self.assertTrue(self.service.get_item(drop.id).cancelled)
+
+    def test_set_subscription_status_audit_counts_active_items(self):
+        sub = self.service.ensure_subscription(umo="g:GroupMessage:1")
+        first = self.service.create_item(sub, self._item(sub, params={"topics": ["公告"]}))
+        self.service.create_item(sub, self._item(sub, params={"topics": ["日报"]}))
+        self.service.delete_items([first.id])
+        updated = self.service.set_subscription_status(sub.id, "paused")
+        self.assertEqual(updated.status, "paused")
+        audits = [a for a in self._audit_rows() if a["action"] == audit.ACTION_PAUSE]
+        self.assertEqual(len(audits), 1)
+        self.assertEqual(audits[0]["detail"]["item_count"], 1)
+
     def test_list_items_for_actor(self):
         sub = self.service.ensure_subscription(umo="g:GroupMessage:1")
         group_item = self.service.create_item(
@@ -1065,9 +1119,7 @@ class SubscriptionCrudTest(_BaseServiceTest):
 
 class ParseDirectTest(_BaseServiceTest):
     def test_parse_direct_normal(self):
-        draft, message = self.service.parse_direct(
-            "demo 公告,日报 y 08:30", actor=Actor(umo="g:GroupMessage:1")
-        )
+        draft, message = self.service.parse_direct("demo 公告,日报 y 08:30")
         self.assertEqual(message, "")
         self.assertEqual(draft.flow_type, "subscribe")
         self.assertEqual(draft.provider_id, "demo")

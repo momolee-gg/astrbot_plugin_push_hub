@@ -4,6 +4,7 @@ from datetime import datetime, time
 from astrbot_plugin_push_hub.hub.config import (
     Prefs,
     in_quiet_hours,
+    normalize_hhmm,
     parse_quiet_range,
 )
 
@@ -30,6 +31,7 @@ class PrefsTest(unittest.TestCase):
         self.assertEqual(p.image_service, "")
         self.assertEqual(p.image_aspect_ratio, "3:4")
         self.assertEqual(p.image_timeout, 120)
+        self.assertEqual(p.retention_days, 90)
         self.assertEqual(
             p.image_settings(),
             {
@@ -65,6 +67,7 @@ class PrefsTest(unittest.TestCase):
                     "image_service": " svc ",
                     "image_aspect_ratio": " 4:3 ",
                     "image_timeout": 300,
+                    "retention_days": 30,
                 }
             }
         )
@@ -86,6 +89,7 @@ class PrefsTest(unittest.TestCase):
         self.assertEqual(p.image_service, "svc")
         self.assertEqual(p.image_aspect_ratio, "4:3")
         self.assertEqual(p.image_timeout, 300)
+        self.assertEqual(p.retention_days, 30)
 
     def test_legacy_admin_umos_ignored(self):
         p = Prefs(
@@ -129,6 +133,7 @@ class PrefsTest(unittest.TestCase):
                     "image_service": 123,
                     "image_aspect_ratio": "",
                     "image_timeout": 10,
+                    "retention_days": 3651,
                 }
             }
         )
@@ -150,6 +155,16 @@ class PrefsTest(unittest.TestCase):
         self.assertEqual(p.image_service, "")
         self.assertEqual(p.image_aspect_ratio, "3:4")
         self.assertEqual(p.image_timeout, 120)
+        self.assertEqual(p.retention_days, 90)
+
+
+class NormalizeHhmmTest(unittest.TestCase):
+    def test_valid_and_invalid(self):
+        self.assertEqual(normalize_hhmm("9:30"), "09:30")
+        self.assertEqual(normalize_hhmm(" 23:59 "), "23:59")
+        self.assertEqual(normalize_hhmm("00:00"), "00:00")
+        for bad in ("24:00", "9:5", "", "abc", "930", 930, None):
+            self.assertIsNone(normalize_hhmm(bad), bad)
 
 
 class QuietHoursTest(unittest.TestCase):

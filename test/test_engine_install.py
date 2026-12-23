@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 import zipfile
 from types import SimpleNamespace
 from unittest import mock
@@ -34,17 +36,13 @@ def _write(path, payload=b"x"):
 
 def _make_vendor(data_dir):
     _write(os.path.join(data_dir, "vendor", "playwright", "__init__.py"), b"")
-    _write(
-        os.path.join(data_dir, "vendor", "playwright", "async_api", "__init__.py"), b""
-    )
+    _write(os.path.join(data_dir, "vendor", "playwright", "async_api", "__init__.py"), b"")
     _write(os.path.join(data_dir, "vendor", "pyee", "__init__.py"), b"")
 
 
 def _make_browser(data_dir):
     return _write(
-        os.path.join(
-            data_dir, "ms-playwright", "chromium-1230", "chrome-linux", "chrome"
-        ),
+        os.path.join(data_dir, "ms-playwright", "chromium-1230", "chrome-linux", "chrome"),
         b"fake-chrome",
     )
 
@@ -153,9 +151,7 @@ class EngineStatusTest(unittest.TestCase):
                 status = engine_install.engine_status(tmp)
             self.assertEqual(status["state"], "incomplete")
             self.assertFalse(status["installed"])
-            self.assertEqual(
-                status["libs_missing"], ["libnss3.so", "libnspr4.so"]
-            )
+            self.assertEqual(status["libs_missing"], ["libnss3.so", "libnspr4.so"])
 
     def test_ldd_missing_parses_not_found_and_caches(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,14 +202,15 @@ class EngineStatusTest(unittest.TestCase):
                 _make_vendor(tmp)
                 self.assertFalse(htmlshot.engine_ready(tmp))
                 _make_browser(tmp)
-                with mock.patch.object(
-                    engine_install, "_ldd_missing", return_value=[]
-                ):
+                with mock.patch.object(engine_install, "_ldd_missing", return_value=[]):
                     self.assertTrue(htmlshot.engine_ready(tmp))
+                # ldd 结果变化绕过了路径+mtime 键（文件未变），需显式失效缓存再验证
+                htmlshot.invalidate_engine_cache()
                 with mock.patch.object(
                     engine_install, "_ldd_missing", return_value=["libnss3.so"]
                 ):
                     self.assertFalse(htmlshot.engine_ready(tmp))
+                htmlshot.invalidate_engine_cache()
 
     def test_engine_ready_and_status_support_env_vendor_override(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -291,9 +288,7 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
                 gate.set()
                 _wait_unlocked()
                 self.assertFalse(engine_install.is_installing())
-                with mock.patch.object(
-                    engine_install, "_ldd_missing", return_value=[]
-                ):
+                with mock.patch.object(engine_install, "_ldd_missing", return_value=[]):
                     done = engine_install.engine_status(tmp)
                 self.assertEqual(done["state"], "installed")
                 self.assertTrue(done["installed"])
@@ -307,6 +302,7 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
 
     def test_install_failure_records_error_and_log_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
+
             def failing_wheels(root, vendor_dir, tmp_dir, mirror, cancel_event, log):
                 log("连接镜像失败，准备回退官方源")
                 raise RuntimeError("network boom")
@@ -410,11 +406,127 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
                 result = result_box.get("result") or {}
                 self.assertTrue(result.get("ok"))
                 self.assertFalse(os.path.exists(os.path.join(data_dir, "vendor")))
-                self.assertFalse(
-                    os.path.exists(os.path.join(data_dir, "ms-playwright"))
-                )
+                self.assertFalse(os.path.exists(os.path.join(data_dir, "ms-playwright")))
                 self.assertTrue(os.path.isfile(os.path.join(data_dir, "hub.db")))
                 self.assertFalse(engine_install.is_installing())
+            engine_install.uninstall_engine_files(data_dir)
+
+    def test_cleanup_aborts_when_install_still_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = os.path.join(tmp, "plugin_data")
+            os.makedirs(data_dir)
+            _make_vendor(data_dir)
+            plugin_dir = os.path.join(tmp, "removed_plugin")
+            entered = threading.Event()
+            gate = threading.Event()
+
+            def blocking_wheels(root, vendor_dir, tmp_dir, mirror, cancel_event, log):
+                entered.set()
+                gate.wait(3.0)
+
+            with (
+                mock.patch.object(
+                    engine_install, "_install_wheels", side_effect=blocking_wheels
+                ),
+                mock.patch.object(
+                    engine_install,
+                    "_install_chromium",
+                    side_effect=AssertionError("不应继续下载 Chromium"),
+                ),
+                mock.patch.object(engine_install, "_install_system_deps"),
+                mock.patch.object(engine_install, "_verify_engine"),
+            ):
+                self.assertTrue(engine_install.start_install(data_dir))
+                self.assertTrue(entered.wait(2.0))
+                try:
+                    result = engine_install.cleanup_if_plugin_uninstalled(
+                        plugin_dir,
+                        data_dir,
+                        wait_seconds=0.05,
+                        poll_interval=0.02,
+                        install_wait_seconds=0.15,
+                    )
+                    self.assertTrue(os.path.isdir(os.path.join(data_dir, "vendor")))
+                finally:
+                    gate.set()
+                    _wait_unlocked()
+                self.assertFalse(result.get("ok"))
+                self.assertTrue(result.get("skipped"))
+                self.assertEqual(result.get("reason"), "install_active")
+            engine_install.uninstall_engine_files(data_dir)
+
+    def test_cleanup_skips_when_plugin_reactivated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = os.path.join(tmp, "removed_plugin")
+            data_dir = os.path.join(tmp, "plugin_data")
+            _make_vendor(data_dir)
+            # 卸载清理刚完成代次采样后、删除前，新插件实例被激活（重装/热重载）
+            with mock.patch.object(
+                engine_install,
+                "cancel_install",
+                side_effect=lambda: engine_install.mark_plugin_active(data_dir),
+            ):
+                result = engine_install.cleanup_if_plugin_uninstalled(
+                    plugin_dir, data_dir, wait_seconds=0.05, poll_interval=0.02
+                )
+            self.assertTrue(result.get("skipped"))
+            self.assertEqual(result.get("reason"), "plugin_reactivated")
+            self.assertTrue(os.path.isdir(os.path.join(data_dir, "vendor")))
+
+    def test_cleanup_skips_when_plugin_dir_reappears_before_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = os.path.join(tmp, "removed_plugin")
+            data_dir = os.path.join(tmp, "plugin_data")
+            _make_vendor(data_dir)
+            with mock.patch.object(
+                engine_install,
+                "cancel_install",
+                side_effect=lambda: os.makedirs(plugin_dir, exist_ok=True),
+            ):
+                result = engine_install.cleanup_if_plugin_uninstalled(
+                    plugin_dir, data_dir, wait_seconds=0.05, poll_interval=0.02
+                )
+            self.assertTrue(result.get("skipped"))
+            self.assertEqual(result.get("reason"), "plugin_dir_exists")
+            self.assertTrue(os.path.isdir(os.path.join(data_dir, "vendor")))
+
+    def test_uninstall_and_install_are_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = os.path.join(tmp, "plugin_data")
+            os.makedirs(data_dir)
+            _make_vendor(data_dir)
+            entered = threading.Event()
+            gate = threading.Event()
+
+            def blocking_wheels(root, vendor_dir, tmp_dir, mirror, cancel_event, log):
+                entered.set()
+                gate.wait(3.0)
+
+            with (
+                mock.patch.object(
+                    engine_install, "_install_wheels", side_effect=blocking_wheels
+                ),
+                mock.patch.object(engine_install, "_install_chromium"),
+                mock.patch.object(engine_install, "_install_system_deps"),
+                mock.patch.object(engine_install, "_verify_engine"),
+            ):
+                self.assertTrue(engine_install.start_install(data_dir))
+                self.assertTrue(entered.wait(2.0))
+                try:
+                    result = engine_install.uninstall_engine_files(data_dir)
+                    self.assertFalse(result["ok"])
+                    self.assertIn("正在安装中", result["errors"][0])
+                    self.assertTrue(os.path.isdir(os.path.join(data_dir, "vendor")))
+                finally:
+                    gate.set()
+                    _wait_unlocked()
+
+            self.assertTrue(engine_install._UNINSTALL_LOCK.acquire(blocking=False))
+            try:
+                self.assertFalse(engine_install.start_install(data_dir))
+            finally:
+                engine_install._UNINSTALL_LOCK.release()
+            self.assertFalse(engine_install.install_lock.locked())
             engine_install.uninstall_engine_files(data_dir)
 
 
@@ -426,9 +538,7 @@ class WheelHelpersTest(unittest.TestCase):
             "playwright-1.65.0-py3-none-manylinux1_x86_64.whl",
             "playwright-1.66.1-py3-none-win_amd64.whl",
         ]
-        with mock.patch.object(
-            engine_install.platform, "machine", return_value="x86_64"
-        ):
+        with mock.patch.object(engine_install.platform, "machine", return_value="x86_64"):
             self.assertEqual(
                 engine_install._select_wheel("playwright", files),
                 "playwright-1.66.1-py3-none-manylinux1_x86_64.whl",
@@ -455,18 +565,12 @@ class WheelHelpersTest(unittest.TestCase):
 
     def test_select_wheel_greenlet_matches_current_cpython(self):
         tag = f"cp{sys.version_info[0]}{sys.version_info[1]}"
-        match = (
-            f"greenlet-3.2.4-{tag}-{tag}-manylinux_2_17_x86_64."
-            "manylinux2014_x86_64.whl"
-        )
+        match = f"greenlet-3.2.4-{tag}-{tag}-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
         files = [
-            "greenlet-3.2.4-cp39-cp39-manylinux_2_17_x86_64."
-            "manylinux2014_x86_64.whl",
+            "greenlet-3.2.4-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
             match,
         ]
-        with mock.patch.object(
-            engine_install.platform, "machine", return_value="x86_64"
-        ):
+        with mock.patch.object(engine_install.platform, "machine", return_value="x86_64"):
             self.assertEqual(engine_install._select_wheel("greenlet", files), match)
 
     def test_select_wheel_returns_empty_when_no_match(self):
@@ -479,18 +583,20 @@ class WheelHelpersTest(unittest.TestCase):
         self.assertEqual(engine_install._select_wheel("playwright", []), "")
 
     def test_resolve_wheel_parses_simple_index(self):
+        old_sha = "1" * 64
+        new_sha = "2" * 64
         index_html = (
-            '<html><body>'
-            '<a href="../../packages/ab/pyee-12.0.0-py3-none-any.whl#sha256=aa">old</a>'
+            "<html><body>"
+            f'<a href="../../packages/ab/pyee-12.0.0-py3-none-any.whl#sha256={old_sha}">old</a>'
             '<a href="https://mirrors.aliyun.com/packages/ab/'
-            'pyee-13.0.0-py3-none-any.whl#sha256=deadbeef">new</a>'
+            f'pyee-13.0.0-py3-none-any.whl#sha256={new_sha}">new</a>'
             '<a href="https://mirrors.aliyun.com/packages/ab/pyee-13.0.0.tar.gz">sdist</a>'
-            '</body></html>'
+            "</body></html>"
         )
         with mock.patch.object(
             engine_install, "_fetch_text", return_value=index_html
         ) as fetch:
-            name, url = engine_install._resolve_wheel(
+            name, url, sha256 = engine_install._resolve_wheel(
                 "https://mirrors.aliyun.com/pypi/simple/", "pyee"
             )
         self.assertEqual(name, "pyee-13.0.0-py3-none-any.whl")
@@ -498,6 +604,7 @@ class WheelHelpersTest(unittest.TestCase):
             url,
             "https://mirrors.aliyun.com/packages/ab/pyee-13.0.0-py3-none-any.whl",
         )
+        self.assertEqual(sha256, new_sha)
         self.assertEqual(
             fetch.call_args.args[0],
             "https://mirrors.aliyun.com/pypi/simple/pyee/",
@@ -527,9 +634,7 @@ class WheelHelpersTest(unittest.TestCase):
             )
             logs = []
             engine_install._install_wheel(wheel, vendor, tmp_dir, logs.append)
-            with open(
-                os.path.join(vendor, "playwright", "__init__.py"), "rb"
-            ) as handle:
+            with open(os.path.join(vendor, "playwright", "__init__.py"), "rb") as handle:
                 self.assertEqual(handle.read(), b"new")
             self.assertTrue(
                 os.path.isfile(
@@ -539,9 +644,21 @@ class WheelHelpersTest(unittest.TestCase):
             self.assertTrue(
                 os.path.isdir(os.path.join(vendor, "playwright-1.66.1.dist-info"))
             )
-            self.assertFalse(
-                os.path.isfile(os.path.join(vendor, "playwright", "stale.py"))
-            )
+            self.assertFalse(os.path.isfile(os.path.join(vendor, "playwright", "stale.py")))
+            self.assertEqual(os.listdir(tmp_dir), [])
+
+    def test_install_wheel_honors_cancel_before_extract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vendor = os.path.join(tmp, "vendor")
+            tmp_dir = os.path.join(tmp, "tmp")
+            os.makedirs(tmp_dir)
+            wheel = os.path.join(tmp, "pkg-1.0-py3-none-any.whl")
+            self._make_wheel(wheel, {"pkg/__init__.py": b"new"})
+            event = threading.Event()
+            event.set()
+            with self.assertRaises(engine_install._InstallCancelled):
+                engine_install._install_wheel(wheel, vendor, tmp_dir, None, event)
+            self.assertFalse(os.path.exists(os.path.join(vendor, "pkg")))
             self.assertEqual(os.listdir(tmp_dir), [])
 
     def test_install_wheel_rejects_path_traversal(self):
@@ -574,13 +691,12 @@ class WheelHelpersTest(unittest.TestCase):
                 def __exit__(self, *args):
                     return False
 
+            url = "https://files.pythonhosted.org/packages/pkg.whl"
             with mock.patch.object(
-                engine_install.urllib.request, "urlopen", return_value=FakeResp(b"tiny")
+                engine_install, "_open_download", return_value=FakeResp(b"tiny")
             ):
                 with self.assertRaises(RuntimeError):
-                    engine_install._download_file(
-                        "https://example.test/pkg.whl", dest, timeout=5
-                    )
+                    engine_install._download_file(url, dest, timeout=5)
             self.assertFalse(os.path.exists(dest))
             self.assertFalse(os.path.exists(dest + ".part"))
 
@@ -589,14 +705,228 @@ class WheelHelpersTest(unittest.TestCase):
                 archive.writestr("pkg/__init__.py", b"x" * 2048)
             payload = buf.getvalue()
             with mock.patch.object(
-                engine_install.urllib.request,
-                "urlopen",
+                engine_install,
+                "_open_download",
                 return_value=FakeResp(payload),
             ):
-                engine_install._download_file(
-                    "https://example.test/pkg.whl", dest, timeout=5
-                )
+                engine_install._download_file(url, dest, timeout=5)
             self.assertTrue(zipfile.is_zipfile(dest))
+
+
+class DownloadSecurityTest(unittest.TestCase):
+    @staticmethod
+    def _zip_payload():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("pkg/__init__.py", b"x" * 2048)
+        return buf.getvalue()
+
+    @staticmethod
+    def _fake_resp(data):
+        class FakeResp:
+            def __init__(self):
+                self._bio = io.BytesIO(data)
+                self.headers = {"Content-Length": str(len(data))}
+
+            def read(self, size=-1):
+                return self._bio.read(size)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return FakeResp()
+
+    def test_validate_download_url_enforces_https_allowlist_and_port(self):
+        for url in (
+            "https://mirrors.aliyun.com/packages/pyee.whl",
+            "https://pypi.org/simple/pyee/",
+            "https://files.pythonhosted.org/packages/pyee.whl",
+            "https://cdn.npmmirror.com/binaries/playwright/x.zip",
+        ):
+            self.assertEqual(engine_install._validate_download_url(url), url)
+        for bad in (
+            "http://mirrors.aliyun.com/packages/pyee.whl",
+            "https://evil.example/packages/pyee.whl",
+            "https://mirrors.aliyun.com.evil.example/pyee.whl",
+            "https://user:pass@mirrors.aliyun.com/packages/pyee.whl",
+            "https://mirrors.aliyun.com:8443/packages/pyee.whl",
+            "ftp://mirrors.aliyun.com/packages/pyee.whl",
+            "",
+        ):
+            with self.assertRaises(RuntimeError):
+                engine_install._validate_download_url(bad)
+
+    def test_fetch_text_rejects_disallowed_url_before_opening(self):
+        with mock.patch.object(
+            engine_install.urllib.request, "build_opener"
+        ) as opener_mock:
+            for url in (
+                "http://mirrors.aliyun.com/pypi/simple/pyee/",
+                "https://evil.example/pypi/simple/pyee/",
+            ):
+                with self.assertRaises(RuntimeError):
+                    engine_install._fetch_text(url, 5)
+        opener_mock.assert_not_called()
+
+    def test_resolve_wheel_rejects_base_and_candidate_outside_allowlist(self):
+        with mock.patch.object(engine_install, "_fetch_text") as fetch:
+            with self.assertRaises(RuntimeError):
+                engine_install._resolve_wheel(
+                    "http://mirrors.aliyun.com/pypi/simple/", "pyee"
+                )
+        fetch.assert_not_called()
+
+        sha = "a" * 64
+        for href in (
+            f"https://evil.example/pyee-13.0.0-py3-none-any.whl#sha256={sha}",
+            f"http://mirrors.aliyun.com/packages/pyee-13.0.0-py3-none-any.whl#sha256={sha}",
+        ):
+            index_html = f'<a href="{href}">evil</a>'
+            with mock.patch.object(engine_install, "_fetch_text", return_value=index_html):
+                with self.assertRaises(RuntimeError):
+                    engine_install._resolve_wheel(
+                        "https://mirrors.aliyun.com/pypi/simple/", "pyee"
+                    )
+
+    def test_redirect_handler_revalidates_each_target(self):
+        req = urllib.request.Request(
+            "https://pypi.org/simple/pyee/", headers={"User-Agent": "ua"}
+        )
+        handler = engine_install._ValidatedRedirectHandler()
+        for bad in (
+            "https://evil.example/pyee.whl",
+            "http://files.pythonhosted.org/packages/pyee.whl",
+            "https://files.pythonhosted.org:8443/packages/pyee.whl",
+        ):
+            with self.assertRaises(RuntimeError):
+                handler.redirect_request(req, None, 302, "Found", {}, bad)
+        allowed = handler.redirect_request(
+            req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://files.pythonhosted.org/packages/pyee.whl",
+        )
+        self.assertEqual(
+            allowed.full_url, "https://files.pythonhosted.org/packages/pyee.whl"
+        )
+
+    def test_download_file_rejects_disallowed_url_without_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "pkg.whl")
+            with mock.patch.object(engine_install, "_open_download") as open_mock:
+                for url in (
+                    "http://files.pythonhosted.org/packages/pkg.whl",
+                    "https://evil.example/pkg.whl",
+                ):
+                    with self.assertRaises(RuntimeError):
+                        engine_install._download_file(url, dest, timeout=5)
+            open_mock.assert_not_called()
+            self.assertFalse(os.path.exists(dest))
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+    def test_download_file_verifies_sha256_and_cleans_on_mismatch(self):
+        payload = self._zip_payload()
+        good_sha = hashlib.sha256(payload).hexdigest()
+        url = "https://files.pythonhosted.org/packages/pkg.whl"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "pkg.whl")
+            with mock.patch.object(
+                engine_install,
+                "_open_download",
+                return_value=self._fake_resp(payload),
+            ):
+                with self.assertRaises(RuntimeError):
+                    engine_install._download_file(url, dest, timeout=5, sha256="0" * 64)
+            self.assertFalse(os.path.exists(dest))
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+            with mock.patch.object(
+                engine_install,
+                "_open_download",
+                return_value=self._fake_resp(payload),
+            ):
+                with self.assertRaises(RuntimeError):
+                    engine_install._download_file(url, dest, timeout=5, sha256="deadbeef")
+            self.assertFalse(os.path.exists(dest))
+
+            with mock.patch.object(
+                engine_install,
+                "_open_download",
+                return_value=self._fake_resp(payload),
+            ):
+                engine_install._download_file(url, dest, timeout=5, sha256=good_sha.upper())
+            self.assertTrue(zipfile.is_zipfile(dest))
+
+    def test_install_wheels_passes_index_digest_and_installs(self):
+        resolved = {
+            "playwright": (
+                "playwright-1.66.1-py3-none-manylinux1_x86_64.whl",
+                "https://mirrors.aliyun.com/packages/playwright.whl",
+                "a" * 64,
+            ),
+            "pyee": (
+                "pyee-13.0.0-py3-none-any.whl",
+                "https://mirrors.aliyun.com/packages/pyee.whl",
+                "b" * 64,
+            ),
+        }
+        downloads = []
+
+        def fake_resolve(base_url, pkg):
+            return resolved[pkg]
+
+        def fake_download(url, dest, *, timeout, cancel_event=None, sha256=""):
+            downloads.append((url, sha256))
+            pkg = "playwright" if "playwright" in url else "pyee"
+            with zipfile.ZipFile(dest, "w") as archive:
+                archive.writestr(f"{pkg}/__init__.py", b"")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "data")
+            vendor = os.path.join(root, "vendor")
+            tmp_dir = os.path.join(root, engine_install.INSTALL_TMP_NAME)
+            os.makedirs(tmp_dir)
+            try:
+                with (
+                    mock.patch.object(
+                        engine_install, "_module_available", return_value=True
+                    ),
+                    mock.patch.object(
+                        engine_install, "_resolve_wheel", side_effect=fake_resolve
+                    ),
+                    mock.patch.object(
+                        engine_install,
+                        "_download_file",
+                        side_effect=fake_download,
+                    ),
+                ):
+                    engine_install._install_wheels(
+                        root, vendor, tmp_dir, "aliyun", None, lambda _line: None
+                    )
+            finally:
+                engine_install._clear_status(root)
+            self.assertEqual(
+                downloads,
+                [
+                    (
+                        "https://mirrors.aliyun.com/packages/playwright.whl",
+                        "a" * 64,
+                    ),
+                    (
+                        "https://mirrors.aliyun.com/packages/pyee.whl",
+                        "b" * 64,
+                    ),
+                ],
+            )
+            self.assertTrue(
+                os.path.isfile(os.path.join(vendor, "playwright", "__init__.py"))
+            )
+            self.assertTrue(os.path.isfile(os.path.join(vendor, "pyee", "__init__.py")))
 
     def test_run_streaming_collects_lines_and_times_out(self):
         cmd = [sys.executable, "-c", "print('line1'); print('line2')"]
@@ -627,9 +957,7 @@ class EngineUninstallTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             _make_vendor(tmp)
             _make_browser(tmp)
-            _write(
-                os.path.join(tmp, engine_install.INSTALL_TMP_NAME, "a.part"), b"tmp"
-            )
+            _write(os.path.join(tmp, engine_install.INSTALL_TMP_NAME, "a.part"), b"tmp")
             _write(os.path.join(tmp, "hub.db"), b"business-db")
             _write(os.path.join(tmp, "hub.db-wal"), b"wal")
             _write(
@@ -746,9 +1074,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
         os.environ["PUSH_HUB_TEST_DATA_ROOT"] = self.tmp.name
         self.config = {"hub": {}, "providers": {}}
         self.context = Context()
-        self.spawn_patch = mock.patch.object(
-            engine_install, "spawn_uninstall_cleanup"
-        )
+        self.spawn_patch = mock.patch.object(engine_install, "spawn_uninstall_cleanup")
         self.spawn_mock = self.spawn_patch.start()
         self.plugin = PushHubPlugin(self.context, self.config)
         web_api.request.reset()
@@ -779,9 +1105,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
     async def test_plugin_init_does_not_install_engine(self):
         self.spawn_mock.assert_not_called()
         self.assertFalse(engine_install.is_installing())
-        self.assertFalse(
-            os.path.exists(os.path.join(self.plugin.data_dir, "vendor"))
-        )
+        self.assertFalse(os.path.exists(os.path.join(self.plugin.data_dir, "vendor")))
         self.assertFalse(
             os.path.exists(os.path.join(self.plugin.data_dir, "ms-playwright"))
         )
@@ -819,9 +1143,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
         payload = self._json(resp)
         self.assertEqual(payload["engine"]["state"], "not_installed")
         start_mock.assert_not_called()
-        self.assertFalse(
-            os.path.exists(os.path.join(self.plugin.data_dir, "vendor"))
-        )
+        self.assertFalse(os.path.exists(os.path.join(self.plugin.data_dir, "vendor")))
 
     async def test_install_endpoint_starts_with_mirror(self):
         web_api.request._json_payload = {"mirror": "aliyun"}
@@ -864,9 +1186,10 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("正在安装中", payload["error"])
         start_mock.assert_called_once()
 
-        with mock.patch.object(
-            engine_install, "is_installing", return_value=True
-        ), mock.patch.object(engine_install, "start_install") as start_mock:
+        with (
+            mock.patch.object(engine_install, "is_installing", return_value=True),
+            mock.patch.object(engine_install, "start_install") as start_mock,
+        ):
             resp = await self.plugin._web_poster_engine_install()
         self.assertEqual(resp.status_code, 409)
         start_mock.assert_not_called()
@@ -910,9 +1233,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
         await self.plugin.terminate()
         await self.plugin.terminate()
         expected_plugin_dir = os.path.dirname(os.path.abspath(plugin_main.__file__))
-        self.spawn_mock.assert_called_once_with(
-            expected_plugin_dir, self.plugin.data_dir
-        )
+        self.spawn_mock.assert_called_once_with(expected_plugin_dir, self.plugin.data_dir)
 
 
 if __name__ == "__main__":

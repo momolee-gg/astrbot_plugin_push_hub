@@ -1,7 +1,7 @@
 import importlib.util
 import os
-import re
 import tempfile
+import time
 import unittest
 from datetime import date
 from types import SimpleNamespace
@@ -9,7 +9,11 @@ from unittest import mock
 
 from astrbot_plugin_push_hub.hub import htmlshot
 from astrbot_plugin_push_hub.hub.provider import Content
-from astrbot_plugin_push_hub.providers.oil_price import OilPriceProvider, poster, poster_html
+from astrbot_plugin_push_hub.providers.oil_price import (
+    OilPriceProvider,
+    poster,
+    poster_html,
+)
 from astrbot_plugin_push_hub.providers.oil_price.params import DEFAULT_GEN_STYLES
 
 HAS_PILLOW = importlib.util.find_spec("PIL") is not None
@@ -29,7 +33,9 @@ class FakeState:
         self.data.pop((provider_id, key), None)
 
 
-def _fake_render_poster(data, *, background_path=None, out_dir="", style_name="", date_str=""):
+def _fake_render_poster(
+    data, *, background_path=None, out_dir="", style_name="", date_str=""
+):
     os.makedirs(out_dir, exist_ok=True)
     day = date_str or str(data.get("date") or "day")
     prov = str(data.get("province") or "province")
@@ -219,9 +225,7 @@ class PosterPaletteTest(unittest.TestCase):
             )
         self.assertEqual(len(poster.POSTER_STYLE_KEYS), 10)
         self.assertEqual(set(cases.values()), set(poster.POSTER_STYLE_KEYS))
-        self.assertEqual(
-            poster.resolve_poster_style_key("完全未知风格"), "red_promo"
-        )
+        self.assertEqual(poster.resolve_poster_style_key("完全未知风格"), "red_promo")
         self.assertEqual(poster.resolve_poster_style_key(""), "red_promo")
         self.assertEqual(poster.resolve_poster_style_key(None), "red_promo")
 
@@ -281,7 +285,9 @@ class PosterPaletteTest(unittest.TestCase):
 
     def test_background_prompt_presets_use_builtin_no_text_prompt(self):
         for name in ("红色促销", "晴空卡通", "米白简约", "暖彩水彩", "深蓝夜色"):
-            prompt = poster.background_prompt_for_style({"name": name, "prompt": "自定义文字"})
+            prompt = poster.background_prompt_for_style(
+                {"name": name, "prompt": "自定义文字"}
+            )
             self.assertIn("只画背景和装饰插画", prompt)
             self.assertIn("绝对不要出现任何文字", prompt)
             self.assertIn("无任何文字", prompt)
@@ -289,18 +295,14 @@ class PosterPaletteTest(unittest.TestCase):
                 self.assertIn(word, prompt)
             # 顶部中央给程序叠加标题留白、装饰放两侧/角落、底部约下方四分之一
             self.assertIn("顶部中央保持简洁留白", prompt)
-            self.assertTrue(
-                "顶部左右两侧" in prompt or "顶部两侧" in prompt, prompt
-            )
+            self.assertTrue("顶部左右两侧" in prompt or "顶部两侧" in prompt, prompt)
             self.assertIn("画面中部", prompt)
             self.assertIn("底部约下方四分之一", prompt)
             self.assertNotIn("自定义文字", prompt)
         alias_prompt = poster.background_prompt_for_style(
             {"name": "红金促销风", "prompt": "旧风格"}
         )
-        self.assertEqual(
-            alias_prompt, poster.background_prompt_for_style("红色促销")
-        )
+        self.assertEqual(alias_prompt, poster.background_prompt_for_style("红色促销"))
         self.assertIn("警灯", alias_prompt)
         self.assertIn("加油站", alias_prompt)
 
@@ -321,9 +323,7 @@ class PosterPaletteTest(unittest.TestCase):
                 "badge_kind": "official",
             },
         ]
-        off_rows = poster._normalize_rows(
-            {"show_forecast": False, "fuels": fuels}
-        )
+        off_rows = poster._normalize_rows({"show_forecast": False, "fuels": fuels})
         self.assertEqual(len(off_rows), 2)
         for row in off_rows:
             self.assertEqual(row["badge"], "")
@@ -349,9 +349,7 @@ class PosterPaletteTest(unittest.TestCase):
     def test_default_gen_styles_match_presets(self):
         names = [item["name"] for item in DEFAULT_GEN_STYLES]
         self.assertEqual(len(names), 10)
-        self.assertEqual(
-            names[:5], [p["name"] for p in poster.POSTER_PALETTES.values()]
-        )
+        self.assertEqual(names[:5], [p["name"] for p in poster.POSTER_PALETTES.values()])
         self.assertEqual(
             names[5:],
             ["手账种草风", "汽车杂志风", "民生提醒风", "通勤插画风格", "国潮水墨风"],
@@ -420,9 +418,7 @@ class PosterLayoutTest(unittest.TestCase):
             poster._split_countdown_main("距下次调价还有"), ("距下次调价还有", "")
         )
         self.assertEqual(poster._split_countdown_main(""), ("", ""))
-        self.assertEqual(
-            poster._split_countdown_main("（无前缀）"), ("（无前缀）", "")
-        )
+        self.assertEqual(poster._split_countdown_main("（无前缀）"), ("（无前缀）", ""))
 
     def test_countdown_day_size(self):
         self.assertEqual(poster._countdown_day_size("2"), 104)
@@ -508,9 +504,7 @@ class PosterRenderTest(unittest.TestCase):
                 },
             ]
             for count in (1, 2, 4):
-                path = self._render(
-                    _sample_poster_data(fuels=variants[:count]), tmp
-                )
+                path = self._render(_sample_poster_data(fuels=variants[:count]), tmp)
                 self.assertTrue(os.path.isfile(path))
             for item in variants:
                 path = self._render(
@@ -533,7 +527,11 @@ class PosterRenderTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(path))
             path2 = self._render(
                 _sample_poster_data(
-                    countdown={"text_main": "下次调价窗口待定", "text_sub": "", "days": None},
+                    countdown={
+                        "text_main": "下次调价窗口待定",
+                        "text_sub": "",
+                        "days": None,
+                    },
                 ),
                 tmp,
                 style_name="深蓝夜色",
@@ -609,7 +607,7 @@ class OilPosterDataTest(unittest.TestCase):
                     "per_liter": {"92": 0.24},
                     "window_date": "2026-12-24",
                 },
-                "预测 ↑涨约 0.24",
+                "预测 ↑涨",
                 "up",
             ),
             (
@@ -645,9 +643,7 @@ class OilPosterDataTest(unittest.TestCase):
         ]
         for prediction, expected_badge, expected_kind in cases:
             meta = _regular_meta(prediction=prediction, fuels=["92"])
-            data = self.provider._build_poster_data(
-                meta, date_obj=date(2026, 12, 22)
-            )
+            data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 22))
             row = data["fuels"][0]
             self.assertEqual(row["label"], "92号汽油")
             self.assertEqual(row["badge"], expected_badge)
@@ -691,6 +687,81 @@ class OilPosterDataTest(unittest.TestCase):
         data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 22))
         self.assertEqual(data["fuels"], [])
 
+    def test_official_effective_day_outside_window_keeps_badges_and_summary(self):
+        prediction = {
+            "tier": "official",
+            "direction": "down",
+            "window_date": "2026-12-23",
+            "in_window": False,
+            "per_ton": -320.0,
+            "per_liter": {"92": -0.25, "95": -0.25},
+        }
+        meta = _regular_meta(
+            prediction=prediction,
+            in_window=False,
+            date_str="2026-12-24",
+            fuels=["92", "95"],
+        )
+        data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 24))
+        self.assertEqual(data["fuels"][0]["badge"], "公告 ↓降约 0.25")
+        self.assertEqual(data["fuels"][0]["badge_kind"], "official")
+        self.assertEqual(data["fuels"][1]["badge"], "公告 ↓降约 0.25")
+        self.assertEqual(data["fuels"][1]["badge_kind"], "official")
+        self.assertEqual(
+            data["forecast_text"],
+            "官方公告：每吨下调 320 元（12月24日生效）",
+        )
+        # meta["in_window"] 仍保持 False 语义
+        self.assertFalse(data["prediction"]["in_window"])
+
+    def test_non_official_outside_window_hides_badges_and_summary(self):
+        cases = (
+            (
+                "range",
+                {
+                    "tier": "range",
+                    "direction": "down",
+                    "window_date": "2026-12-23",
+                    "in_window": False,
+                    "per_ton": -320.0,
+                    "per_liter": {"92": -0.25},
+                },
+            ),
+            (
+                "direction",
+                {
+                    "tier": "direction",
+                    "direction": "up",
+                    "window_date": "2026-12-23",
+                    "in_window": False,
+                    "per_liter": {},
+                },
+            ),
+            (
+                "countdown",
+                {
+                    "tier": "countdown",
+                    "direction": None,
+                    "window_date": "2026-12-23",
+                    "in_window": False,
+                },
+            ),
+        )
+        for label, prediction in cases:
+            meta = _regular_meta(
+                prediction=prediction,
+                in_window=False,
+                date_str="2026-12-24",
+                fuels=["92"],
+            )
+            data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 24))
+            self.assertEqual(data["fuels"][0]["badge"], "", label)
+            self.assertEqual(data["fuels"][0]["badge_kind"], "neutral", label)
+            self.assertEqual(
+                data["forecast_text"],
+                "当前非调价窗口期，暂无调价预测",
+                label,
+            )
 
     def test_poster_data_includes_prediction_subset(self):
         meta = _regular_meta()
@@ -719,6 +790,25 @@ class OilPosterDataTest(unittest.TestCase):
         self.assertIsNone(ep["window_date"])
         self.assertFalse(ep["in_window"])
         self.assertIsNone(ep["days_to_window"])
+
+    def test_forced_push_meta_in_window_overrides_prediction_flag(self):
+        prediction = {
+            "tier": "range",
+            "direction": "down",
+            "window_date": "2026-12-24",
+            "in_window": False,
+            "per_ton": -315.0,
+            "per_ton_min": -330.0,
+            "per_ton_max": -300.0,
+            "per_liter": {"92": -0.25},
+        }
+        meta = _regular_meta(prediction=prediction, in_window=True)
+        data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 22))
+        # 强制推送时以 meta.in_window 为准，避免 HTML 海报 has_pred=False
+        self.assertTrue(data["prediction"]["in_window"])
+        self.assertEqual(data["fuels"][0]["badge_kind"], "down")
+        self.assertTrue(data["fuels"][0]["badge"])
+        self.assertNotEqual(data["forecast_text"], "未开启预测展示")
 
 
 class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
@@ -752,9 +842,7 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     "astrbot_plugin_push_hub.hub.imagegen.image_available",
                     return_value=False,
                 ),
-                mock.patch.object(
-                    poster_html, "render_poster_html", new=html_mock
-                ),
+                mock.patch.object(poster_html, "render_poster_html", new=html_mock),
                 mock.patch.object(
                     poster,
                     "render_poster",
@@ -832,8 +920,14 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
             "oil_price",
             "history:江苏",
             [
-                {"date": "2026-12-20", "fuels": {"95": {"price": 8.42}, "0": {"price": 7.6}}},
-                {"date": "2026-12-21", "fuels": {"95": {"price": 8.49}, "0": {"price": 7.65}}},
+                {
+                    "date": "2026-12-20",
+                    "fuels": {"95": {"price": 8.42}, "0": {"price": 7.6}},
+                },
+                {
+                    "date": "2026-12-21",
+                    "fuels": {"95": {"price": 8.49}, "0": {"price": 7.65}},
+                },
             ],
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -896,6 +990,43 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(path, ok_path)
             self.assertEqual(html_mock.call_args.args[0]["history"], [])
+
+    async def test_render_oil_poster_skips_ai_when_platform_image_disabled(self):
+        provider = OilPriceProvider(context=SimpleNamespace())
+        state = FakeState()
+        prefs = SimpleNamespace(
+            image_settings=lambda: {
+                "enable": False,
+                "service": "svc",
+                "aspect_ratio": "3:4",
+                "timeout": 30,
+            }
+        )
+        ctx_for_settings = SimpleNamespace(prefs=prefs)
+        with tempfile.TemporaryDirectory() as tmp:
+            provider_dir = os.path.join(tmp, "provider_data", "oil_price")
+            with (
+                mock.patch(
+                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
+                    side_effect=AssertionError("enable=False 不应检查生图服务"),
+                ),
+                mock.patch(
+                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
+                    new=mock.AsyncMock(side_effect=AssertionError("enable=False 不应生图")),
+                ),
+                mock.patch.object(
+                    poster, "render_poster", side_effect=_fake_render_poster
+                ) as pillow,
+            ):
+                path = await provider._render_oil_poster(
+                    _regular_meta(),
+                    data_dir=provider_dir,
+                    config={"gen_style_mode": "fixed"},
+                    ctx_for_settings=ctx_for_settings,
+                    state=state,
+                )
+            pillow.assert_called_once()
+            self.assertTrue(path and os.path.isfile(path))
 
     async def test_render_oil_poster_falls_back_to_pillow_when_html_none(self):
         provider = OilPriceProvider(context=SimpleNamespace())
@@ -1102,7 +1233,9 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
             bg_file = _write_bg(tmp, "ai-bg.png")
             captured = {}
 
-            def fake_render(data, *, background_path=None, out_dir="", style_name="", date_str=""):
+            def fake_render(
+                data, *, background_path=None, out_dir="", style_name="", date_str=""
+            ):
                 captured["data"] = data
                 captured["background_path"] = background_path
                 captured["out_dir"] = out_dir
@@ -1165,11 +1298,11 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(meta["poster_style"], "红色促销")
             self.assertEqual(state.get("oil_price", "last_style"), "红色促销")
             self.assertEqual(captured["out_dir"], posters_dir)
-            self.assertEqual(
-                os.path.dirname(path1), posters_dir
-            )
+            self.assertEqual(os.path.dirname(path1), posters_dir)
             data = captured["data"]
-            self.assertEqual([row["label"] for row in data["fuels"]], ["92号汽油", "95号汽油"])
+            self.assertEqual(
+                [row["label"] for row in data["fuels"]], ["92号汽油", "95号汽油"]
+            )
             self.assertEqual(data["fuels"][0]["badge"], "预测 ↓降约 0.24~0.26")
             bg_prompt = generate.await_args_list[0].args[1]
             self.assertIn("只画背景和装饰插画", bg_prompt)
@@ -1224,11 +1357,16 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
             provider_dir = os.path.join(tmp, "provider_data", "oil_price")
             captured = {}
 
-            def fake_render(data, *, background_path=None, out_dir="", style_name="", date_str=""):
+            def fake_render(
+                data, *, background_path=None, out_dir="", style_name="", date_str=""
+            ):
                 captured["background_path"] = background_path
                 return _fake_render_poster(
-                    data, background_path=background_path, out_dir=out_dir,
-                    style_name=style_name, date_str=date_str,
+                    data,
+                    background_path=background_path,
+                    out_dir=out_dir,
+                    style_name=style_name,
+                    date_str=date_str,
                 )
 
             for generate in (
@@ -1340,9 +1478,53 @@ class OilPosterIntegrationTest(unittest.IsolatedAsyncioTestCase):
             meta=_regular_meta(),
         )
         with mock.patch.object(
-            provider, "_render_oil_poster", new=mock.AsyncMock(side_effect=RuntimeError("boom"))
+            provider,
+            "_render_oil_poster",
+            new=mock.AsyncMock(side_effect=RuntimeError("boom")),
         ):
-            self.assertIsNone(await provider.render_image(content, SimpleNamespace(config={}, state=None, data_dir="")))
+            self.assertIsNone(
+                await provider.render_image(
+                    content, SimpleNamespace(config={}, state=None, data_dir="")
+                )
+            )
+
+
+class PosterCacheCleanupTest(unittest.TestCase):
+    def test_cleanup_removes_old_and_excess_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = os.path.join(tmp, "poster_2020-01-01_甲_aaaaaaaa.png")
+            keep_path = os.path.join(tmp, "poster_html_2026-12-22_乙_bbbbbbbb.png")
+            other_path = os.path.join(tmp, "custom_keep.png")
+            for path in (old_path, keep_path, other_path):
+                with open(path, "wb") as handle:
+                    handle.write(b"x")
+            old_time = time.time() - 40 * 86400
+            os.utime(old_path, (old_time, old_time))
+            removed = poster.cleanup_poster_cache(tmp, keep_days=30, max_files=1)
+            self.assertEqual(removed, 1)
+            self.assertFalse(os.path.isfile(old_path))
+            self.assertTrue(os.path.isfile(keep_path))
+            # 非海报缓存前缀文件不受影响
+            self.assertTrue(os.path.isfile(other_path))
+
+            extras = [
+                os.path.join(tmp, f"poster_2026-12-2{index}_丙_cccccccc.png")
+                for index in (1, 2, 3)
+            ]
+            now = time.time()
+            for index, path in enumerate(extras):
+                with open(path, "wb") as handle:
+                    handle.write(b"y")
+                stamp = now + 10 * (index + 1)
+                os.utime(path, (stamp, stamp))
+            removed2 = poster.cleanup_poster_cache(tmp, keep_days=365, max_files=2)
+            remaining = sorted(
+                name for name in os.listdir(tmp) if name.startswith("poster_")
+            )
+            self.assertEqual(len(remaining), 2)
+            self.assertGreaterEqual(removed2, 2)
+            self.assertTrue(os.path.isfile(other_path))
+            self.assertFalse(os.path.isfile(keep_path))
 
 
 if __name__ == "__main__":

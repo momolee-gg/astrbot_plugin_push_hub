@@ -8,7 +8,7 @@ from unittest import mock
 
 from astrbot_plugin_push_hub.hub import scheduler as scheduler_module
 from astrbot_plugin_push_hub.hub.cache import ContentCache
-from astrbot_plugin_push_hub.hub.config import Prefs
+from astrbot_plugin_push_hub.hub.config import Prefs, quiet_interval_end
 from astrbot_plugin_push_hub.hub.db import Database, now_iso
 from astrbot_plugin_push_hub.hub.delivery import DeliveryService
 from astrbot_plugin_push_hub.hub.models import (
@@ -16,14 +16,18 @@ from astrbot_plugin_push_hub.hub.models import (
     ConfigField,
     ParamSpec,
     SendResult,
+    Subscription,
+    SubscriptionItem,
 )
 from astrbot_plugin_push_hub.hub.planner import (
     DueItem,
     build_plans,
+    catch_up_deadline,
     due_items,
     parse_hhmm,
     retry_items,
 )
+from astrbot_plugin_push_hub.hub.planner import variant_key as planner_variant_key
 from astrbot_plugin_push_hub.hub.provider import (
     Content,
     Event,
@@ -200,11 +204,14 @@ def add_delivery_log(
     next_retry_at=None,
     error="send failed",
     provider_id="fake",
+    pending_at=None,
+    variant_key="",
 ):
     cursor = db.execute(
         "INSERT INTO delivery_log "
         "(item_id, provider_id, target_identity, content_key, scheduled_date, "
-        "status, attempts, next_retry_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "status, attempts, next_retry_at, error, pending_at, variant_key) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             item_id,
             provider_id,
@@ -215,6 +222,8 @@ def add_delivery_log(
             attempts,
             next_retry_at,
             error,
+            pending_at,
+            variant_key,
         ),
     )
     return cursor.lastrowid
@@ -388,6 +397,310 @@ class PlannerDueItemsTest(unittest.TestCase):
         add_item(self.db, self.sub_id, params_key="k2")
         add_item(self.db, self.sub_id, params_key="k3")
         self.assertEqual([d.item.params_key for d in self._due()], ["k1", "k2", "k3"])
+
+
+class QuietHoursCatchUpTest(unittest.TestCase):
+    def setUp(self):
+        self.db = make_db()
+        self.sub_id = add_subscription(self.db)
+        self.prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=120)
+
+    def test_quiet_interval_end_boundaries_and_off(self):
+        # 跨日静默：23:30 所在区间到次日 07:00 结束；05:00 所在区间当日 07:00 结束
+        self.assertEqual(
+            quiet_interval_end("23:00-07:00", datetime(2026, 12, 18, 23, 30)),
+            datetime(2026, 12, 19, 7, 0),
+        )
+        self.assertEqual(
+            quiet_interval_end("23:00-07:00", datetime(2026, 12, 18, 5, 0)),
+            datetime(2026, 12, 18, 7, 0),
+        )
+        self.assertIsNone(quiet_interval_end("23:00-07:00", datetime(2026, 12, 18, 7, 0)))
+        self.assertEqual(
+            quiet_interval_end("07:00-09:00", datetime(2026, 12, 18, 8, 0)),
+            datetime(2026, 12, 18, 9, 0),
+        )
+        self.assertIsNone(quiet_interval_end("off", datetime(2026, 12, 18, 5, 0)))
+        self.assertIsNone(quiet_interval_end("12:00-12:00", datetime(2026, 12, 18, 12, 0)))
+        self.assertIsNone(quiet_interval_end("bad", datetime(2026, 12, 18, 12, 0)))
+
+    def test_catch_up_deadline_starts_from_quiet_end(self):
+        # 05:00 在静默内：截止 = 07:00 + 120 分钟 = 09:00
+        self.assertEqual(
+            catch_up_deadline(datetime(2026, 12, 18, 5, 0), self.prefs),
+            datetime(2026, 12, 18, 9, 0),
+        )
+        # 23:30 在静默内：截止 = 次日 07:00 + 120 分钟 = 次日 09:00
+        self.assertEqual(
+            catch_up_deadline(datetime(2026, 12, 18, 23, 30), self.prefs),
+            datetime(2026, 12, 19, 9, 0),
+        )
+        # 不在静默内：保持 计划时刻 + 补投窗口
+        self.assertEqual(
+            catch_up_deadline(datetime(2026, 12, 18, 9, 0), self.prefs),
+            datetime(2026, 12, 18, 11, 0),
+        )
+        off_prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        self.assertEqual(
+            catch_up_deadline(datetime(2026, 12, 18, 5, 0), off_prefs),
+            datetime(2026, 12, 18, 7, 0),
+        )
+
+    def test_due_items_quiet_plan_uses_quiet_end_as_catch_up_base(self):
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="05:00")
+        # 07:00 之前 tick 由静默早退挡住；07:00:30 在新窗口内
+        self.assertEqual(
+            len(due_items(self.db, datetime(2026, 12, 18, 7, 0, 30), self.prefs)),
+            1,
+        )
+        # 补投窗口右边界闭区间：09:00 仍在窗口内，09:00:01 超出
+        self.assertEqual(
+            len(due_items(self.db, datetime(2026, 12, 18, 9, 0), self.prefs)),
+            1,
+        )
+        self.assertEqual(
+            due_items(self.db, datetime(2026, 12, 18, 9, 0, 1), self.prefs), []
+        )
+
+    def test_due_items_plan_2330_deadline_extends_to_next_day(self):
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="23:30")
+        due = due_items(self.db, datetime(2026, 12, 18, 23, 45), self.prefs)
+        self.assertEqual([d.item.params_key for d in due], ["k1"])
+        self.assertEqual(
+            catch_up_deadline(datetime(2026, 12, 18, 23, 30), self.prefs),
+            datetime(2026, 12, 19, 9, 0),
+        )
+
+    def test_due_items_quiet_off_and_outside_quiet_unchanged(self):
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="05:00")
+        off_prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        # quiet_hours=off：仍按 计划时刻 + 120 分钟（截止 07:00），07:00:30 已过期
+        self.assertEqual(
+            len(due_items(self.db, datetime(2026, 12, 18, 7, 0), off_prefs)),
+            1,
+        )
+        self.assertEqual(
+            due_items(self.db, datetime(2026, 12, 18, 7, 0, 30), off_prefs), []
+        )
+        # 计划时刻 09:00 不在静默内：补投窗口仍为 计划时刻 + 120 分钟（截止 11:00）
+        self.db.execute("DELETE FROM subscription_items")
+        add_item(self.db, self.sub_id, params_key="k2", time_hhmm="09:00")
+        self.assertEqual(
+            len(due_items(self.db, datetime(2026, 12, 18, 10, 59, 59), self.prefs)),
+            1,
+        )
+        self.assertEqual(
+            due_items(self.db, datetime(2026, 12, 18, 11, 0, 1), self.prefs), []
+        )
+
+
+class CrossDayCatchUpPlannerTest(unittest.TestCase):
+    """跨零点补投回溯：到期候选从仅今天扩展为昨天 + 今天（仅回溯 1 天）。"""
+
+    def setUp(self):
+        self.db = make_db()
+        self.sub_id = add_subscription(self.db)
+
+    def test_plan_2330_no_quiet_lookback_until_0130(self):
+        prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="23:30")
+
+        due = due_items(self.db, datetime(2026, 12, 19, 0, 30), prefs)
+        self.assertEqual([d.item.params_key for d in due], ["k1"])
+        self.assertEqual(due[0].scheduled_date, "2026-12-18")
+        self.assertEqual(due[0].scheduled_at, datetime(2026, 12, 18, 23, 30))
+
+        # 截止次日 01:30：之前仍补投，01:30 起不再补投
+        self.assertEqual(
+            len(due_items(self.db, datetime(2026, 12, 19, 1, 29, 59), prefs)), 1
+        )
+        self.assertEqual(due_items(self.db, datetime(2026, 12, 19, 1, 30), prefs), [])
+        self.assertEqual(due_items(self.db, datetime(2026, 12, 19, 1, 30, 1), prefs), [])
+
+    def test_plan_2330_quiet_23_07_lookback_0700_to_0900(self):
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=120)
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="23:30")
+
+        due = due_items(self.db, datetime(2026, 12, 19, 7, 0, 30), prefs)
+        self.assertEqual([d.item.params_key for d in due], ["k1"])
+        self.assertEqual(due[0].scheduled_date, "2026-12-18")
+        self.assertEqual(due[0].scheduled_at, datetime(2026, 12, 18, 23, 30))
+        self.assertEqual(
+            len(due_items(self.db, datetime(2026, 12, 19, 8, 59, 59), prefs)), 1
+        )
+        # 截止 = 静默结束 07:00 + 120 分钟 = 09:00
+        self.assertEqual(due_items(self.db, datetime(2026, 12, 19, 9, 0), prefs), [])
+        self.assertEqual(due_items(self.db, datetime(2026, 12, 19, 9, 0, 1), prefs), [])
+
+    def test_yesterday_already_delivered_not_repeated(self):
+        prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        item_id = add_item(self.db, self.sub_id, time_hhmm="23:30")
+        add_delivery_log(
+            self.db,
+            item_id,
+            content_key="fake:2026-12-18",
+            scheduled_date="2026-12-18",
+            status="sent",
+        )
+        self.assertEqual(due_items(self.db, datetime(2026, 12, 19, 0, 30), prefs), [])
+
+    def test_today_and_yesterday_same_tick_have_distinct_scheduled_dates(self):
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=1440)
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="23:30")
+        # 昨天 23:30 截止 = 今天 07:00 + 1440 分钟 = 明天 07:00；今天 23:30 也已到期
+        due = due_items(self.db, datetime(2026, 12, 19, 23, 30), prefs)
+        self.assertEqual(len(due), 2)
+        self.assertEqual([d.scheduled_date for d in due], ["2026-12-18", "2026-12-19"])
+        self.assertEqual(
+            [d.scheduled_at for d in due],
+            [datetime(2026, 12, 18, 23, 30), datetime(2026, 12, 19, 23, 30)],
+        )
+
+    def test_weekly_uses_candidate_date_weekday(self):
+        prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        # 2026-12-19 是周六(6)，昨天 2026-12-18 是周五(5)
+        add_item(
+            self.db,
+            self.sub_id,
+            params_key="k1",
+            frequency="weekly",
+            weekdays=[6],
+            time_hhmm="23:30",
+        )
+        # 昨天周五不命中周几：不回溯；今天周六 23:30 尚未到点
+        self.assertEqual(due_items(self.db, datetime(2026, 12, 19, 0, 30), prefs), [])
+        # 今天周六命中周几：到达 23:30 后按今天投递
+        due_today = due_items(self.db, datetime(2026, 12, 19, 23, 30), prefs)
+        self.assertEqual([d.scheduled_date for d in due_today], ["2026-12-19"])
+
+        self.db.execute("DELETE FROM subscription_items")
+        add_item(
+            self.db,
+            self.sub_id,
+            params_key="k2",
+            frequency="weekly",
+            weekdays=[5],
+            time_hhmm="23:30",
+        )
+        due_yesterday = due_items(self.db, datetime(2026, 12, 19, 0, 30), prefs)
+        self.assertEqual([d.scheduled_date for d in due_yesterday], ["2026-12-18"])
+        self.assertEqual(due_yesterday[0].scheduled_at, datetime(2026, 12, 18, 23, 30))
+
+    def test_only_one_day_lookback(self):
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=1440)
+        add_item(self.db, self.sub_id, params_key="k1", time_hhmm="23:30")
+        # 2 天前（12-18）的补投截止 12-20 07:00 仍晚于 now，但只回溯 1 天
+        due = due_items(self.db, datetime(2026, 12, 20, 0, 30), prefs)
+        self.assertEqual([d.scheduled_date for d in due], ["2026-12-19"])
+
+
+class CrossDayCatchUpTickTest(unittest.IsolatedAsyncioTestCase):
+    """跨零点补投回溯在 Scheduler.tick 全链路的落库与幂等。"""
+
+    async def test_plan_2330_no_quiet_delivers_previous_day_and_stops_after_0130(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="23:30")
+        prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        summary = await scheduler.tick(datetime(2026, 12, 19, 0, 30))
+        self.assertEqual(summary["due"], 1)
+        self.assertEqual(summary["sent"], 1)
+        rows = log_rows(db)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["scheduled_date"], "2026-12-18")
+        self.assertEqual(rows[0]["status"], "sent")
+        self.assertEqual(provider.build_calls[0].date, "2026-12-18")
+
+        # 再次 tick 幂等：昨天排期已投递，不再重复
+        summary2 = await scheduler.tick(datetime(2026, 12, 19, 0, 31))
+        self.assertEqual(summary2["due"], 0)
+        self.assertEqual(summary2["sent"], 0)
+        self.assertEqual(len(log_rows(db)), 1)
+        self.assertEqual(len(transport.calls), 1)
+
+        # 超过补投截止（次日 01:30）不再补投
+        db2 = make_db()
+        sub2 = add_subscription(db2)
+        add_item(db2, sub2, time_hhmm="23:30")
+        scheduler2, _provider2, transport2 = make_scheduler(db2, prefs=prefs)
+        expired = await scheduler2.tick(datetime(2026, 12, 19, 1, 30, 1))
+        self.assertEqual(expired["due"], 0)
+        self.assertEqual(expired["sent"], 0)
+        self.assertEqual(transport2.calls, [])
+        self.assertEqual(log_rows(db2), [])
+
+    async def test_plan_2330_quiet_23_07_delivers_after_quiet_end(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="23:30")
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=120)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        before = await scheduler.tick(datetime(2026, 12, 19, 6, 59, 30))
+        self.assertTrue(before["quiet"])
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(log_rows(db), [])
+
+        after = await scheduler.tick(datetime(2026, 12, 19, 7, 30))
+        self.assertFalse(after["quiet"])
+        self.assertEqual(after["due"], 1)
+        self.assertEqual(after["sent"], 1)
+        rows = log_rows(db)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["scheduled_date"], "2026-12-18")
+
+        # 09:00 之后（静默结束 + 120 分钟）不再补投
+        db2 = make_db()
+        sub2 = add_subscription(db2)
+        add_item(db2, sub2, time_hhmm="23:30")
+        scheduler2, _provider2, transport2 = make_scheduler(db2, prefs=prefs)
+        expired = await scheduler2.tick(datetime(2026, 12, 19, 9, 0, 1))
+        self.assertEqual(expired["due"], 0)
+        self.assertEqual(expired["sent"], 0)
+        self.assertEqual(transport2.calls, [])
+        self.assertEqual(log_rows(db2), [])
+
+    async def test_previous_day_sent_then_next_day_not_duplicated(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="23:30")
+        prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        first = await scheduler.tick(datetime(2026, 12, 18, 23, 30))
+        self.assertEqual(first["sent"], 1)
+        self.assertEqual(len(log_rows(db)), 1)
+
+        second = await scheduler.tick(datetime(2026, 12, 19, 0, 30))
+        self.assertEqual(second["due"], 0)
+        self.assertEqual(second["sent"], 0)
+        self.assertEqual(len(provider.build_calls), 1)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(len(log_rows(db)), 1)
+
+    async def test_today_and_yesterday_due_in_same_tick_logged_separately(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        # A: 昨天 23:30 的补投（截止今天 01:30）；B: 今天 00:30 的正常排期
+        add_item(db, sub_id, params_key="k1", time_hhmm="23:30")
+        add_item(db, sub_id, params_key="k2", time_hhmm="00:30")
+        prefs = make_prefs(quiet_hours="off", catch_up_minutes=120)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        summary = await scheduler.tick(datetime(2026, 12, 19, 0, 30))
+        self.assertEqual(summary["due"], 2)
+        self.assertEqual(summary["sent"], 2)
+        rows = log_rows(db)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            sorted(row["scheduled_date"] for row in rows),
+            ["2026-12-18", "2026-12-19"],
+        )
+        self.assertEqual(len(transport.calls), 2)
+        # 同一 provider+params 分组共享一次构建，但两条投递日志按各自 scheduled_date 落库
+        self.assertEqual(len(provider.build_calls), 1)
 
 
 class PlannerRetryItemsTest(unittest.TestCase):
@@ -688,8 +1001,21 @@ class VariantProvider:
         return Health(ready=True, detail="")
 
 
+class SharedContentKeyVariantProvider(VariantProvider):
+    """content_key 不含变体维度，用于验证 v6 唯一键含 variant_key 后的同日多变体落库。"""
+
+    async def build(self, ctx):
+        content = await super().build(ctx)
+        if content is None:
+            return None
+        content.content_key = f"shared:{ctx.date}"
+        return content
+
+
 class MultiVariantSchedulingTest(unittest.IsolatedAsyncioTestCase):
-    def _item(self, db, sub_id, *, params, frequency="daily", weekdays=None, time_hhmm="09:00"):
+    def _item(
+        self, db, sub_id, *, params, frequency="daily", weekdays=None, time_hhmm="09:00"
+    ):
         return add_item(
             db,
             sub_id,
@@ -718,9 +1044,7 @@ class MultiVariantSchedulingTest(unittest.IsolatedAsyncioTestCase):
 
         due = due_items(db, now, make_prefs(), registry=scheduler.registry)
         self.assertEqual(len(due), 4)
-        self.assertNotIn(
-            "official", {due_item.variant.get("kind") for due_item in due}
-        )
+        self.assertNotIn("official", {due_item.variant.get("kind") for due_item in due})
         self.assertTrue(all(due_item.variant_key for due_item in due))
 
         summary = await scheduler.tick(now)
@@ -753,9 +1077,7 @@ class MultiVariantSchedulingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(transport.calls), 2)
         # 已投递的 regular 变体不再构建
         new_calls = provider.build_calls[calls_before:]
-        self.assertTrue(
-            all(ctx.params.get("kind") == "monthly" for ctx in new_calls)
-        )
+        self.assertTrue(all(ctx.params.get("kind") == "monthly" for ctx in new_calls))
 
     async def test_monthly_variant_runs_on_first_day_even_weekly_nonmatching(self):
         db = make_db()
@@ -830,7 +1152,9 @@ class MultiVariantSchedulingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(official_rows[0]["item_id"], item_id)
         self.assertTrue(official_rows[0]["variant_key"])
         self.assertIn('"official"', official_rows[0]["variant_key"])
-        regular_rows = [row for row in rows if row["content_key"].startswith("variant:regular:")]
+        regular_rows = [
+            row for row in rows if row["content_key"].startswith("variant:regular:")
+        ]
         self.assertEqual(len(regular_rows), 2)
 
         summary2 = await scheduler.tick(now + timedelta(seconds=600))
@@ -913,9 +1237,7 @@ class MultiVariantSchedulingTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(
             failed[0]["content_key"], r"^variant:build_error:2026-12-17:[0-9a-f]{10}$"
         )
-        self.assertNotEqual(
-            failed[0]["content_key"], "variant:build_error:2026-12-17"
-        )
+        self.assertNotEqual(failed[0]["content_key"], "variant:build_error:2026-12-17")
         self.assertTrue(failed[0]["variant_key"])
         self.assertIn('"江苏"', failed[0]["variant_key"])
         self.assertEqual(failed[0]["next_retry_at"], "2026-12-17T09:05:00")
@@ -969,6 +1291,104 @@ class MultiVariantSchedulingTest(unittest.IsolatedAsyncioTestCase):
         rows = log_rows(db)
         self.assertEqual(len(rows), 2)
         self.assertTrue(rows[1]["variant_key"])
+
+    async def test_same_content_key_different_variants_both_persisted_and_idempotent(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = self._item(
+            db,
+            sub_id,
+            params={"kind": ["regular"], "province": ["江苏", "浙江"]},
+            frequency="daily",
+        )
+        provider = SharedContentKeyVariantProvider()
+        scheduler, provider, transport = make_scheduler(db, provider)
+        now = datetime(2026, 12, 17, 9, 0)
+
+        summary = await scheduler.tick(now)
+        self.assertEqual(summary["sent"], 2)
+        self.assertEqual(summary["failed"], 0)
+        self.assertEqual(summary["skipped"], 0)
+        self.assertEqual(len(transport.calls), 2)
+        rows = log_rows(db)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["item_id"] for row in rows}, {item_id})
+        self.assertEqual({row["content_key"] for row in rows}, {"shared:2026-12-17"})
+        self.assertEqual({row["scheduled_date"] for row in rows}, {"2026-12-17"})
+        self.assertEqual({row["status"] for row in rows}, {"sent"})
+        self.assertEqual(len({row["variant_key"] for row in rows}), 2)
+        all_variants = [row["variant_key"] for row in rows]
+        self.assertEqual(
+            {("江苏" in key, "浙江" in key) for key in all_variants},
+            {(True, False), (False, True)},
+        )
+
+        # 同 variant 重复 tick 仍幂等：不新增行也不重复投递
+        summary2 = await scheduler.tick(now + timedelta(seconds=30))
+        self.assertEqual(summary2["sent"], 0)
+        self.assertEqual(summary2["skipped"], 0)
+        self.assertEqual(len(log_rows(db)), 2)
+        self.assertEqual(len(transport.calls), 2)
+
+    async def test_existing_new_variant_row_only_blocks_same_variant(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = self._item(
+            db,
+            sub_id,
+            params={"kind": ["regular"], "province": ["江苏", "浙江"]},
+            frequency="daily",
+        )
+        now = datetime(2026, 12, 17, 9, 0)
+        add_delivery_log(
+            db,
+            item_id,
+            provider_id="variant",
+            content_key="shared:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="sent",
+            attempts=1,
+            variant_key=planner_variant_key({"kind": "regular", "province": "江苏"}),
+        )
+        provider = SharedContentKeyVariantProvider()
+        scheduler, provider, transport = make_scheduler(db, provider)
+
+        summary = await scheduler.tick(now)
+        self.assertEqual(summary["due"], 1)
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(len(provider.build_calls), 1)
+        self.assertEqual(provider.build_calls[0].params["province"], "浙江")
+        rows = log_rows(db)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["status"] for row in rows}, {"sent"})
+
+    async def test_legacy_empty_variant_row_blocks_all_variants_same_day(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = self._item(
+            db,
+            sub_id,
+            params={"kind": ["regular"], "province": ["江苏", "浙江"]},
+            frequency="daily",
+        )
+        now = datetime(2026, 12, 17, 9, 0)
+        add_delivery_log(
+            db,
+            item_id,
+            provider_id="variant",
+            content_key="shared:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="sent",
+            attempts=1,
+        )
+        provider = SharedContentKeyVariantProvider()
+        scheduler, provider, transport = make_scheduler(db, provider)
+
+        summary = await scheduler.tick(now)
+        self.assertEqual(summary["due"], 0)
+        self.assertEqual(summary["sent"], 0)
+        self.assertEqual(provider.build_calls, [])
+        self.assertEqual(len(log_rows(db)), 1)
 
 
 class ContentCacheTest(unittest.TestCase):
@@ -1203,7 +1623,7 @@ class SchedulerTickTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["status"], "sent")
         self.assertEqual(row["content_text"], "内容 2026-12-17 08:00")
 
-    async def test_retry_log_cancelled_item_marks_failed(self):
+    async def test_retry_log_cancelled_item_rejected_without_mutating_row(self):
         db = make_db()
         sub_id = add_subscription(db)
         item_id = add_item(db, sub_id, time_hhmm="08:00")
@@ -1225,13 +1645,16 @@ class SchedulerTickTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["sent"])
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["error"], "订阅项已退订")
-        self.assertEqual(result["attempts"], 2)
+        # 前置校验在 claim 之前执行：不消耗 attempt，也不改写投递行
+        self.assertEqual(result["attempts"], 1)
         self.assertEqual(transport.calls, [])
         self.assertEqual(provider.build_calls, [])
         row = log_rows(db)[0]
         self.assertEqual(row["status"], "failed")
-        self.assertEqual(row["error"], "订阅项已退订")
-        self.assertIsNone(row["next_retry_at"])
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(row["error"], "send failed")
+        self.assertEqual(row["next_retry_at"], "2026-12-17T08:05:00")
+        self.assertIsNone(row["pending_at"])
 
     async def test_same_plan_builds_once_for_multiple_items(self):
         db = make_db()
@@ -1256,12 +1679,8 @@ class SchedulerTickTest(unittest.IsolatedAsyncioTestCase):
     async def test_different_params_key_builds_separately(self):
         db = make_db()
         sub_id = add_subscription(db)
-        add_item(
-            db, sub_id, params={"x": True}, params_key="k1", time_hhmm="08:00"
-        )
-        add_item(
-            db, sub_id, params={"x": False}, params_key="k2", time_hhmm="08:00"
-        )
+        add_item(db, sub_id, params={"x": True}, params_key="k1", time_hhmm="08:00")
+        add_item(db, sub_id, params={"x": False}, params_key="k2", time_hhmm="08:00")
         scheduler, provider, transport = make_scheduler(db)
 
         summary = await scheduler.tick(FIXED_NOW)
@@ -1286,6 +1705,40 @@ class SchedulerTickTest(unittest.IsolatedAsyncioTestCase):
         summary2 = await scheduler.tick(datetime(2026, 12, 17, 9, 0))
         self.assertFalse(summary2["quiet"])
         self.assertEqual(summary2["sent"], 1)
+
+    async def test_quiet_hours_plan_inside_quiet_delivered_after_quiet_end(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="05:00")
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=120)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        # 07:00 之前静默：tick 早退不投递
+        before = await scheduler.tick(datetime(2026, 12, 18, 6, 59, 30))
+        self.assertTrue(before["quiet"])
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(log_rows(db), [])
+
+        # 首个非静默 tick 07:00:30：补投从静默结束 07:00 起算，仍在 120 分钟窗口内
+        after = await scheduler.tick(datetime(2026, 12, 18, 7, 0, 30))
+        self.assertFalse(after["quiet"])
+        self.assertEqual(after["sent"], 1)
+        self.assertEqual(len(transport.calls), 1)
+
+    async def test_quiet_hours_plan_inside_quiet_expired_after_catch_up(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="05:00")
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=120)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        # 超过 07:00 + 120 分钟（09:00）不再投递
+        summary = await scheduler.tick(datetime(2026, 12, 18, 9, 0, 1))
+        self.assertFalse(summary["quiet"])
+        self.assertEqual(summary["due"], 0)
+        self.assertEqual(summary["sent"], 0)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(log_rows(db), [])
 
     async def test_provider_disabled_skips_delivery(self):
         db = make_db()
@@ -1679,6 +2132,122 @@ class SchedulerTickTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["next_retry_at"], "2026-12-17T08:16:00")
 
 
+class PendingReconcileTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stale_pending_reclaimed_to_failed_with_retry(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        log_id = add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            attempts=1,
+            next_retry_at=None,
+            error=None,
+            pending_at="2026-12-17T07:40:00",
+        )
+        scheduler, provider, transport = make_scheduler(db)
+
+        # 早于阈值（cutoff=07:50）：pending → failed，按 5×attempts 排重试
+        summary = await scheduler.tick(FIXED_NOW)
+        row = log_rows(db)[0]
+        self.assertEqual(row["id"], log_id)
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "投递中断（进程重启或异常）")
+        self.assertEqual(row["next_retry_at"], "2026-12-17T08:05:00")
+        self.assertIsNone(row["pending_at"])
+        self.assertEqual(summary["retried"], 0)
+        self.assertEqual(transport.calls, [])
+
+        # 到达 next_retry_at 后按既有重试策略重新投递成功
+        summary2 = await scheduler.tick(datetime(2026, 12, 17, 8, 6))
+        self.assertEqual(summary2["retried"], 1)
+        self.assertEqual(summary2["sent"], 1)
+        row2 = log_rows(db)[0]
+        self.assertEqual(row2["status"], "sent")
+        self.assertEqual(row2["attempts"], 2)
+        self.assertEqual(len(transport.calls), 1)
+
+    async def test_fresh_pending_not_reclaimed(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        log_id = add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            attempts=1,
+            error=None,
+            pending_at="2026-12-17T07:59:30",
+        )
+        scheduler, provider, transport = make_scheduler(db)
+
+        await scheduler.tick(FIXED_NOW)
+        row = log_rows(db)[0]
+        self.assertEqual(row["id"], log_id)
+        self.assertEqual(row["status"], "pending")
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["pending_at"], "2026-12-17T07:59:30")
+        self.assertEqual(transport.calls, [])
+
+    async def test_stale_pending_retry_exhausted_no_next_retry(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            attempts=3,
+            error=None,
+            pending_at="2026-12-17T07:00:00",
+        )
+        prefs = make_prefs(retry_max=3)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        await scheduler.tick(FIXED_NOW)
+        row = log_rows(db)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "投递中断（进程重启或异常）")
+        self.assertIsNone(row["next_retry_at"])
+        self.assertIsNone(row["pending_at"])
+
+    async def test_reclaimed_pending_no_longer_blocks_daily_limit(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item1 = add_item(db, sub_id, params_key="k1", time_hhmm="08:00")
+        item2 = add_item(db, sub_id, params_key="k2", time_hhmm="08:00")
+        add_delivery_log(
+            db,
+            item1,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            attempts=1,
+            error=None,
+            pending_at="2026-12-17T07:00:00",
+        )
+        prefs = make_prefs(daily_delivery_limit=1)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        # 若陈旧 pending 仍占用每日上限，item2 会被跳过；回收为 failed 后不计入上限
+        summary = await scheduler.tick(FIXED_NOW)
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(len(transport.calls), 1)
+        rows = log_rows(db)
+        self.assertEqual(rows[0]["item_id"], item1)
+        self.assertEqual(rows[0]["status"], "failed")
+        self.assertEqual(rows[0]["error"], "投递中断（进程重启或异常）")
+        self.assertEqual(rows[1]["item_id"], item2)
+        self.assertEqual(rows[1]["status"], "sent")
+
+
 class SchedulerLoopTest(unittest.IsolatedAsyncioTestCase):
     async def test_stop_before_start_is_noop(self):
         scheduler, provider, transport = make_scheduler(make_db())
@@ -1704,6 +2273,50 @@ class SchedulerLoopTest(unittest.IsolatedAsyncioTestCase):
         scheduler._stopped = True
         await asyncio.wait_for(scheduler.run_forever(), timeout=1)
 
+    async def test_start_reclaims_stale_pending(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            attempts=1,
+            error=None,
+            pending_at="2020-01-01T00:00:00",
+        )
+        scheduler, provider, transport = make_scheduler(db)
+        with mock.patch.object(scheduler_module, "TICK_SECONDS", 3600):
+            scheduler.start()
+            row = log_rows(db)[0]
+            await scheduler.stop()
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "投递中断（进程重启或异常）")
+
+    async def test_run_forever_reclaims_stale_pending_on_startup(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            attempts=3,
+            error=None,
+            pending_at="2020-01-01T00:00:00",
+        )
+        scheduler, provider, transport = make_scheduler(db)
+        scheduler._stopped = True
+        await asyncio.wait_for(scheduler.run_forever(), timeout=1)
+        row = log_rows(db)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "投递中断（进程重启或异常）")
+        self.assertIsNone(row["next_retry_at"])
+
     async def test_run_forever_isolates_tick_errors(self):
         scheduler, provider, transport = make_scheduler(make_db())
         calls = []
@@ -1721,9 +2334,7 @@ class SchedulerLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
 
 
-TEST_PROVIDER_STYLES = [
-    {"name": "测试风格", "prompt": "测试风格提示词", "enabled": True}
-]
+TEST_PROVIDER_STYLES = [{"name": "测试风格", "prompt": "测试风格提示词", "enabled": True}]
 
 
 class PromptProvider(FakeProvider):
@@ -1771,9 +2382,7 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
             return SendResult(True)
 
         transport.send_image = send_image
-        config = {
-            "providers": {"prompted": {"gen_styles": TEST_PROVIDER_STYLES}}
-        }
+        config = {"providers": {"prompted": {"gen_styles": TEST_PROVIDER_STYLES}}}
         scheduler, provider, transport = make_scheduler(
             db, provider=provider, transport=transport, config=config
         )
@@ -1809,9 +2418,7 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
         add_item(db, sub_id, provider_id="prompted", time_hhmm="08:00")
         scheduler, provider, transport = self._scheduler_with_image(db)
         with tempfile.TemporaryDirectory() as tmp:
-            summary, generate = await self._tick_with_image(
-                scheduler, FIXED_NOW, tmp
-            )
+            summary, generate = await self._tick_with_image(scheduler, FIXED_NOW, tmp)
         self.assertEqual(summary["sent"], 1)
         self.assertEqual(len(provider.build_calls), 1)
         self._assert_custom_style_prompt(provider, generate)
@@ -1902,3 +2509,489 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["sent"])
         self._assert_custom_style_prompt(provider, generate)
 
+
+class NoneBuildProvider(FakeProvider):
+    """build 始终返回 None（内容源主动跳过）的内容源。"""
+
+    id = "skipper"
+    name = "Skipper"
+
+    async def build(self, ctx):
+        self.build_calls.append(ctx)
+        return None
+
+
+def make_skipper_scheduler(db, provider=None, prefs=None):
+    if provider is None:
+        provider = NoneBuildProvider()
+    registry = ProviderRegistry()
+    registry.register(provider)
+    transport = RecordingTransport()
+    transport_registry = TransportRegistry()
+    transport_registry.register(transport)
+    if prefs is None:
+        prefs = make_prefs()
+    delivery = DeliveryService(transport_registry, prefs=prefs, db=db)
+    scheduler = Scheduler(db=db, registry=registry, prefs=prefs, delivery=delivery)
+    return scheduler, provider, transport
+
+
+class BuildSkipNegativeCacheTest(unittest.IsolatedAsyncioTestCase):
+    """build 返回 None 的当日负缓存：按 (item_id, variant_key, scheduled_date) 精确。"""
+
+    @staticmethod
+    def _today_at(hour: int = 8) -> datetime:
+        # 用真实当日日期：ContentCache 的过期判定基于系统时钟（now_iso）
+        return datetime.now().replace(hour=hour, minute=0, second=0, microsecond=0)
+
+    async def test_skip_marker_prevents_repeated_builds_same_day(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, provider_id="skipper", time_hhmm="08:00")
+        scheduler, provider, transport = make_skipper_scheduler(db)
+        now = self._today_at()
+
+        summary = await scheduler.tick(now)
+        self.assertEqual(summary["skipped"], 1)
+        self.assertEqual(summary["sent"], 0)
+        self.assertEqual(len(provider.build_calls), 1)
+
+        # 后续 tick 命中当日负缓存：不再触网构建，但该变体仍计入 due / skipped
+        summary2 = await scheduler.tick(now + timedelta(seconds=30))
+        self.assertEqual(summary2["due"], 1)
+        self.assertEqual(summary2["skipped"], 1)
+        self.assertEqual(len(provider.build_calls), 1)
+
+        summary3 = await scheduler.tick(now + timedelta(minutes=2))
+        self.assertEqual(summary3["skipped"], 1)
+        self.assertEqual(len(provider.build_calls), 1)
+        self.assertEqual(log_rows(db), [])
+        self.assertEqual(transport.calls, [])
+
+    async def test_skip_marker_does_not_affect_new_subscription_same_day(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, provider_id="skipper", time_hhmm="08:00")
+        scheduler, provider, transport = make_skipper_scheduler(db)
+        now = self._today_at()
+        await scheduler.tick(now)
+        self.assertEqual(len(provider.build_calls), 1)
+
+        # 新订阅（新 item_id）当天触发：不受旧 item 的跳过标记影响，仍会构建一次
+        new_sub = add_subscription(db, "telegram:GroupMessage:2002")
+        new_item = add_item(db, new_sub, provider_id="skipper", time_hhmm="08:00")
+        self.assertNotEqual(item_id, new_item)
+        summary2 = await scheduler.tick(now + timedelta(seconds=30))
+        self.assertEqual(
+            summary2["skipped"], 2
+        )  # 旧项命中负缓存 + 新项本次 build 返回 None
+        self.assertEqual(len(provider.build_calls), 2)
+
+        # 新项也写入自己的跳过标记：再下一个 tick 两个项都不再构建
+        summary3 = await scheduler.tick(now + timedelta(minutes=1))
+        self.assertEqual(summary3["skipped"], 2)
+        self.assertEqual(len(provider.build_calls), 2)
+
+    async def test_skip_marker_scoped_by_item_variant_and_date(self):
+        db = make_db()
+        scheduler, provider, transport = make_skipper_scheduler(db)
+        now = self._today_at()
+        scheduled_date = now.date().isoformat()
+        vkey = planner_variant_key({})
+        other_vkey = planner_variant_key({"province": "浙江"})
+        due = DueItem(
+            item=SubscriptionItem(id=1, provider_id="skipper", params={}),
+            subscription=Subscription(id=1, umo=GROUP_UMO),
+            scheduled_date=scheduled_date,
+            scheduled_at=now,
+            variant={},
+            variant_key=vkey,
+        )
+        self.assertFalse(scheduler._is_build_skipped(1, scheduled_date, vkey))
+        scheduler._mark_build_skipped(due, now)
+        self.assertTrue(scheduler._is_build_skipped(1, scheduled_date, vkey))
+        # 不同 item_id / 变体 / 排期日互不影响
+        self.assertFalse(scheduler._is_build_skipped(2, scheduled_date, vkey))
+        self.assertFalse(scheduler._is_build_skipped(1, scheduled_date, other_vkey))
+        self.assertFalse(scheduler._is_build_skipped(1, "2000-01-01", vkey))
+
+
+class PlanPrecheckBeforeBuildTest(unittest.IsolatedAsyncioTestCase):
+    """P3：日限额与已抢占预检前移到 build 之前（不白做一次完整构建）。"""
+
+    async def test_daily_limit_reached_plan_skips_build(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, params_key="k1", time_hhmm="08:00")
+        other_item = add_item(
+            db, sub_id, params_key="k2", frequency="off", time_hhmm="09:00"
+        )
+        add_delivery_log(
+            db,
+            other_item,
+            content_key="fake:2026-12-16",
+            scheduled_date="2026-12-17",
+            status="sent",
+        )
+        prefs = make_prefs(daily_delivery_limit=1)
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+
+        summary = await scheduler.tick(FIXED_NOW)
+
+        self.assertEqual(summary["due"], 1)
+        self.assertEqual(summary["sent"], 0)
+        self.assertEqual(summary["skipped"], 1)
+        # 计划内全部项已达日上限：build 不再触发（含网络与海报）
+        self.assertEqual(len(provider.build_calls), 0)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(len(log_rows(db)), 1)
+
+    async def test_already_claimed_item_skips_build(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        scheduler, provider, transport = make_scheduler(db)
+        prefs = make_prefs()
+        due = due_items(db, FIXED_NOW, prefs, registry=scheduler.registry)
+        self.assertEqual(len(due), 1)
+        # 模拟 due_items 查询之后被其他路径抢占：已有同 (item, 排期日, 变体) 投递行
+        add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            scheduled_date="2026-12-17",
+            status="pending",
+            variant_key=due[0].variant_key,
+        )
+        plans = build_plans(due)
+        self.assertEqual(len(plans), 1)
+        summary = {"sent": 0, "failed": 0, "skipped": 0}
+        await scheduler._process_plan(plans[0], FIXED_NOW, summary)
+        self.assertEqual(summary["skipped"], 1)
+        self.assertEqual(summary["sent"], 0)
+        self.assertEqual(len(provider.build_calls), 0)
+        self.assertEqual(transport.calls, [])
+
+
+class RetryLogPrecheckTest(unittest.IsolatedAsyncioTestCase):
+    """retry_log 与正常投递共用前置校验，失败不改写投递行。"""
+
+    @staticmethod
+    def _setup(prefs=None):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, time_hhmm="08:00")
+        log_id = add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:2026-12-17",
+            next_retry_at="2026-12-17T08:05:00",
+            attempts=1,
+            error="原错误",
+        )
+        scheduler, provider, transport = make_scheduler(db, prefs=prefs)
+        return db, scheduler, provider, transport, item_id, log_id
+
+    async def _assert_rejected_untouched(
+        self, db, scheduler, provider, transport, log_id, error
+    ):
+        result = await scheduler.retry_log(log_id, now=FIXED_NOW)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["sent"])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], error)
+        self.assertEqual(result["attempts"], 1)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(provider.build_calls, [])
+        row = db.query("SELECT * FROM delivery_log WHERE id = ?", (log_id,))[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(row["error"], "原错误")
+        self.assertEqual(row["next_retry_at"], "2026-12-17T08:05:00")
+        self.assertIsNone(row["pending_at"])
+        return result
+
+    async def test_disabled_item_rejected(self):
+        db, scheduler, provider, transport, item_id, log_id = self._setup()
+        db.execute("UPDATE subscription_items SET enabled = 0 WHERE id = ?", (item_id,))
+        await self._assert_rejected_untouched(
+            db, scheduler, provider, transport, log_id, "订阅项已停用"
+        )
+
+    async def test_paused_subscription_rejected(self):
+        db, scheduler, provider, transport, _item_id, log_id = self._setup()
+        db.execute("UPDATE subscriptions SET status = 'paused'")
+        await self._assert_rejected_untouched(
+            db, scheduler, provider, transport, log_id, "订阅已暂停"
+        )
+
+    async def test_blocked_target_rejected(self):
+        prefs = make_prefs(blocked_targets=[GROUP_UMO])
+        db, scheduler, provider, transport, _item_id, log_id = self._setup(prefs=prefs)
+        await self._assert_rejected_untouched(
+            db, scheduler, provider, transport, log_id, "会话已被加入黑名单"
+        )
+
+    async def test_quiet_hours_rejected(self):
+        prefs = make_prefs(quiet_hours="23:00-07:00")
+        db, scheduler, provider, transport, _item_id, log_id = self._setup(prefs=prefs)
+        result = await scheduler.retry_log(log_id, now=datetime(2026, 12, 17, 23, 30))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "静默时段内不可投递")
+        row = db.query("SELECT * FROM delivery_log WHERE id = ?", (log_id,))[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(row["next_retry_at"], "2026-12-17T08:05:00")
+
+    async def test_daily_limit_reached_rejected(self):
+        prefs = make_prefs(daily_delivery_limit=1)
+        db, scheduler, provider, transport, item_id, log_id = self._setup(prefs=prefs)
+        add_delivery_log(
+            db,
+            item_id,
+            content_key="fake:sent-today",
+            scheduled_date="2026-12-17",
+            status="sent",
+            attempts=1,
+            error=None,
+        )
+        await self._assert_rejected_untouched(
+            db, scheduler, provider, transport, log_id, "已达每日投递上限"
+        )
+
+    async def test_claim_then_exception_falls_back_to_failed(self):
+        db, scheduler, provider, transport, _item_id, log_id = self._setup()
+
+        class BoomRenderer:
+            async def render(self, provider, content, ctx):
+                raise RuntimeError("render boom")
+
+        scheduler.renderer = BoomRenderer()
+        with mock.patch.object(scheduler_module.logger, "warning"):
+            result = await scheduler.retry_log(log_id, now=FIXED_NOW)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["sent"])
+        self.assertIn("render boom", result["error"])
+        self.assertEqual(result["attempts"], 2)
+        row = db.query("SELECT * FROM delivery_log WHERE id = ?", (log_id,))[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertIsNone(row["pending_at"])
+        self.assertIn("render boom", row["error"])
+        self.assertIsNone(row["next_retry_at"])
+        self.assertEqual(transport.calls, [])
+
+
+class RetryMaxSemanticsTest(unittest.IsolatedAsyncioTestCase):
+    """retry_max 判定的两处统一：attempts < retry_max 才写 next_retry_at。"""
+
+    async def test_build_failure_with_retry_max_one_never_retries(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="08:00")
+        provider = FakeProvider()
+        provider.fail_build = True
+        scheduler, provider, transport = make_scheduler(
+            db, provider=provider, prefs=make_prefs(retry_max=1)
+        )
+        summary = await scheduler.tick(FIXED_NOW)
+        self.assertEqual(summary["failed"], 1)
+        row = log_rows(db)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["attempts"], 1)
+        self.assertIsNone(row["next_retry_at"])
+
+        summary2 = await scheduler.tick(FIXED_NOW + timedelta(minutes=30))
+        self.assertEqual(summary2["retried"], 0)
+        self.assertEqual(len(provider.build_calls), 1)
+        self.assertEqual(log_rows(db)[0]["attempts"], 1)
+
+    async def test_send_failure_with_retry_max_one_never_retries(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="08:00")
+        transport = RecordingTransport(fail_times=99)
+        scheduler, provider, _ = make_scheduler(
+            db, transport=transport, prefs=make_prefs(retry_max=1)
+        )
+        summary = await scheduler.tick(FIXED_NOW)
+        self.assertEqual(summary["failed"], 1)
+        self.assertIsNone(log_rows(db)[0]["next_retry_at"])
+        summary2 = await scheduler.tick(FIXED_NOW + timedelta(minutes=30))
+        self.assertEqual(summary2["retried"], 0)
+        self.assertEqual(len(transport.calls), 1)
+
+    async def test_build_failure_with_retry_max_two_retries_once(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        add_item(db, sub_id, time_hhmm="08:00")
+        provider = FakeProvider()
+        provider.fail_build = True
+        scheduler, provider, transport = make_scheduler(
+            db, provider=provider, prefs=make_prefs(retry_max=2)
+        )
+        await scheduler.tick(FIXED_NOW)
+        row = log_rows(db)[0]
+        self.assertEqual(row["next_retry_at"], "2026-12-17T08:05:00")
+
+        summary2 = await scheduler.tick(FIXED_NOW + timedelta(minutes=6))
+        self.assertEqual(summary2["retried"], 1)
+        self.assertEqual(summary2["failed"], 1)
+        row = log_rows(db)[0]
+        self.assertEqual(row["attempts"], 2)
+        self.assertIsNone(row["next_retry_at"])
+        self.assertEqual(len(provider.build_calls), 2)
+
+        summary3 = await scheduler.tick(FIXED_NOW + timedelta(minutes=30))
+        self.assertEqual(summary3["retried"], 0)
+
+
+class RetryRebuildSkipTest(unittest.IsolatedAsyncioTestCase):
+    async def test_retry_rebuild_none_counts_skipped_without_retry(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id, provider_id="skipper", time_hhmm="08:00")
+        add_delivery_log(
+            db,
+            item_id,
+            provider_id="skipper",
+            content_key="skipper:missing",
+            next_retry_at="2026-12-17T08:05:00",
+            attempts=1,
+        )
+        scheduler, provider, transport = make_skipper_scheduler(
+            db, prefs=make_prefs(retry_max=3)
+        )
+        summary = await scheduler.tick(FIXED_NOW + timedelta(minutes=6))
+        self.assertEqual(summary["retried"], 1)
+        self.assertEqual(summary["skipped"], 1)
+        self.assertEqual(summary["failed"], 0)
+        self.assertEqual(summary["sent"], 0)
+        row = log_rows(db)[0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["attempts"], 2)
+        self.assertEqual(row["error"], "内容源返回空内容")
+        self.assertIsNone(row["next_retry_at"])
+        self.assertEqual(transport.calls, [])
+
+        summary2 = await scheduler.tick(FIXED_NOW + timedelta(minutes=30))
+        self.assertEqual(summary2["retried"], 0)
+
+
+class EventRetryContextTest(unittest.IsolatedAsyncioTestCase):
+    """事件类内容重试重建时恢复 ctx.event（跨日缓存过期后仍能正确重建）。"""
+
+    class EventProvider(FakeProvider):
+        id = "eventsrc"
+        name = "EventSrc"
+        events = ["ev"]
+
+        def __init__(self):
+            super().__init__()
+            self.event_seen = []
+
+        async def poll_events(self, ctx):
+            return [
+                Event(
+                    name="ev",
+                    content_key="ev:2026-12-17",
+                    payload={"window_date": "2026-12-17", "amount": 120},
+                ),
+                Event(name="other", content_key="ev:other", payload={"amount": 1}),
+            ]
+
+        async def build(self, ctx):
+            self.build_calls.append(ctx)
+            event = getattr(ctx, "event", None)
+            if event is None:
+                return None
+            self.event_seen.append(event)
+            return Content(
+                provider_id=self.id,
+                content_key="ev:2026-12-17",
+                date=ctx.date,
+                text=f"公告 {event.payload.get('window_date')} {event.payload.get('amount')}",
+            )
+
+    def _add_failed_event_log(self, db, *, status="failed"):
+        sub_id = add_subscription(db)
+        item_id = add_item(
+            db, sub_id, provider_id="eventsrc", frequency="event", time_hhmm="08:00"
+        )
+        return add_delivery_log(
+            db,
+            item_id,
+            provider_id="eventsrc",
+            content_key="ev:2026-12-17",
+            next_retry_at="2026-12-17T08:05:00",
+            status=status,
+            attempts=1,
+        )
+
+    async def test_auto_retry_rebuild_restores_event_context(self):
+        db = make_db()
+        self._add_failed_event_log(db)
+        provider = self.EventProvider()
+        # 仅验证重试重建路径：关闭事件轮询通道，避免 tick 内 poll_events 再次触发新事件投递
+        provider.events = []
+        scheduler, provider, transport = make_scheduler(db, provider=provider)
+        summary = await scheduler.tick(FIXED_NOW + timedelta(minutes=6))
+        self.assertEqual(summary["retried"], 1)
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(len(provider.event_seen), 1)
+        self.assertEqual(provider.event_seen[0].content_key, "ev:2026-12-17")
+        self.assertEqual(provider.event_seen[0].payload["amount"], 120)
+        self.assertEqual(log_rows(db)[0]["status"], "sent")
+        self.assertIn("公告 2026-12-17 120", transport.calls[0][2])
+
+    async def test_manual_retry_rebuild_restores_event_context(self):
+        db = make_db()
+        log_id = self._add_failed_event_log(db, status="failed")
+        provider = self.EventProvider()
+        provider.events = []
+        scheduler, provider, transport = make_scheduler(db, provider=provider)
+        result = await scheduler.retry_log(log_id, now=FIXED_NOW)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["sent"])
+        self.assertEqual(len(provider.event_seen), 1)
+        self.assertIn("公告 2026-12-17 120", transport.calls[0][2])
+
+
+class ClaimConflictWarningTest(unittest.IsolatedAsyncioTestCase):
+    async def test_different_variants_distinct_claims_and_same_variant_idempotent(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(db, sub_id)
+        scheduler, provider, transport = make_scheduler(db)
+        first = scheduler._claim_log(
+            item_id, "fake", GROUP_UMO, "same-key", "2026-12-17", variant_key='{"p":1}'
+        )
+        self.assertIsNotNone(first)
+        # v6 唯一键含 variant_key：同 item/content_key/date 的不同变体各自落库
+        with mock.patch.object(scheduler_module.logger, "warning") as warn_diff:
+            second = scheduler._claim_log(
+                item_id,
+                "fake",
+                GROUP_UMO,
+                "same-key",
+                "2026-12-17",
+                variant_key='{"p":2}',
+            )
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first, second)
+        self.assertFalse(warn_diff.called)
+        rows = log_rows(db)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["variant_key"] for row in rows}, {'{"p":1}', '{"p":2}'})
+        # 同变体重复抢占仍幂等，且不记 warning（正常重复抢占）
+        with mock.patch.object(scheduler_module.logger, "warning") as warn_same:
+            third = scheduler._claim_log(
+                item_id,
+                "fake",
+                GROUP_UMO,
+                "same-key",
+                "2026-12-17",
+                variant_key='{"p":1}',
+            )
+        self.assertIsNone(third)
+        self.assertFalse(warn_same.called)
+        self.assertEqual(len(log_rows(db)), 2)

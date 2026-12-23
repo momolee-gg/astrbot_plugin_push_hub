@@ -127,10 +127,63 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "subscriptions/list",
             "subscriptions/manage",
             "delivery/logs",
+            "delivery/log-image",
             "delivery/retry",
             "stats/overview",
         ):
             self.assertIn(endpoint, self.script)
+
+    def test_route_cache_log_image_and_debounce_contracts(self):
+        for token in (
+            "routeCache = new Map()",
+            "routeKeyFor(",
+            "routeCacheGet(",
+            "routeCacheSet(",
+            "routeCacheInvalidate(",
+            "pulseRouteEnter(cached)",
+            "logImageCache = new Map()",
+            "logImageLoading = new Set()",
+            "logPreviewImageHtml(",
+            "ensureLogPreviewImage(",
+            "picker._searchTimer",
+            "}, 150);",
+        ):
+            self.assertIn(
+                token, self.script, f"缺少路由缓存/日志图片按需加载/防抖实现：{token}"
+            )
+        # 内容源详情页复用 sessionsCache，不再无条件直连 sessions/list
+        detail = self._script_slice(
+            "async function loadProviderDetail", "// ---------------- 订阅管理"
+        )
+        self.assertIn("await loadSessions()", detail)
+        self.assertNotIn("sessions/list", detail)
+        # 刷新 / 写操作清理对应路由缓存
+        self.assertIn(
+            'routeCacheInvalidate("settings")',
+            self._script_slice(
+                "async function loadSettings", "// ---------------- 内容源列表"
+            ),
+        )
+        self.assertIn(
+            'routeCacheInvalidate("logs")',
+            self._script_slice("function reloadLogs", "async function loadLogs"),
+        )
+        self.assertIn(
+            'routeCacheInvalidate("stats")',
+            self._script_slice("function reloadStats", "async function loadStats"),
+        )
+        self.assertIn(
+            'routeCacheInvalidate("subscriptions")',
+            self._script_slice("async function subManageAndReload", "function onSubClick"),
+        )
+        self.assertIn(
+            'routeCacheInvalidate("settings")',
+            self._script_slice("function bindPosterEngine", "async function loadSettings"),
+        )
+        # 缓存命中时不播动画、不强制回流
+        pulse = self._script_slice("function pulseRouteEnter", "async function route")
+        self.assertIn("if (cached)", pulse)
+        self.assertIn("void app.offsetWidth", pulse)
 
     def test_required_copy_and_actions_present(self):
         for text in (
@@ -285,6 +338,78 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             r'action === "edit_item"[\s\S]{0,200}?#/subscriptions/item/',
         )
 
+    def test_subscription_rename_inline_editor_without_native_dialog(self):
+        for token in (
+            'data-action="rename_sub"',
+            "rename_sub_save",
+            "rename_sub_cancel",
+            "rename_subscription",
+            "data-sub-rename-input",
+            'maxlength="40"',
+            "给这个会话起个备注",
+            "openSubRename",
+            "submitSubRename",
+            "cancelSubRename",
+            "onSubRenameKeydown",
+            "onSubRenameInput",
+            "sub-rename-row",
+            "sub-rename-err",
+            "备注长度不能超过 40 个字",
+            "已保存备注",
+            "已清除备注",
+            "Enter",
+            "Escape",
+        ):
+            self.assertIn(token, self.html, f"缺少订阅备注内联编辑实现：{token}")
+        card = self._script_slice(
+            "function subscriptionCardHtml", "function renderSubscriptionsPage"
+        )
+        self.assertIn('data-action="rename_sub"', card)
+        self.assertIn("subRenameId === subId", card)
+        self.assertIn("sub-rename-row", card)
+        self.assertIn('maxlength="40"', card)
+        self.assertIn("给这个会话起个备注", card)
+        self.assertIn("subRenameDraft", card)
+        self.assertIn("subRenameError", card)
+        # 有备注时标题旁显示灰色「备注」标签
+        self.assertIn("sub-note-tag", card)
+        self.assertIn('<span class="chip gray sub-note-tag">备注</span>', card)
+        click = self._script_slice(
+            "function onSubClick", "// ---------------- 修改订阅配置"
+        )
+        for token in (
+            'action === "rename_sub"',
+            "openSubRename",
+            'action === "rename_sub_save"',
+            "submitSubRename",
+            'action === "rename_sub_cancel"',
+            "cancelSubRename",
+        ):
+            self.assertIn(token, click)
+        rename = self._script_slice(
+            "// ---------------- 订阅主体备注（内联编辑）",
+            "// ---------------- 修改订阅配置",
+        )
+        # 保存成功后缓存失效并重新渲染
+        self.assertIn('routeCacheInvalidate("subscriptions")', rename)
+        self.assertIn('action: "rename_subscription"', rename)
+        self.assertIn("reloadSubscriptions()", rename)
+        # Enter 保存 / Esc 取消
+        self.assertIn('e.key === "Enter"', rename)
+        self.assertIn('e.key === "Escape"', rename)
+        # 备注编辑不使用原生对话框
+        for forbidden in (
+            "window.prompt",
+            "window.confirm(",
+            "window.alert(",
+            "prompt(",
+            "alert(",
+            "confirm(",
+        ):
+            self.assertNotIn(forbidden, rename)
+        self.assertNotIn("window.prompt", self.html)
+        self.assertNotIn("window.alert", self.html)
+
     def test_subscription_edit_page_elements(self):
         for token in (
             "修改订阅配置",
@@ -333,7 +458,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "function collectEditParams", "async function loadSubscriptionEdit"
         )
         self.assertIn('ptype === "multiselect"', collect)
-        self.assertIn('input[data-opt]:checked', collect)
+        self.assertIn("input[data-opt]:checked", collect)
         self.assertNotIn("p.subscribe_multi", collect)
         edit = self._script_slice(
             "function renderSubscriptionEdit", "// ---------------- 投递日志"
@@ -342,6 +467,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn("已保存订阅配置", edit)
         self.assertNotIn("res.created", edit)
         self.assertNotIn("res.skipped", edit)
+
     def _script_slice(self, start_marker, end_marker):
         start = self.script.find(start_marker)
         self.assertGreaterEqual(start, 0, f"未找到脚本片段起点：{start_marker}")
@@ -579,8 +705,8 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "posterEngineStatus",
             "posterEngineLog",
             "posterEngineProgressWrap",
-            "data-action=\"engine_install\"",
-            "data-action=\"engine_remove\"",
+            'data-action="engine_install"',
+            'data-action="engine_remove"',
             "posterEngineCardHtml",
             "renderPosterEngine",
             "refreshPosterEngine",
@@ -615,7 +741,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "function bindPosterEngine", "async function loadSettings"
         )
         self.assertIn("refreshPosterEngine", bind)
-        self.assertNotIn("bridge.apiPost", bind.split("\"click\"")[0])
+        self.assertNotIn("bridge.apiPost", bind.split('"click"')[0])
 
     def test_poster_styles_editor_and_preview(self):
         for token in (
@@ -715,8 +841,10 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         )
         self.assertIn("return objectsEditorHtml(f, value);", self.script)
         # 默认折叠：行内编辑面板默认带 hidden，编辑字段仍在 [data-object-item] 内供收集
-        row = self._script_slice("function posterStyleRowHtml", "function posterStylesEditorHtml")
-        self.assertIn('data-ps-editor', row)
+        row = self._script_slice(
+            "function posterStyleRowHtml", "function posterStylesEditorHtml"
+        )
+        self.assertIn("data-ps-editor", row)
         self.assertIn('(expanded ? "" : " hidden")', row)
         self.assertIn("items.map(function (item)", self.script)
         # 设置收集复用 data-type="objects" + [data-object-item] 结构
@@ -742,7 +870,9 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         # 初始化挂在 initObjectsEditors 上，覆盖平台设置与内容源配置两处入口
         init = self._script_slice("function initObjectsEditors", "function prioPairs")
         self.assertIn("initPosterStylesEditors(scope);", init)
-        self.assertIn('if (editor.getAttribute("data-poster-styles") === "1") return;', init)
+        self.assertIn(
+            'if (editor.getAttribute("data-poster-styles") === "1") return;', init
+        )
         # 状态变更时同步摘要/内置标签/启用计数
         self.assertIn("psSyncPosterStyleRow", self.script)
         self.assertIn("已启用 ", self.script)
@@ -836,7 +966,8 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn('armConfirm(trigger, "确认恢复默认？"', restore)
         self.assertIn('bridge.apiGet("oil-price/poster-style-defaults")', restore)
         self.assertIn("list.innerHTML = styles.map", restore)
-        self.assertIn("psPreviewCache.clear()", restore)
+        # 恢复默认风格仅重建列表，不再清空预览缓存（仅上传/删除自定义模板后清空）
+        self.assertNotIn("psPreviewCache.clear()", restore)
         self.assertIn("已恢复默认风格，请点击保存配置生效", restore)
         upload_change = self._script_slice(
             "async function psUploadOnFileChange", "async function psUploadDownloadExample"
@@ -876,15 +1007,40 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn("psCustomStyles.delete(name)", delete_tpl)
         self.assertIn("psPreviewCache.clear()", delete_tpl)
         self.assertNotIn("row.parentNode.removeChild", delete_tpl)
-        preview = self._script_slice("function psShowRowPreview", "function psScheduleShowPreview")
+        preview = self._script_slice(
+            "function psShowRowPreview", "function psScheduleShowPreview"
+        )
         self.assertIn("res.error || res.message", preview)
         self.assertIn("error: errText", preview)
         self.assertIn('psSetPreviewState("empty", name, null, errText', preview)
-        row = self._script_slice("function posterStyleRowHtml", "function posterStylesEditorHtml")
+        row = self._script_slice(
+            "function posterStyleRowHtml", "function posterStylesEditorHtml"
+        )
         self.assertIn("data-ps-custom-tag", row)
         self.assertIn("data-ps-plain-tag", row)
         self.assertIn("data-ps-custom-info", row)
         self.assertIn("data-ps-delete-template", row)
+
+    def test_custom_time_formatting_and_icon_whitelist(self):
+        fmt = self._script_slice("function psFormatCustomTime", "function psCustomMetaText")
+        # 按本地时区格式化（后端写 UTC），解析失败回退旧逻辑
+        self.assertIn("hasZone", fmt)
+        self.assertIn("new Date(iso)", fmt)
+        self.assertIn("isNaN(d.getTime())", fmt)
+        self.assertIn("getFullYear()", fmt)
+        self.assertIn("getHours()", fmt)
+        icon_slice = self._script_slice("const ICON_SPRITE_IDS", "function hintHtml")
+        self.assertIn("ICON_SPRITE_IDS", icon_slice)
+        self.assertIn("ICON_SPRITE_IDS.has(key)", icon_slice)
+        self.assertIn('? key : "info"', icon_slice)
+        # 前后端限制值 / 默认风格来源注释已同步标注
+        for token in (
+            "custom_styles.MAX_HTML_BYTES",
+            "custom_styles.MAX_NAME_LEN",
+            "custom_styles.ALLOWED_CUSTOM_SIZES",
+            "params.DEFAULT_GEN_STYLES",
+        ):
+            self.assertIn(token, self.html)
 
     def test_provider_subpage_enable_checkbox_removed(self):
         self.assertNotIn("enableToggle", self.script)
@@ -955,7 +1111,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             ".opt-chip input:checked + .opt-chip-body",
             ".ms-option input:checked + .ms-option-body",
             ".switch-line input:checked + .switch-track",
-            ".seg-opt[aria-checked=\"true\"]",
+            '.seg-opt[aria-checked="true"]',
             ".num-step-btn:disabled",
             ".picker-search-wrap",
             "@media (prefers-reduced-motion: reduce)",
@@ -996,7 +1152,9 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn("data-ms-tags", ms)
         self.assertIn("data-check-all", ms)
         self.assertIn("data-check-none", ms)
-        init_cg = self._script_slice("function initCheckGroups", "function sessionPickerHtml")
+        init_cg = self._script_slice(
+            "function initCheckGroups", "function sessionPickerHtml"
+        )
         self.assertIn("data-ms-remove", init_cg)
         self.assertIn("data-check-all", init_cg)
         self.assertIn("data-check-none", init_cg)
@@ -1006,7 +1164,9 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn('sel.classList.add("sr-only")', sel)
         self.assertIn('btn.setAttribute("role", "radio")', sel)
         self.assertIn('wrap.setAttribute("role", "radiogroup")', sel)
-        pick = self._script_slice("function pickSelectValue", "function focusSelectedOption")
+        pick = self._script_slice(
+            "function pickSelectValue", "function focusSelectedOption"
+        )
         self.assertIn("sel.value = next;", pick)
         self.assertIn('dispatchEvent(new Event("change", { bubbles: true }))', pick)
         enh = self._script_slice("function enhanceSelects", "function syncStepperButtons")
@@ -1014,20 +1174,24 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertGreaterEqual(self.script.count("enhanceSelects(app);"), 7)
         # 数字步进器派发 input/change 并遵守 min/max
         step = self._script_slice("function stepNumInput", "function initSteppers")
-        self.assertIn("getAttribute(\"min\")", step)
-        self.assertIn("getAttribute(\"max\")", step)
+        self.assertIn('getAttribute("min")', step)
+        self.assertIn('getAttribute("max")', step)
         self.assertIn('input.dispatchEvent(new Event("input", { bubbles: true }))', step)
         self.assertIn('input.dispatchEvent(new Event("change", { bubbles: true }))', step)
         # 订阅编辑页：周几胶囊、多选 chips、频率与 bool 下拉增强
         wd = self._script_slice("function weekdayChecksHtml", "function collectEditParams")
         self.assertIn("chipHtml(", wd)
         self.assertIn("data-weekday=", wd)
-        ep = self._script_slice("function editParamFieldHtml", "function editFrequencyOptionsHtml")
+        ep = self._script_slice(
+            "function editParamFieldHtml", "function editFrequencyOptionsHtml"
+        )
         self.assertIn("chipOptionHtml(o.value, o.label", ep)
         self.assertIn('data-ptype="multiselect"', ep)
         self.assertIn("data-check-all", ep)
         self.assertIn("data-check-none", ep)
-        collect = self._script_slice("function collectEditParams", "async function loadSubscriptionEdit")
+        collect = self._script_slice(
+            "function collectEditParams", "async function loadSubscriptionEdit"
+        )
         self.assertIn("input[data-opt]:checked", collect)
         self.assertIn('String(el.value) === "true"', collect)
         # 投递日志失败原因单元格使用 err-cell

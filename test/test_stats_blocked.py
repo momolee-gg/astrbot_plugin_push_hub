@@ -95,6 +95,10 @@ class StatsBlockedConsistencyTest(unittest.TestCase):
             overview["summary"]["active_items"],
             stats["subscriptions"]["active_items"],
         )
+        self.assertEqual(
+            overview["summary"]["subscriptions"],
+            stats["subscriptions"]["subscriptions"],
+        )
         self.assertEqual(overview["summary"]["cancelled_items"], 0)
         self.assertEqual(overview["summary"]["paused_items"], 1)
         blocked_sub = [
@@ -105,8 +109,10 @@ class StatsBlockedConsistencyTest(unittest.TestCase):
         self.assertEqual(blocked_sub["active_item_count"], 0)
         self.assertEqual(blocked_sub["cancelled_item_count"], 0)
 
-    def test_empty_residual_subscription_listed_but_not_counted_in_stats(self):
-        # 历史残留的空订阅主体（无任何订阅项）：列表照常返回，但不计入 stats.subscriptions
+    def test_empty_residual_subscription_listed_and_counted_consistently(self):
+        # 历史残留的空订阅主体（无任何订阅项）：列表照常返回，并计入「全部订阅主体」口径
+        # （overview_subscriptions.summary.subscriptions 与 overview_stats.subscriptions
+        #  统一按全部主体计数）
         self._add_subscription("lark:FriendMessage:ghost", "private")
         overview = insights.overview_subscriptions(self.db, self.registry, self.prefs)
         self.assertEqual(overview["summary"]["subscriptions"], 3)
@@ -119,7 +125,11 @@ class StatsBlockedConsistencyTest(unittest.TestCase):
         self.assertEqual(ghost[0]["active_item_count"], 0)
         self.assertEqual(ghost[0]["cancelled_item_count"], 0)
         stats = self._stats()
-        self.assertEqual(stats["subscriptions"]["subscriptions"], 2)
+        self.assertEqual(stats["subscriptions"]["subscriptions"], 3)
+        self.assertEqual(
+            stats["subscriptions"]["subscriptions"],
+            overview["summary"]["subscriptions"],
+        )
 
     def test_cancelled_only_subject_and_counts_consistency(self):
         # 仅含已退订项的主体：出现在列表（all），但不计入 stats 的订阅主体数/项数
@@ -169,7 +179,9 @@ class StatsBlockedConsistencyTest(unittest.TestCase):
         self.assertEqual(paused["subscriptions"], [])
 
         stats = self._stats()["subscriptions"]
-        self.assertEqual(stats["subscriptions"], 2)
+        # 订阅主体数与 overview_subscriptions.summary 同口径：全部主体（含仅退订项的主体）
+        self.assertEqual(stats["subscriptions"], 3)
+        self.assertEqual(stats["subscriptions"], overview["summary"]["subscriptions"])
         self.assertEqual(stats["items"], 2)
         self.assertEqual(stats["active_items"], 1)
         self.assertEqual(stats["paused_items"], 1)

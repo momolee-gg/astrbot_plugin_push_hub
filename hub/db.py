@@ -18,6 +18,12 @@ from typing import Any
 
 PLUGIN_NAME = "astrbot_plugin_push_hub"
 
+# 投递内容快照（delivery_log.content_text）的文本截断上限集中定义：
+#   - DELIVERY_SNAPSHOT_TEXT_MAX_LEN：入库快照上限（Scheduler._store_snapshot）
+#   - DELIVERY_CONTENT_TEXT_MAX_LEN：日志页 / 统计摘要展示上限（insights），须 <= 入库上限
+DELIVERY_SNAPSHOT_TEXT_MAX_LEN = 4000
+DELIVERY_CONTENT_TEXT_MAX_LEN = 2000
+
 _STATEMENTS_V1 = [
     """
     CREATE TABLE subscriptions (
@@ -195,12 +201,79 @@ _STATEMENTS_V4 = [
     "ALTER TABLE delivery_log ADD COLUMN content_image_path TEXT",
 ]
 
-# v5：多选订阅项按「类型 × 省份」在调度期展开为多个变体，delivery_log 记录变体维度，
-# 用于变体级去重与失败重试按变体参数重建。
+# v5：多选订阅项按「类型 × 省份」在调度期展开为多个变体，delivery_log 增加 variant_key
+# 记录变体维度，供失败重试按变体参数重建与冲突诊断使用。
+# 注意：v5 时唯一键仍是 (item_id, content_key, scheduled_date)，不含 variant_key——
+# 同日多变体去重依赖 content_key 自身带变体维度；v6 起唯一键加入 variant_key。
+# 默认值为 ''：v5 之前的旧行没有变体维度，按「该订阅项当日已投递」兼容处理。
 _STATEMENTS_V5 = [
     "ALTER TABLE delivery_log ADD COLUMN variant_key TEXT NOT NULL DEFAULT ''",
     "CREATE INDEX idx_delivery_item_date_variant "
     "ON delivery_log(item_id, scheduled_date, variant_key)",
+]
+
+# v6：delivery_log 唯一键加入 variant_key——v5 的唯一键 (item_id, content_key,
+# scheduled_date) 不含变体维度，provider 的 content_key 未含变体时同日第二变体会被
+# 误判为重复投递。按 SQLite 重建表标准步骤（建新表 → INSERT SELECT → DROP 旧表 →
+# RENAME → 建索引）重建，保留全部旧行（含 v4 快照列与运行时补列 pending_at）。
+# 注意：pending_at 由 _ensure_delivery_pending_at 幂等补列，执行 v6 前需先确保存在。
+_STATEMENTS_V6 = [
+    """
+    CREATE TABLE delivery_log_v6 (
+      id                 INTEGER PRIMARY KEY,
+      item_id            INTEGER NOT NULL,
+      provider_id        TEXT NOT NULL,
+      target_identity    TEXT NOT NULL,
+      content_key        TEXT NOT NULL,
+      scheduled_date     TEXT NOT NULL,
+      status             TEXT NOT NULL,
+      attempts           INTEGER NOT NULL DEFAULT 0,
+      next_retry_at      TEXT,
+      error              TEXT,
+      sent_at            TEXT,
+      content_text       TEXT,
+      content_image_path TEXT,
+      variant_key        TEXT NOT NULL DEFAULT '',
+      pending_at         TEXT,
+      UNIQUE (item_id, content_key, scheduled_date, variant_key)
+    )
+    """,
+    """
+    INSERT INTO delivery_log_v6 (
+      id, item_id, provider_id, target_identity, content_key, scheduled_date,
+      status, attempts, next_retry_at, error, sent_at,
+      content_text, content_image_path, variant_key, pending_at
+    )
+    SELECT
+      id, item_id, provider_id, target_identity, content_key, scheduled_date,
+      status, attempts, next_retry_at, error, sent_at,
+      content_text, content_image_path, variant_key, pending_at
+    FROM delivery_log
+    """,
+    "DROP TABLE delivery_log",
+    "ALTER TABLE delivery_log_v6 RENAME TO delivery_log",
+    "CREATE INDEX idx_delivery_item_date ON delivery_log(item_id, scheduled_date)",
+    "CREATE INDEX idx_delivery_item_date_variant "
+    "ON delivery_log(item_id, scheduled_date, variant_key)",
+]
+
+# v7：查询性能优化——为调度重试、缓存过期清理、日志分页排序与状态/内容源筛选补充索引。
+# 语句全部使用 CREATE INDEX IF NOT EXISTS，保证重复执行幂等；不删除任何既有索引
+# （idx_delivery_item_date 虽被 idx_delivery_item_date_variant 左前缀覆盖，仍有测试依赖）。
+_STATEMENTS_V7 = [
+    "CREATE INDEX IF NOT EXISTS idx_delivery_status_retry "
+    "ON delivery_log(status, next_retry_at)",
+    "CREATE INDEX IF NOT EXISTS idx_content_cache_expires ON content_cache(expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_delivery_date_id ON delivery_log(scheduled_date, id)",
+    "CREATE INDEX IF NOT EXISTS idx_delivery_status_date "
+    "ON delivery_log(status, scheduled_date)",
+    "CREATE INDEX IF NOT EXISTS idx_delivery_provider ON delivery_log(provider_id)",
+]
+
+# v8：seen_sessions 增加 group_name（群会话显示名，由事件群对象尽力提取；私聊为空串），
+# 供订阅管理展示群名；旧库缺该列时 Web 层查询会退回旧列（名称退化为别名 / 成员提示）。
+_STATEMENTS_V8 = [
+    "ALTER TABLE seen_sessions ADD COLUMN group_name TEXT",
 ]
 
 MIGRATIONS: list[tuple[int, list[str]]] = [
@@ -209,7 +282,21 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
     (3, _STATEMENTS_V3),
     (4, _STATEMENTS_V4),
     (5, _STATEMENTS_V5),
+    (6, _STATEMENTS_V6),
+    (7, _STATEMENTS_V7),
+    (8, _STATEMENTS_V8),
 ]
+
+
+def _py_lower(value: Any) -> Any:
+    """SQLite 自定义函数 py_lower：用 Python str.lower 做 Unicode 安全小写。
+
+    SQLite 内置 lower() / LIKE 只对 ASCII 大小写不敏感；日志搜索下推需要与 Python
+    `str.lower()` 一致的语义，故注册此函数供 insights 的 SQL 预过滤使用。
+    """
+    if value is None:
+        return None
+    return str(value).lower()
 
 
 def now_iso() -> str:
@@ -251,6 +338,7 @@ class Database:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
             conn.execute("PRAGMA foreign_keys=ON")
+            conn.create_function("py_lower", 1, _py_lower, deterministic=True)
             self._conn = conn
             return self
 
@@ -318,6 +406,9 @@ class Database:
             for version, statements in MIGRATIONS:
                 if version in done:
                     continue
+                if version == 6:
+                    # v6 重建表显式复制 pending_at，先幂等补齐该运行时列（旧库可能尚未创建）。
+                    self._ensure_delivery_pending_at(conn)
                 for stmt in statements:
                     conn.execute(stmt)
                 conn.execute(
@@ -325,4 +416,14 @@ class Database:
                     (version, now_iso()),
                 )
                 applied_now.append(version)
+            self._ensure_delivery_pending_at(conn)
         return applied_now
+
+    @staticmethod
+    def _ensure_delivery_pending_at(conn: sqlite3.Connection) -> None:
+        """幂等补充 delivery_log.pending_at（不新增迁移版本号，供 pending 回收判定超时）。"""
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(delivery_log)").fetchall()
+        }
+        if "pending_at" not in columns:
+            conn.execute("ALTER TABLE delivery_log ADD COLUMN pending_at TEXT")

@@ -2,10 +2,10 @@
 
 职责边界：
   - 经平台注入的生图服务（astrbot_plugin_gemini_image_generation）生成图片；
-  - 服务解析优先 context.service.probe/require，回退旧 API
-    （get_registered_star / get_all_stars → star_cls.get_service(api_version=1)）；
+  - 服务解析优先 context.service.probe/require，回退旧 API（弃用条件见 _resolve_legacy）；
   - 结果优先复制 image_paths 本地文件，否则经 hub.netguard.guarded_request 下载
     image_urls（仅 https、最多 3 次重定向、校验最小字节数）；
+  - 生成结果落盘到临时目录 push_hub_posters，新建前清理超过保留期的旧文件；
   - 任何失败返回 None 并记 warning，不抛错。
 """
 
@@ -16,6 +16,7 @@ import inspect
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -36,6 +37,12 @@ POSTER_DIR_NAME = "push_hub_posters"
 CACHE_MIN_BYTES = 1024
 MAX_REDIRECTS = 3
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+# 生图默认参数与超时（render.py 的 DEFAULT_IMAGE_SETTINGS 与此同源）
+DEFAULT_ASPECT_RATIO = "3:4"
+DEFAULT_TIMEOUT = 120
+WAIT_TIMEOUT_GRACE_SECONDS = 2.0
+# 临时海报文件保留期：超过后在下一次出图时清理（含中断残留的 .tmp）
+POSTER_MAX_AGE_SECONDS = 24 * 3600
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -79,6 +86,12 @@ def _find_star_meta(context: Any, plugin_name: str) -> Any:
 
 
 def _resolve_legacy(context: Any, plugin_name: str) -> Any:
+    """旧接口回退：get_registered_star / get_all_stars → star_cls.get_service(api_version=1)。
+
+    弃用条件：仅在 context.service（probe / require）缺失或全部候选不可用时回退本路径；
+    当目标 AstrBot 版本（及生图插件最低支持版本）保证提供 context.service.require 后，
+    可整体删除 _find_star_meta / _resolve_legacy 与 image_available 中的旧接口探测分支。
+    """
     meta = _find_star_meta(context, plugin_name)
     if meta is None:
         return None
@@ -142,9 +155,31 @@ async def _cancel_task(service: Any, task_id: str) -> None:
         logger.warning(f"[推送中心][imagegen] 取消生图任务失败 ({task_id}): {exc}")
 
 
+def _prune_old_posters(
+    out_dir: str, *, max_age_seconds: int = POSTER_MAX_AGE_SECONDS
+) -> None:
+    """清理临时海报目录中超过保留期的旧文件（poster-*.png / poster-*.tmp），失败只告警。"""
+    try:
+        cutoff = time.time() - float(max_age_seconds)
+        for name in os.listdir(out_dir):
+            if not name.startswith("poster-"):
+                continue
+            if not (name.endswith(".png") or name.endswith(".tmp")):
+                continue
+            path = os.path.join(out_dir, name)
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+            except OSError:
+                continue
+    except Exception as exc:
+        logger.warning(f"[推送中心][imagegen] 清理旧海报文件失败: {exc}")
+
+
 def _poster_target_path() -> str:
     out_dir = os.path.join(tempfile.gettempdir(), POSTER_DIR_NAME)
     os.makedirs(out_dir, exist_ok=True)
+    _prune_old_posters(out_dir)
     return os.path.join(out_dir, f"poster-{uuid.uuid4().hex}.png")
 
 
@@ -252,7 +287,7 @@ def _submit_kwargs(prompt: str, aspect_ratio: str, umo: Any) -> dict[str, Any]:
         "plugin_name": PLUGIN_NAME,
         "prompt": prompt,
         "image_count": 1,
-        "aspect_ratio": str(aspect_ratio or "3:4"),
+        "aspect_ratio": str(aspect_ratio or DEFAULT_ASPECT_RATIO),
         "use_rate_limit": False,
         "umo": umo,
     }
@@ -262,8 +297,8 @@ def _coerce_timeout(timeout: Any) -> int:
     try:
         value = int(float(timeout))
     except (TypeError, ValueError):
-        return 120
-    return value if value > 0 else 120
+        return DEFAULT_TIMEOUT
+    return value if value > 0 else DEFAULT_TIMEOUT
 
 
 async def _generate_with_service(
@@ -301,7 +336,7 @@ async def _generate_with_service(
         logger.warning("[推送中心][imagegen] 生图服务缺少 wait_task")
         await _cancel_task(service, task_id)
         return None
-    wait_timeout = float(timeout_value) + 2.0
+    wait_timeout = float(timeout_value) + WAIT_TIMEOUT_GRACE_SECONDS
     try:
         record = await asyncio.wait_for(
             _maybe_await(wait_task(task_id, plugin_id=PLUGIN_ID, timeout=timeout_value)),
@@ -332,8 +367,8 @@ async def generate_image(
     context: Any,
     prompt: str,
     *,
-    aspect_ratio: str = "3:4",
-    timeout: int = 120,
+    aspect_ratio: str = DEFAULT_ASPECT_RATIO,
+    timeout: int = DEFAULT_TIMEOUT,
     service_hint: str = "",
     umo: Any = None,
 ) -> str | None:
@@ -354,15 +389,33 @@ async def generate_image(
         return None
 
 
+def _discard_awaitable(result: Any) -> None:
+    """丢弃同步探测无法等待的可等待对象（关闭协程，避免未 await 告警）。"""
+    close = getattr(result, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception as exc:
+            logger.warning(f"[推送中心][imagegen] 关闭异步探测结果失败: {exc}")
+
+
 def image_available(context: Any, service_hint: str = "") -> bool:
-    """同步廉价探测：当前是否存在可用的平台生图服务（不发起真实调用）。"""
+    """同步廉价探测：当前是否存在可用的平台生图服务（不发起真实调用）。
+
+    判定取 _resolve_service 的保守子集，避免误报可用：
+      - 新接口 context.service：仅当 probe 可调用且同步返回真值时视为可用；
+        probe 返回可等待对象（异步 probe）时同步上下文无法得到结果，关闭协程后
+        按不可用处理并继续尝试其它候选；probe 不存在时不再仅凭 require 可调用
+        就返回 True（require 是异步且失败才抛错，同步无法判定）；
+      - 旧接口回退（弃用条件见 _resolve_legacy）：插件已注册、已激活且提供
+        star_cls.get_service 时按可用处理（与 _resolve_legacy 的静态前提一致）。
+    """
     if context is None:
         return False
     try:
         registry = getattr(context, "service", None)
         if registry is not None:
             probe = getattr(registry, "probe", None)
-            require = getattr(registry, "require", None)
             if callable(probe):
                 for provider, service_id in _service_candidates(service_hint):
                     try:
@@ -370,17 +423,10 @@ def image_available(context: Any, service_hint: str = "") -> bool:
                     except Exception:
                         continue
                     if inspect.isawaitable(result):
-                        close = getattr(result, "close", None)
-                        if callable(close):
-                            try:
-                                close()
-                            except Exception:
-                                pass
-                        return True
+                        _discard_awaitable(result)
+                        continue
                     if result:
                         return True
-            elif callable(require):
-                return True
         hint = str(service_hint or "").strip()
         plugin_name = hint if hint and "/" not in hint else TARGET_PLUGIN
         names = [plugin_name]

@@ -14,27 +14,36 @@ import re
 import sqlite3
 from typing import Any
 
+from astrbot.api import logger
+
 from . import audit
 from .config import Prefs
 from .db import now_iso
-from .models import FREQUENCIES, Draft, Subscription, SubscriptionItem
+from .models import (
+    FREQUENCIES,
+    Draft,
+    Subscription,
+    SubscriptionItem,
+    normalize_time_hhmm,
+    parse_bool_token,
+)
 from .permissions import (
-    ROLE_GROUP_ADMIN,
     Actor,
     PermissionDecision,
     check_item_limit,
     check_query_allowed,
     is_blocked,
-    resolve_role,
+    item_visible_to_actor,
     scope_from_umo,
 )
 
 _VISIBILITIES = ("group", "self_only")
-_TIME_PATTERN = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _MULTI_SPLIT_PATTERN = re.compile(r"[,，、/]")
 _WEEKDAY_NAMES = ("一", "二", "三", "四", "五", "六", "日")
-_TRUE_TOKENS = {"y", "yes", "true", "1", "是"}
-_FALSE_TOKENS = {"n", "no", "false", "0", "否"}
+
+# 生效订阅项 / 生效订阅主体条件（query_allowed 与 active_items_for_actor 共用）
+_ACTIVE_SUBSCRIPTION_SQL = "s.status = 'active'"
+_ACTIVE_ITEM_SQL = "i.enabled = 1 AND i.frequency <> 'off' AND i.cancelled_at IS NULL"
 
 
 class SubscriptionError(Exception):
@@ -111,20 +120,21 @@ def _normalize_multiselect(spec: Any, raw: Any) -> list[str]:
 
 
 def _normalize_select(spec: Any, raw: Any) -> str:
+    """单选归一化：仅空值回退默认值，非法非空值直接报错。"""
     values = [value for value, _ in _option_entries(spec)]
     default = getattr(spec, "default", None)
-    if raw is None:
-        raw = default
-    text = "" if raw is None else str(raw).strip()
     default_text = "" if default is None else str(default).strip()
+    text = "" if raw is None else str(raw).strip()
     if values:
         if text in values:
             return text
-        if default_text in values:
-            return default_text
-        if getattr(spec, "required", True):
-            raise SubscriptionDenied(f"{spec.label}：请选择有效选项")
-        return ""
+        if not text:
+            if default_text in values:
+                return default_text
+            if getattr(spec, "required", True):
+                raise SubscriptionDenied(f"{spec.label}：请选择有效选项")
+            return ""
+        raise SubscriptionDenied(f"{spec.label}：无效选项“{text}”")
     if text:
         return text
     if default_text:
@@ -134,7 +144,8 @@ def _normalize_select(spec: Any, raw: Any) -> str:
     return ""
 
 
-def _normalize_bool(raw: Any, default: Any) -> bool:
+def _normalize_bool(raw: Any, default: Any, *, label: str = "") -> bool:
+    """布尔归一化：支持 y/n/on/off 等词；未知非空值报错而非按真值处理。"""
     if isinstance(raw, bool):
         return raw
     if raw is None:
@@ -145,14 +156,14 @@ def _normalize_bool(raw: Any, default: Any) -> bool:
         return False
     if isinstance(raw, (int, float)):
         return bool(raw)
-    text = str(raw).strip().lower()
-    if text in _TRUE_TOKENS:
-        return True
-    if text in _FALSE_TOKENS:
-        return False
+    text = str(raw).strip()
     if not text:
         return bool(default)
-    return bool(text)
+    parsed = parse_bool_token(text)
+    if parsed is not None:
+        return parsed
+    name = label or "开关"
+    raise SubscriptionDenied(f"{name}：无法识别“{raw}”（请输入 y/n 或 on/off）")
 
 
 def _normalize_text(spec: Any, raw: Any) -> Any:
@@ -194,7 +205,11 @@ def normalize_params(provider: Any, params: dict) -> tuple[dict, str]:
         elif spec_type == "select":
             value = _normalize_select(spec, raw)
         elif spec_type == "bool":
-            value = _normalize_bool(raw, getattr(spec, "default", None))
+            value = _normalize_bool(
+                raw,
+                getattr(spec, "default", None),
+                label=getattr(spec, "label", None) or getattr(spec, "name", ""),
+            )
         else:
             value = _normalize_text(spec, raw)
         normalized[spec.name] = value
@@ -219,7 +234,11 @@ def default_params(provider: Any) -> dict:
         raw[spec.name] = default
     try:
         normalized, _ = normalize_params(provider, raw)
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            f"[推送中心][subscription] 生成默认参数失败 "
+            f"provider={getattr(provider, 'id', '?')}: {exc}"
+        )
         return {}
     return normalized
 
@@ -227,14 +246,6 @@ def default_params(provider: Any) -> dict:
 # ---------------------------------------------------------------------------
 # 时间 / 展示辅助
 # ---------------------------------------------------------------------------
-
-
-def _normalize_time_hhmm(value: Any) -> str | None:
-    if isinstance(value, str):
-        matched = _TIME_PATTERN.match(value.strip())
-        if matched:
-            return f"{int(matched.group(1)):02d}:{matched.group(2)}"
-    return None
 
 
 def _weekdays_sorted(weekdays: Any) -> list[int]:
@@ -290,7 +301,7 @@ def _validate_schedule(
     freq = str(frequency or "").strip().lower()
     if freq not in FREQUENCIES:
         raise SubscriptionDenied(f"推送频率不合法：{frequency}")
-    normalized_time = _normalize_time_hhmm(time_hhmm)
+    normalized_time = normalize_time_hhmm(time_hhmm)
     if normalized_time is None:
         raise SubscriptionDenied(f"推送时间格式应为 HH:MM（收到：{time_hhmm}）")
     if freq == "weekly":
@@ -305,7 +316,7 @@ def _validate_schedule(
 def format_schedule(frequency: str, weekdays: Any, time_hhmm: str) -> str:
     """调度中文文案：每天 08:30 / 每周一、三 08:30 / 仅事件触发 / 暂停。"""
     freq = str(frequency or "").strip().lower()
-    time_text = _normalize_time_hhmm(time_hhmm) or str(time_hhmm or "").strip()
+    time_text = normalize_time_hhmm(time_hhmm) or str(time_hhmm or "").strip()
     if freq == "daily":
         return f"每天 {time_text}".strip()
     if freq == "weekly":
@@ -537,21 +548,7 @@ class SubscriptionService:
         if subscription is None or subscription.id is None:
             return []
         items = self.list_items(subscription.id, include_cancelled=include_cancelled)
-        if subscription.scope == "private":
-            return items
-        if actor is not None and resolve_role(actor) == ROLE_GROUP_ADMIN:
-            return items
-        sender_id = str(getattr(actor, "sender_id", "") or "") if actor else ""
-        return [
-            item
-            for item in items
-            if item.visibility == "group"
-            or (
-                sender_id
-                and item.visibility == "self_only"
-                and item.owner_sender_id == sender_id
-            )
-        ]
+        return [item for item in items if item_visible_to_actor(actor, subscription, item)]
 
     def get_item(self, item_id: int) -> SubscriptionItem | None:
         try:
@@ -744,13 +741,22 @@ class SubscriptionService:
             )
             return item
 
-    def update_item(self, item: SubscriptionItem, *, actor: Any = None) -> SubscriptionItem:
+    def _ensure_not_blocked(self, conn: Any, subscription_id: Any, message: str) -> None:
+        umo = _subscription_umo(conn, subscription_id) or ""
+        if umo and is_blocked(umo, self.prefs):
+            raise SubscriptionDenied(message)
+
+    @staticmethod
+    def _require_item_id(item: SubscriptionItem) -> int:
         if item.id is None:
             raise SubscriptionDenied("订阅项不存在")
         try:
-            item_id = int(item.id)
+            return int(item.id)
         except (TypeError, ValueError):
             raise SubscriptionDenied("订阅项不存在") from None
+
+    def update_item(self, item: SubscriptionItem, *, actor: Any = None) -> SubscriptionItem:
+        item_id = self._require_item_id(item)
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM subscription_items WHERE id = ?", (item_id,)
@@ -758,75 +764,87 @@ class SubscriptionService:
             if row is None or row["cancelled_at"]:
                 raise SubscriptionDenied("订阅项不存在或已退订")
             before = SubscriptionItem.from_row(row)
+            return self._update_item_conn(conn, item, item_id, before, actor)
 
-            visibility = str(item.visibility or before.visibility or "group")
-            if visibility not in _VISIBILITIES:
-                raise SubscriptionDenied("订阅可见性不合法")
-            if visibility == "self_only":
-                owner_text = str(
-                    item.owner_sender_id or before.owner_sender_id or ""
-                ).strip()
-                if not owner_text:
-                    raise SubscriptionDenied("个人订阅缺少所属成员")
-                owner_sender_id: str | None = owner_text
-            else:
-                owner_sender_id = None
+    def _update_item_conn(
+        self,
+        conn: Any,
+        item: SubscriptionItem,
+        item_id: int,
+        before: SubscriptionItem,
+        actor: Any,
+    ) -> SubscriptionItem:
+        """在给定事务内更新订阅项（update_item / merge_item_update 共用）。"""
+        self._ensure_not_blocked(
+            conn, before.subscription_id, "该会话已被加入黑名单，暂不可操作"
+        )
 
-            frequency, weekdays, time_hhmm = _validate_schedule(
-                item.frequency, item.weekdays, item.time_hhmm
-            )
+        visibility = str(item.visibility or before.visibility or "group")
+        if visibility not in _VISIBILITIES:
+            raise SubscriptionDenied("订阅可见性不合法")
+        if visibility == "self_only":
+            owner_text = str(item.owner_sender_id or before.owner_sender_id or "").strip()
+            if not owner_text:
+                raise SubscriptionDenied("个人订阅缺少所属成员")
+            owner_sender_id: str | None = owner_text
+        else:
+            owner_sender_id = None
 
-            conflict = self._find_conflict_conn(
-                conn,
-                subscription_id=before.subscription_id,
-                provider_id=item.provider_id,
-                params_key=item.params_key,
-                visibility=visibility,
-                owner_sender_id=owner_sender_id,
-                exclude_item_id=item_id,
-            )
-            if conflict is not None:
-                raise SubscriptionAlreadyExists(conflict)
+        frequency, weekdays, time_hhmm = _validate_schedule(
+            item.frequency, item.weekdays, item.time_hhmm
+        )
 
-            now = now_iso()
-            item.id = item_id
-            item.subscription_id = before.subscription_id
-            item.visibility = visibility
-            item.owner_sender_id = owner_sender_id
-            item.frequency = frequency
-            item.weekdays = weekdays
-            item.time_hhmm = time_hhmm
-            item.created_at = before.created_at
-            item.updated_at = now
-            conn.execute(
-                "UPDATE subscription_items SET "
-                "provider_id = ?, params_json = ?, params_key = ?, "
-                "frequency = ?, weekdays_json = ?, time_hhmm = ?, enabled = ?, "
-                "visibility = ?, owner_sender_id = ?, updated_at = ? WHERE id = ?",
-                (
-                    item.provider_id,
-                    json.dumps(item.params, ensure_ascii=False),
-                    item.params_key,
-                    item.frequency,
-                    json.dumps(item.weekdays),
-                    item.time_hhmm,
-                    1 if item.enabled else 0,
-                    item.visibility,
-                    item.owner_sender_id,
-                    item.updated_at,
-                    item_id,
-                ),
-            )
-            audit.record(
-                conn,
-                action=audit.ACTION_UPDATE,
-                actor_umo=_actor_value(actor, "umo")
-                or _subscription_umo(conn, before.subscription_id),
-                actor_id=_actor_value(actor, "sender_id"),
-                target=f"item:{item_id}",
-                detail={"before": _snapshot(before), "after": _snapshot(item)},
-            )
-            return item
+        conflict = self._find_conflict_conn(
+            conn,
+            subscription_id=before.subscription_id,
+            provider_id=item.provider_id,
+            params_key=item.params_key,
+            visibility=visibility,
+            owner_sender_id=owner_sender_id,
+            exclude_item_id=item_id,
+        )
+        if conflict is not None:
+            raise SubscriptionAlreadyExists(conflict)
+
+        now = now_iso()
+        item.id = item_id
+        item.subscription_id = before.subscription_id
+        item.visibility = visibility
+        item.owner_sender_id = owner_sender_id
+        item.frequency = frequency
+        item.weekdays = weekdays
+        item.time_hhmm = time_hhmm
+        item.created_at = before.created_at
+        item.updated_at = now
+        conn.execute(
+            "UPDATE subscription_items SET "
+            "provider_id = ?, params_json = ?, params_key = ?, "
+            "frequency = ?, weekdays_json = ?, time_hhmm = ?, enabled = ?, "
+            "visibility = ?, owner_sender_id = ?, updated_at = ? WHERE id = ?",
+            (
+                item.provider_id,
+                json.dumps(item.params, ensure_ascii=False),
+                item.params_key,
+                item.frequency,
+                json.dumps(item.weekdays),
+                item.time_hhmm,
+                1 if item.enabled else 0,
+                item.visibility,
+                item.owner_sender_id,
+                item.updated_at,
+                item_id,
+            ),
+        )
+        audit.record(
+            conn,
+            action=audit.ACTION_UPDATE,
+            actor_umo=_actor_value(actor, "umo")
+            or _subscription_umo(conn, before.subscription_id),
+            actor_id=_actor_value(actor, "sender_id"),
+            target=f"item:{item_id}",
+            detail={"before": _snapshot(before), "after": _snapshot(item)},
+        )
+        return item
 
     def delete_items(self, item_ids: list[int], *, actor: Any = None) -> int:
         deleted = 0
@@ -844,6 +862,9 @@ class SubscriptionService:
                 item = SubscriptionItem.from_row(row)
                 if item.cancelled_at:
                     continue
+                self._ensure_not_blocked(
+                    conn, item.subscription_id, "该会话已被加入黑名单，暂不可操作"
+                )
                 now = now_iso()
                 conn.execute(
                     "UPDATE subscription_items SET cancelled_at = ?, enabled = 0, "
@@ -925,6 +946,12 @@ class SubscriptionService:
     def merge_item(
         self, keep_item_id: int, drop_item_id: int, *, actor: Any = None
     ) -> SubscriptionItem:
+        keep_id, drop_id = self._merge_ids(keep_item_id, drop_item_id)
+        with self.db.transaction() as conn:
+            return self._merge_item_conn(conn, keep_id, drop_id, actor)
+
+    @staticmethod
+    def _merge_ids(keep_item_id: Any, drop_item_id: Any) -> tuple[int, int]:
         try:
             keep_id = int(keep_item_id)
             drop_id = int(drop_item_id)
@@ -932,51 +959,79 @@ class SubscriptionService:
             raise SubscriptionDenied("订阅项不存在") from None
         if keep_id == drop_id:
             raise SubscriptionDenied("不能合并同一条订阅")
+        return keep_id, drop_id
+
+    def _merge_item_conn(
+        self, conn: Any, keep_id: int, drop_id: int, actor: Any
+    ) -> SubscriptionItem:
+        keep_row = conn.execute(
+            "SELECT * FROM subscription_items WHERE id = ?", (keep_id,)
+        ).fetchone()
+        drop_row = conn.execute(
+            "SELECT * FROM subscription_items WHERE id = ?", (drop_id,)
+        ).fetchone()
+        if keep_row is None or drop_row is None:
+            raise SubscriptionDenied("订阅项不存在")
+        keep = SubscriptionItem.from_row(keep_row)
+        drop = SubscriptionItem.from_row(drop_row)
+        if drop.cancelled_at:
+            raise SubscriptionDenied("订阅项不存在")
+        if keep.subscription_id != drop.subscription_id:
+            raise SubscriptionDenied("只能合并同一会话下的订阅项")
+        self._ensure_not_blocked(
+            conn, keep.subscription_id, "该会话已被加入黑名单，暂不可操作"
+        )
+        now = now_iso()
+        conn.execute(
+            "UPDATE subscription_items SET cancelled_at = ?, enabled = 0, "
+            "updated_at = ? WHERE id = ?",
+            (now, now, drop_id),
+        )
+        audit.record(
+            conn,
+            action=audit.ACTION_MERGE,
+            actor_umo=_actor_value(actor, "umo")
+            or _subscription_umo(conn, keep.subscription_id),
+            actor_id=_actor_value(actor, "sender_id"),
+            target=f"item:{keep_id}",
+            detail={
+                "keep": keep_id,
+                "drop": drop_id,
+                "dropped": {
+                    "provider_id": drop.provider_id,
+                    "params": drop.params,
+                    "params_key": drop.params_key,
+                    "frequency": drop.frequency,
+                    "weekdays": drop.weekdays,
+                    "time_hhmm": drop.time_hhmm,
+                    "enabled": drop.enabled,
+                    "visibility": drop.visibility,
+                    "owner_sender_id": drop.owner_sender_id,
+                },
+            },
+        )
+        return keep
+
+    def merge_item_update(
+        self,
+        keep_item_id: int,
+        drop_item_id: int,
+        item: SubscriptionItem,
+        *,
+        actor: Any = None,
+    ) -> SubscriptionItem:
+        """同一事务内合并重复项（退订 drop）并更新 keep 订阅项；任一步失败整体回滚。"""
+        keep_id, drop_id = self._merge_ids(keep_item_id, drop_item_id)
         with self.db.transaction() as conn:
-            keep_row = conn.execute(
+            self._merge_item_conn(conn, keep_id, drop_id, actor)
+            row = conn.execute(
                 "SELECT * FROM subscription_items WHERE id = ?", (keep_id,)
             ).fetchone()
-            drop_row = conn.execute(
-                "SELECT * FROM subscription_items WHERE id = ?", (drop_id,)
-            ).fetchone()
-            if keep_row is None or drop_row is None:
-                raise SubscriptionDenied("订阅项不存在")
-            keep = SubscriptionItem.from_row(keep_row)
-            drop = SubscriptionItem.from_row(drop_row)
-            if drop.cancelled_at:
-                raise SubscriptionDenied("订阅项不存在")
-            if keep.subscription_id != drop.subscription_id:
-                raise SubscriptionDenied("只能合并同一会话下的订阅项")
-            now = now_iso()
-            conn.execute(
-                "UPDATE subscription_items SET cancelled_at = ?, enabled = 0, "
-                "updated_at = ? WHERE id = ?",
-                (now, now, drop_id),
-            )
-            audit.record(
-                conn,
-                action=audit.ACTION_MERGE,
-                actor_umo=_actor_value(actor, "umo")
-                or _subscription_umo(conn, keep.subscription_id),
-                actor_id=_actor_value(actor, "sender_id"),
-                target=f"item:{keep_id}",
-                detail={
-                    "keep": keep_id,
-                    "drop": drop_id,
-                    "dropped": {
-                        "provider_id": drop.provider_id,
-                        "params": drop.params,
-                        "params_key": drop.params_key,
-                        "frequency": drop.frequency,
-                        "weekdays": drop.weekdays,
-                        "time_hhmm": drop.time_hhmm,
-                        "enabled": drop.enabled,
-                        "visibility": drop.visibility,
-                        "owner_sender_id": drop.owner_sender_id,
-                    },
-                },
-            )
-            return keep
+            if row is None or row["cancelled_at"]:
+                raise SubscriptionDenied("订阅项不存在或已退订")
+            before = SubscriptionItem.from_row(row)
+            item.id = keep_id
+            return self._update_item_conn(conn, item, keep_id, before, actor)
 
     def set_item_enabled(
         self, item_id: int, enabled: bool, *, actor: Any = None
@@ -1040,7 +1095,8 @@ class SubscriptionService:
                 (normalized, now, target_id),
             )
             count_row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM subscription_items WHERE subscription_id = ?",
+                "SELECT COUNT(*) AS cnt FROM subscription_items "
+                "WHERE subscription_id = ? AND cancelled_at IS NULL",
                 (target_id,),
             ).fetchone()
             item_count = int(count_row["cnt"] or 0) if count_row is not None else 0
@@ -1059,6 +1115,44 @@ class SubscriptionService:
                 },
             )
             subscription.status = normalized
+            subscription.updated_at = now
+            return subscription
+
+    def set_subscription_display_name(
+        self, subscription_id: int, display_name: str | None, *, actor: Any = None
+    ) -> Subscription | None:
+        """设置 / 清除订阅主体备注（display_name）；空值写 NULL，不存在返回 None。"""
+        try:
+            target_id = int(subscription_id)
+        except (TypeError, ValueError):
+            return None
+        normalized = str(display_name or "").strip() or None
+        now = now_iso()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM subscriptions WHERE id = ?", (target_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            subscription = Subscription.from_row(row)
+            before_name = subscription.display_name
+            conn.execute(
+                "UPDATE subscriptions SET display_name = ?, updated_at = ? WHERE id = ?",
+                (normalized, now, target_id),
+            )
+            audit.record(
+                conn,
+                action=audit.ACTION_RENAME,
+                actor_umo=_actor_value(actor, "umo"),
+                actor_id=_actor_value(actor, "sender_id"),
+                target=f"sub:{target_id}",
+                detail={
+                    "subscription_id": target_id,
+                    "before": {"display_name": before_name},
+                    "after": {"display_name": normalized},
+                },
+            )
+            subscription.display_name = normalized
             subscription.updated_at = now
             return subscription
 
@@ -1113,7 +1207,7 @@ class SubscriptionService:
         self, item_ids: list[int], time_hhmm: str, *, actor: Any = None
     ) -> tuple[int, list[int]]:
         """批量修改推送时间（HH:MM），逐项写审计；返回 (更新数, 缺失 ids)。"""
-        normalized = _normalize_time_hhmm(time_hhmm)
+        normalized = normalize_time_hhmm(time_hhmm)
         if normalized is None:
             raise SubscriptionDenied("时间格式应为 HH:MM")
         updated = 0
@@ -1171,11 +1265,12 @@ class SubscriptionService:
                 result = all_fn()
                 if isinstance(result, (list, tuple)):
                     return list(result)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"[推送中心][subscription] 读取内容源列表失败: {exc}")
         try:
             return list(registry)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][subscription] 遍历内容源注册表失败: {exc}")
             return []
 
     def _match_provider(self, token: str) -> Any:
@@ -1196,7 +1291,7 @@ class SubscriptionService:
                 return provider
         return None
 
-    def parse_direct(self, text: str, *, actor: Any = None) -> tuple[Draft | None, str]:
+    def parse_direct(self, text: str) -> tuple[Draft | None, str]:
         tokens = str(text or "").strip().split()
         if not tokens:
             return None, "未找到内容源，请改用交互式订阅：/订阅"
@@ -1206,7 +1301,7 @@ class SubscriptionService:
         rest = tokens[1:]
         time_hhmm: str | None = None
         if rest:
-            matched_time = _normalize_time_hhmm(rest[-1])
+            matched_time = normalize_time_hhmm(rest[-1])
             if matched_time is not None:
                 time_hhmm = matched_time
                 rest = rest[:-1]
@@ -1246,19 +1341,17 @@ class SubscriptionService:
                         matched_option if matched_option is not None else token
                     )
                 elif spec_type == "bool":
-                    lowered = token.strip().lower()
-                    if lowered in _TRUE_TOKENS:
-                        parsed[spec.name] = True
-                    elif lowered in _FALSE_TOKENS:
-                        parsed[spec.name] = False
-                    else:
+                    bool_value = parse_bool_token(token)
+                    if bool_value is None:
                         raise SubscriptionDenied(
-                            f"{spec.label}：无法识别“{token}”（请输入 y/n）"
+                            f"{spec.label}：无法识别“{token}”（请输入 y/n 或 on/off）"
                         )
+                    parsed[spec.name] = bool_value
                 else:
                     parsed[spec.name] = token
             normalized, _ = normalize_params(provider, parsed)
         except Exception as exc:
+            logger.debug(f"[推送中心][subscription] 直达参数解析失败: {exc}")
             return None, f"参数解析失败：{exc}，请改用交互式订阅：/订阅"
 
         schedule = getattr(provider, "default_schedule", None)
@@ -1384,35 +1477,32 @@ def query_allowed(
     self_subscribed = False
     private_subscribed = False
     if requires_subscription and provider_enabled:
+        base = (
+            "SELECT 1 FROM subscription_items i "
+            "JOIN subscriptions s ON s.id = i.subscription_id "
+            f"WHERE {_ACTIVE_SUBSCRIPTION_SQL} "
+            f"AND i.provider_id = ? AND {_ACTIVE_ITEM_SQL} "
+        )
         if actor.scope == "group":
-            base = (
-                "SELECT 1 FROM subscription_items i "
-                "JOIN subscriptions s ON s.id = i.subscription_id "
-                "WHERE s.status = 'active' AND s.scope = 'group' AND s.umo = ? "
-                "AND i.provider_id = ? AND i.enabled = 1 "
-                "AND i.frequency <> 'off' AND i.cancelled_at IS NULL "
-            )
             group_subscribed = _exists(
                 conn,
-                base + "AND i.visibility = 'group' LIMIT 1",
-                (actor.umo, provider_id),
+                base + "AND s.scope = 'group' AND s.umo = ? "
+                "AND i.visibility = 'group' LIMIT 1",
+                (provider_id, actor.umo),
             )
             if actor.sender_id:
                 self_subscribed = _exists(
                     conn,
-                    base + "AND i.visibility = 'self_only' "
+                    base + "AND s.scope = 'group' AND s.umo = ? "
+                    "AND i.visibility = 'self_only' "
                     "AND i.owner_sender_id = ? LIMIT 1",
-                    (actor.umo, provider_id, actor.sender_id),
+                    (provider_id, actor.umo, actor.sender_id),
                 )
         elif actor.scope == "private":
             private_subscribed = _exists(
                 conn,
-                "SELECT 1 FROM subscription_items i "
-                "JOIN subscriptions s ON s.id = i.subscription_id "
-                "WHERE s.status = 'active' AND s.scope = 'private' AND s.umo = ? "
-                "AND i.provider_id = ? AND i.enabled = 1 "
-                "AND i.frequency <> 'off' AND i.cancelled_at IS NULL LIMIT 1",
-                (actor.umo, provider_id),
+                base + "AND s.scope = 'private' AND s.umo = ? LIMIT 1",
+                (provider_id, actor.umo),
             )
     return check_query_allowed(
         actor,
@@ -1438,15 +1528,14 @@ def _item_params(row: Any) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def active_items_for_actor(
-    conn: Any, actor: Any, provider_id: str
-) -> list[dict]:
+def active_items_for_actor(conn: Any, actor: Any, provider_id: str) -> list[dict]:
     """查询当前会话 / 发送人对指定 provider 的生效订阅项（只读）。
 
-    生效条件与可见性规则与 query_allowed 一致：subscriptions.status='active'、
-    subscription_items.enabled=1、frequency <> 'off'、cancelled_at IS NULL；
-    群聊可为群级 visibility='group' 或本人 visibility='self_only' 项，私聊按
-    s.scope='private' AND s.umo=actor.umo 匹配。排序：本人 self_only 优先，其次 id ASC。
+    生产调用方：providers/oil_price 的查询上下文（此外亦供测试直接校验查询口径，
+    保留为公开接口）。生效条件与可见性规则与 query_allowed 共用同一组 SQL 常量：
+    subscriptions.status='active'、subscription_items.enabled=1、frequency <> 'off'、
+    cancelled_at IS NULL；群聊可为群级 visibility='group' 或本人 visibility='self_only' 项，
+    私聊按 s.scope='private' AND s.umo=actor.umo 匹配。排序：本人 self_only 优先，其次 id ASC。
     """
     if conn is None or actor is None:
         return []
@@ -1462,9 +1551,8 @@ def active_items_for_actor(
         "i.frequency AS frequency, i.params_json AS params_json "
         "FROM subscription_items i "
         "JOIN subscriptions s ON s.id = i.subscription_id "
-        "WHERE s.status = 'active' AND s.umo = ? AND s.scope = ? "
-        "AND i.provider_id = ? AND i.enabled = 1 "
-        "AND i.frequency <> 'off' AND i.cancelled_at IS NULL "
+        f"WHERE {_ACTIVE_SUBSCRIPTION_SQL} AND s.umo = ? AND s.scope = ? "
+        f"AND i.provider_id = ? AND {_ACTIVE_ITEM_SQL} "
         "AND (i.visibility = 'group' "
         "OR (i.visibility = 'self_only' AND i.owner_sender_id = ?)) "
         "ORDER BY CASE WHEN i.visibility = 'self_only' THEN 0 ELSE 1 END, i.id ASC"

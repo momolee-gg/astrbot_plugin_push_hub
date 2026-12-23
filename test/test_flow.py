@@ -1102,9 +1102,7 @@ class SourceStepSubscribedMarkerTest(FlowTestBase):
         ev0 = make_event("/订阅")
         await flow.start_subscribe(ev0)
         buttons = event_buttons(ev0)
-        src_button = next(
-            b for b in buttons if b["data"] == {"s": "src", "v": "demo"}
-        )
+        src_button = next(b for b in buttons if b["data"] == {"s": "src", "v": "demo"})
         self.assertIn("已订阅 1 项", src_button["label"])
         # 只标注、不禁用：保持默认按钮样式与原有按钮数据
         self.assertEqual(src_button["style"], "default")
@@ -1165,14 +1163,14 @@ class OilWizardButtonTest(FlowTestBase):
         params.update(overrides)
         return params
 
-    def _add_oil_item(self, *, frequency="daily", weekdays=None, time_hhmm="09:00", **param_overrides):
+    def _add_oil_item(
+        self, *, frequency="daily", weekdays=None, time_hhmm="09:00", **param_overrides
+    ):
         provider = self.registry.get("oil_price")
         params, params_key = normalize_params(
             provider, self._oil_item_params(**param_overrides)
         )
-        subscription = self.service.ensure_subscription(
-            umo=PRIVATE_UMO, created_by="ou_1"
-        )
+        subscription = self.service.ensure_subscription(umo=PRIVATE_UMO, created_by="ou_1")
         item = SubscriptionItem(
             provider_id="oil_price",
             params=params,
@@ -1236,9 +1234,7 @@ class OilWizardButtonTest(FlowTestBase):
         )
         self.assertEqual(kind_buttons[0]["style"], "success")
         controls = {
-            b["label"]: b["data"]
-            for b in event_buttons(ev)
-            if "c" in (b["data"] or {})
+            b["label"]: b["data"] for b in event_buttons(ev) if "c" in (b["data"] or {})
         }
         self.assertEqual(controls["✅ 完成"], {"s": "kind", "c": "ok"})
         self.assertEqual(controls["🧹 清空"], {"s": "kind", "c": "clear"})
@@ -1272,8 +1268,7 @@ class OilWizardButtonTest(FlowTestBase):
         group_buttons = [
             b
             for b in buttons
-            if (b["data"] or {}).get("s") == "province"
-            and "v" in (b["data"] or {})
+            if (b["data"] or {}).get("s") == "province" and "v" in (b["data"] or {})
         ]
         self.assertEqual(
             [b["label"] for b in group_buttons],
@@ -1299,10 +1294,7 @@ class OilWizardButtonTest(FlowTestBase):
         bad = await self.click(flow, {"s": "province", "v": "__group__:不存在"})
         self.assertIn("无效", chain_text(bad.sent[-1]))
         self.assertTrue(
-            any(
-                (b["data"] or {}).get("v") == "__group__:华东"
-                for b in event_buttons(bad)
-            )
+            any((b["data"] or {}).get("v") == "__group__:华东" for b in event_buttons(bad))
         )
 
         # 第一屏「上一步」回到播报类型
@@ -1320,8 +1312,7 @@ class OilWizardButtonTest(FlowTestBase):
         province_buttons = [
             b
             for b in event_buttons(second)
-            if (b["data"] or {}).get("s") == "province"
-            and "v" in (b["data"] or {})
+            if (b["data"] or {}).get("s") == "province" and "v" in (b["data"] or {})
         ]
         self.assertEqual(
             [b["label"] for b in province_buttons],
@@ -1331,13 +1322,9 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertEqual(province_buttons[2]["style"], "default")
         second_rows = chain_button_rows(second.sent[-1])
         self.assertEqual([len(row) for row in second_rows[:-1]], [2, 2, 2, 1])
-        self.assertEqual(
-            second_rows[-1], ["✅ 完成", "🧹 清空", "返回大区", "取消"]
-        )
+        self.assertEqual(second_rows[-1], ["✅ 完成", "🧹 清空", "返回大区", "取消"])
         controls = {
-            b["label"]: b["data"]
-            for b in event_buttons(second)
-            if "c" in (b["data"] or {})
+            b["label"]: b["data"] for b in event_buttons(second) if "c" in (b["data"] or {})
         }
         self.assertEqual(controls["返回大区"], {"s": "province", "c": "back_group"})
         self.assertEqual(controls["✅ 完成"], {"s": "province", "c": "ok"})
@@ -1353,8 +1340,7 @@ class OilWizardButtonTest(FlowTestBase):
         picked_buttons = [
             b
             for b in event_buttons(picked)
-            if (b["data"] or {}).get("s") == "province"
-            and "v" in (b["data"] or {})
+            if (b["data"] or {}).get("s") == "province" and "v" in (b["data"] or {})
         ]
         self.assertEqual(picked_buttons[2]["label"], "✅ 浙江")
         self.assertEqual(picked_buttons[2]["style"], "success")
@@ -1365,10 +1351,7 @@ class OilWizardButtonTest(FlowTestBase):
         draft = load_draft(self.db, PRIVATE_UMO, "ou_1")
         self.assertEqual(draft.ui_state.get("group"), "华东")
         self.assertTrue(
-            any(
-                (b["data"] or {}).get("v") == "上海"
-                for b in event_buttons(cleared)
-            )
+            any((b["data"] or {}).get("v") == "上海" for b in event_buttons(cleared))
         )
 
         # 重新选江苏、浙江后返回大区：pending 保留，大区按钮显示已选数量
@@ -1397,8 +1380,7 @@ class OilWizardButtonTest(FlowTestBase):
         fuel_labels = [
             b["label"]
             for b in event_buttons(done)
-            if (b["data"] or {}).get("s") == "fuels"
-            and "v" in (b["data"] or {})
+            if (b["data"] or {}).get("s") == "fuels" and "v" in (b["data"] or {})
         ]
         self.assertEqual(fuel_labels, ["✅ 92", "✅ 95", "✅ 98", "0"])
         draft = load_draft(self.db, PRIVATE_UMO, "ou_1")
@@ -1479,12 +1461,8 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertNotIn("expand", province_step.meta)
         self.assertEqual(flow._match_option(province_step, "浙江省"), "浙江")
         self.assertEqual(flow._match_option(province_step, "北京市"), "北京")
-        self.assertEqual(
-            flow._match_option(province_step, "内蒙古自治区"), "内蒙古"
-        )
-        self.assertEqual(
-            flow._match_option(province_step, "广西壮族自治区"), "广西"
-        )
+        self.assertEqual(flow._match_option(province_step, "内蒙古自治区"), "内蒙古")
+        self.assertEqual(flow._match_option(province_step, "广西壮族自治区"), "广西")
         self.assertIsNone(flow._match_option(province_step, "浙"))
         self.assertIsNone(flow._match_option(province_step, "浙江省市"))
         ambiguous = Step(
@@ -1648,9 +1626,7 @@ class OilWizardButtonTest(FlowTestBase):
         row = self.item_rows()[0]
         self.assertEqual(row["id"], item.id)
         self.assertEqual(json.loads(row["params_json"])["province"], ["浙江"])
-        self.assertEqual(
-            json.loads(row["params_json"])["kind"], ["regular", "official"]
-        )
+        self.assertEqual(json.loads(row["params_json"])["kind"], ["regular", "official"])
 
         # modify 的步骤声明同样是多选（列表默认值）
         modify_steps = build_param_steps(
@@ -1663,7 +1639,7 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertEqual(by_key["kind"].default, ["regular"])
         self.assertEqual(by_key["province"].default, ["江苏"])
 
-    async def test_oil_confirm_preview_duplicate_and_quota_warning(self):
+    async def test_oil_confirm_preview_duplicate_and_limit_warning(self):
         flow = self._oil_flow("text")
         provider = self.registry.get("oil_price")
         self._add_oil_item()
@@ -1799,8 +1775,7 @@ class OilWizardButtonTest(FlowTestBase):
         province_buttons = [
             b
             for b in event_buttons(second)
-            if (b["data"] or {}).get("s") == "province"
-            and "v" in (b["data"] or {})
+            if (b["data"] or {}).get("s") == "province" and "v" in (b["data"] or {})
         ]
         self.assertEqual(
             [b["label"] for b in province_buttons],
@@ -1869,6 +1844,206 @@ class OilWizardButtonTest(FlowTestBase):
         await self.finish_task(task)
 
 
+class KernelProviderContractTest(FlowTestBase):
+    def _contract_flow(self):
+        return self.make_flow(
+            hub={"ui_mode": "text"},
+            config={"providers": {"demo": {}, "oil_price": {"app_key": "k"}}},
+        )
+
+    def test_trigger_metadata_drives_frequency_and_schedule_steps(self):
+        from astrbot_plugin_push_hub.hub.models import ParamSpec
+
+        class TriggeredProvider:
+            id = "triggered"
+            name = "触发测试"
+            events = ["evt"]
+            params = [
+                ParamSpec(
+                    name="mode",
+                    label="模式",
+                    type="multiselect",
+                    options=[
+                        {"label": "定时", "value": "timed"},
+                        {"label": "事件", "value": "evt", "trigger": "event"},
+                    ],
+                    default=["timed"],
+                )
+            ]
+
+        provider = TriggeredProvider()
+        flow = SubscriptionFlow()
+        self.assertTrue(flow._has_trigger_meta(provider))
+        self.assertEqual(
+            [o["value"] for o in flow._frequency_options(provider)],
+            ["daily", "weekly"],
+        )
+        timed = Draft(
+            flow_type="subscribe",
+            provider_id="triggered",
+            params={"mode": ["timed"]},
+        )
+        self.assertFalse(flow._is_event_only(provider, timed.params))
+        self.assertEqual(
+            [s.key for s in flow.schedule_steps(provider, timed)], ["freq", "time"]
+        )
+        mixed = Draft(
+            flow_type="subscribe",
+            provider_id="triggered",
+            params={"mode": ["timed", "evt"]},
+        )
+        self.assertFalse(flow._is_event_only(provider, mixed.params))
+        self.assertEqual(
+            [s.key for s in flow.schedule_steps(provider, mixed)], ["freq", "time"]
+        )
+        evt_only = Draft(
+            flow_type="subscribe",
+            provider_id="triggered",
+            params={"mode": ["evt"]},
+        )
+        self.assertTrue(flow._is_event_only(provider, evt_only.params))
+        self.assertEqual(flow.schedule_steps(provider, evt_only), [])
+        # 空选择 / 缺失回退默认值（默认值为定时）
+        fallback = Draft(
+            flow_type="subscribe", provider_id="triggered", params={"mode": []}
+        )
+        self.assertFalse(flow._is_event_only(provider, fallback.params))
+        self.assertEqual(
+            [s.key for s in flow.schedule_steps(provider, fallback)], ["freq", "time"]
+        )
+
+        # 显式 trigger: schedule 也属于带 trigger 元数据（频率同样只给每天/每周）
+        class ScheduleOnlyProvider:
+            id = "sched"
+            name = "定时测试"
+            events = ["evt"]
+            params = [
+                ParamSpec(
+                    name="mode",
+                    label="模式",
+                    type="select",
+                    options=[{"label": "定时", "value": "timed", "trigger": "schedule"}],
+                    default="timed",
+                )
+            ]
+
+        schedule_provider = ScheduleOnlyProvider()
+        self.assertTrue(flow._has_trigger_meta(schedule_provider))
+        self.assertEqual(
+            [o["value"] for o in flow._frequency_options(schedule_provider)],
+            ["daily", "weekly"],
+        )
+        self.assertFalse(flow._is_event_only(schedule_provider, {"mode": "timed"}))
+
+    def test_no_trigger_metadata_keeps_demo_behavior(self):
+        flow = self._contract_flow()
+        demo = self.registry.get("demo")
+        self.assertFalse(flow._has_trigger_meta(demo))
+        self.assertEqual(
+            [o["value"] for o in flow._frequency_options(demo)],
+            ["daily", "weekly", "off"],
+        )
+        draft = Draft(
+            flow_type="subscribe",
+            provider_id="demo",
+            params={"topics": ["公告"], "detail": True},
+        )
+        self.assertFalse(flow._is_event_only(demo, draft.params))
+        self.assertEqual(
+            [s.key for s in flow.schedule_steps(demo, draft)], ["freq", "time"]
+        )
+
+    def test_variant_summary_hook_outputs_match_legacy_and_fallback(self):
+        flow = self._contract_flow()
+        oil = self.registry.get("oil_price")
+        self.assertEqual(
+            flow._variant_summary_text(
+                oil, {"kind": "regular", "province": "江苏"}, "daily", [], "08:30"
+            ),
+            "· 油价播报｜江苏｜每天 08:30",
+        )
+        self.assertEqual(
+            flow._variant_summary_text(
+                oil, {"kind": "official", "province": "江苏"}, "event", [], "09:00"
+            ),
+            "· 调价公告｜事件触发（公告发布时推送）",
+        )
+        self.assertEqual(
+            flow._variant_summary_text(
+                oil, {"kind": "monthly", "province": "江苏"}, "daily", [], "09:00"
+            ),
+            "· 月度走势｜江苏｜每月 1 日 09:00",
+        )
+        # 钩子返回 None（无 kind）时回退括号通用摘要
+        self.assertEqual(
+            flow._variant_summary_text(oil, {}, "daily", [], "09:00"),
+            "· 油价｜每天 09:00",
+        )
+        demo = self.registry.get("demo")
+        self.assertEqual(
+            flow._variant_summary_text(
+                demo, {"topics": ["公告"], "detail": True}, "daily", [], "09:00"
+            ),
+            "· 测试订阅源｜主题：公告 ｜ 包含详情：是｜每天 09:00",
+        )
+
+    def test_match_option_uses_provider_hook_and_keeps_ambiguity_guard(self):
+        flow = self._contract_flow()
+        provider = self.registry.get("oil_price")
+        steps = build_param_steps(provider, Draft(provider_id="oil_price"))
+        province_step = next(step for step in steps if step.key == "province")
+        self.assertEqual(province_step.meta.get("provider_id"), "oil_price")
+        self.assertEqual(flow._match_option(province_step, "浙江省"), "浙江")
+        self.assertEqual(flow._match_option(province_step, "北京市"), "北京")
+        self.assertEqual(flow._match_option(province_step, "内蒙古自治区"), "内蒙古")
+        self.assertEqual(flow._match_option(province_step, "广西壮族自治区"), "广西")
+        self.assertIsNone(flow._match_option(province_step, "浙"))
+        self.assertIsNone(flow._match_option(province_step, "浙江省市"))
+        # 无 provider 元数据的步骤不应用钩子，只做原文精确匹配
+        no_meta = Step(
+            key="p", prompt="p", kind="select", options=list(province_step.options)
+        )
+        self.assertIsNone(flow._match_option(no_meta, "浙江省"))
+        self.assertEqual(flow._match_option(no_meta, "浙江"), "浙江")
+        # 歧义时不猜测
+        ambiguous = Step(
+            key="p",
+            prompt="p",
+            kind="select",
+            options=[
+                {"label": "北京", "value": "北京"},
+                {"label": "北京", "value": "京"},
+            ],
+        )
+        self.assertIsNone(flow._match_option(ambiguous, "北京市"))
+
+    def test_kernel_source_has_no_oil_domain_terms(self):
+        from pathlib import Path
+
+        source = (Path(__file__).resolve().parent.parent / "hub" / "flow.py").read_text(
+            encoding="utf-8"
+        )
+        for token in (
+            "油价",
+            "调价",
+            "公告发布时",
+            "每月 1 日",
+            "特别行政区",
+            "维吾尔自治区",
+            "壮族自治区",
+            "回族自治区",
+            "自治区",
+            '"省"',
+            '"市"',
+            "province",
+            "regular",
+            "monthly",
+            "official",
+            '"kind"',
+        ):
+            self.assertNotIn(token, source, token)
+
+
 class GenericMultiselectAndTimeTest(FlowTestBase):
     async def test_multiselect_all_and_weekday_shortcuts_text(self):
         flow = self.make_flow(hub={"ui_mode": "text"})
@@ -1918,8 +2093,7 @@ class GenericMultiselectAndTimeTest(FlowTestBase):
         topic_buttons = [
             b
             for b in event_buttons(ev)
-            if (b["data"] or {}).get("s") == "topics"
-            and "v" in (b["data"] or {})
+            if (b["data"] or {}).get("s") == "topics" and "v" in (b["data"] or {})
         ]
         self.assertEqual(
             [b["label"] for b in topic_buttons],
@@ -2007,9 +2181,7 @@ class GenericMultiselectAndTimeTest(FlowTestBase):
 
         text_draft = Draft(mode="text", frequency="daily", time_hhmm="08:30")
         text_step = next(
-            step
-            for step in flow.schedule_steps(provider, text_draft)
-            if step.key == "time"
+            step for step in flow.schedule_steps(provider, text_draft) if step.key == "time"
         )
         self.assertEqual(text_step.options, [])
         self.assertEqual(text_step.default, "08:30")
@@ -2068,9 +2240,7 @@ def _fake_card_modules(card_calls):
     """
 
     def build_button_card(components, message_type):
-        card_calls.append(
-            {"components": list(components), "message_type": message_type}
-        )
+        card_calls.append({"components": list(components), "message_type": message_type})
         return {
             "schema": "2.0",
             "config": {"width_mode": "fill"},
@@ -2126,9 +2296,7 @@ def _fake_card_modules(card_calls):
             return self
 
         def build(self):
-            return types.SimpleNamespace(
-                request_body=getattr(self, "_request_body", None)
-            )
+            return types.SimpleNamespace(request_body=getattr(self, "_request_body", None))
 
     class CreateCardRequest:
         @staticmethod
@@ -2238,9 +2406,7 @@ def _fake_card_modules(card_calls):
     im_v1.CreateMessageRequestBody = CreateMessageRequestBody
     modules = {
         "astrbot.core.platform": types.ModuleType("astrbot.core.platform"),
-        "astrbot.core.platform.sources": types.ModuleType(
-            "astrbot.core.platform.sources"
-        ),
+        "astrbot.core.platform.sources": types.ModuleType("astrbot.core.platform.sources"),
         "astrbot.core.platform.sources.lark": types.ModuleType(
             "astrbot.core.platform.sources.lark"
         ),
@@ -2286,11 +2452,7 @@ class _FakeCardKitApi:
         if self.create_outcome is not None:
             return self.create_outcome
         self._counter += 1
-        card_id = (
-            self._card_ids.pop(0)
-            if self._card_ids
-            else f"card_auto_{self._counter}"
-        )
+        card_id = self._card_ids.pop(0) if self._card_ids else f"card_auto_{self._counter}"
         return _ok_response(card_id=card_id)
 
     async def aupdate(self, request):
@@ -2319,9 +2481,7 @@ class _FakeImMessageApi:
             return self.outcome
         self._counter += 1
         message_id = (
-            self._message_ids.pop(0)
-            if self._message_ids
-            else f"om_auto_{self._counter}"
+            self._message_ids.pop(0) if self._message_ids else f"om_auto_{self._counter}"
         )
         return _ok_response(message_id=message_id)
 
@@ -2391,14 +2551,10 @@ def _lark_card_event(
     message_type="FriendMessage",
 ):
     ev = make_event("", umo=umo, sender_id=sender_id, platform=platform)
-    ev.set_button_interaction(
-        ButtonInteraction(data=data, interaction_id=interaction_id)
-    )
+    ev.set_button_interaction(ButtonInteraction(data=data, interaction_id=interaction_id))
     if bot is not None:
         ev.bot = bot
-    ev.message_obj = types.SimpleNamespace(
-        type=types.SimpleNamespace(value=message_type)
-    )
+    ev.message_obj = types.SimpleNamespace(type=types.SimpleNamespace(value=message_type))
     return ev
 
 
@@ -2486,13 +2642,9 @@ class CardInPlaceUpdateTest(FlowTestBase):
         _attach_bot(ev0, bot, message_type="FriendMessage")
         with mock.patch.dict(sys.modules, modules):
             await flow.start_subscribe(ev0)
-            ev1 = _lark_card_event(
-                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
-            )
+            ev1 = _lark_card_event({"s": "src", "v": "demo"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev1)
-            ev2 = _lark_card_event(
-                {"s": "topics", "c": "ok"}, self.next_iid(), bot=bot
-            )
+            ev2 = _lark_card_event({"s": "topics", "c": "ok"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev2)
 
         # 后续步骤只走 CardKit 更新：不建新卡、不发新消息、不读原消息
@@ -2519,9 +2671,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
         self.assertEqual(second.card_id, "card_first")
         self.assertEqual(second.request_body.sequence, 2)
         self.assertTrue(second.request_body.uuid)
-        self.assertNotEqual(
-            second.request_body.uuid, first.request_body.uuid
-        )
+        self.assertNotEqual(second.request_body.uuid, first.request_body.uuid)
         self.assertIsInstance(card_calls[2]["components"][0], Plain)
         self.assertIn("包含详情", card_calls[2]["components"][0].text)
 
@@ -2578,9 +2728,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
                 api = _FakeCardKitApi(create_outcome=create_outcome)
                 im_api = _FakeImMessageApi(outcome=send_outcome)
                 ev0 = make_event("/订阅")
-                _attach_bot(
-                    ev0, _fake_bot(api, im_api), message_type="FriendMessage"
-                )
+                _attach_bot(ev0, _fake_bot(api, im_api), message_type="FriendMessage")
                 with mock.patch.dict(sys.modules, modules):
                     await flow.start_subscribe(ev0)
                 self.assertEqual(len(api.create_calls), 1)
@@ -2611,9 +2759,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
 
             # 更新失败（返回 success=False）→ 自己发新卡，不退回 event.send
             api.update_outcome = _fail_response()
-            ev1 = _lark_card_event(
-                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
-            )
+            ev1 = _lark_card_event({"s": "src", "v": "demo"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev1)
             self.assertEqual(len(api.calls), 1)
             self.assertEqual(api.calls[0].card_id, "card_first")
@@ -2628,9 +2774,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
             # 更新抛异常且新卡也发不出去 → 回退 event.send，流程继续
             api.update_outcome = RuntimeError("update down")
             api.create_outcome = _fail_response()
-            ev2 = _lark_card_event(
-                {"s": "topics", "c": "ok"}, self.next_iid(), bot=bot
-            )
+            ev2 = _lark_card_event({"s": "topics", "c": "ok"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev2)
             self.assertEqual(len(api.calls), 2)
             self.assertEqual(api.calls[1].card_id, "card_second")
@@ -2654,9 +2798,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
         # 1) 非 lark 平台：即使带 bot 也不建卡/更新，完全走 event.send
         flow = self.make_flow(hub={"ui_mode": "auto"})
         umo = "telegram:FriendMessage:tg_1"
-        ev0 = make_event(
-            "/订阅", umo=umo, sender_id="tg_1", platform="telegram"
-        )
+        ev0 = make_event("/订阅", umo=umo, sender_id="tg_1", platform="telegram")
         _attach_bot(ev0, bot, message_type="FriendMessage")
         ev1 = _lark_card_event(
             {"s": "src", "v": "demo"},
@@ -2755,9 +2897,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
         _attach_bot(ev0, bot, message_type="FriendMessage")
         with mock.patch.dict(sys.modules, modules):
             await flow.start_subscribe(ev0)
-            ev = _lark_card_event(
-                {"s": "src", "c": "quit"}, self.next_iid(), bot=bot
-            )
+            ev = _lark_card_event({"s": "src", "c": "quit"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev)
 
         # 结果消息照常发出，原卡片被原位更新为结束态且去掉按钮
@@ -2786,18 +2926,14 @@ class CardInPlaceUpdateTest(FlowTestBase):
         modules = _fake_card_modules(card_calls)
         for outcome in (_fail_response(), RuntimeError("cardkit down")):
             flow = self.make_flow(hub={"ui_mode": "auto"})
-            api = _FakeCardKitApi(
-                update_outcome=outcome, card_ids=[f"card_{id(outcome)}"]
-            )
+            api = _FakeCardKitApi(update_outcome=outcome, card_ids=[f"card_{id(outcome)}"])
             im_api = _FakeImMessageApi(message_ids=[f"om_{id(outcome)}"])
             bot = _fake_bot(api, im_api)
             ev0 = make_event("/订阅")
             _attach_bot(ev0, bot, message_type="FriendMessage")
             with mock.patch.dict(sys.modules, modules):
                 await flow.start_subscribe(ev0)
-                ev = _lark_card_event(
-                    {"s": "src", "c": "quit"}, self.next_iid(), bot=bot
-                )
+                ev = _lark_card_event({"s": "src", "c": "quit"}, self.next_iid(), bot=bot)
                 await flow.handle_button(ev)
             # 收尾更新失败/抛异常：结果消息不受影响
             self.assertEqual(len(ev.sent), 1)
@@ -2811,8 +2947,8 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
         self,
     ):
         flow = self.make_flow(hub={"ui_mode": "auto"})
-        api = _FakeCardKitApi(card_ids=["card_debounce"])
-        im_api = _FakeImMessageApi(message_ids=["om_debounce"])
+        api = _FakeCardKitApi(card_ids=["card_debounce", "card_debounce_new"])
+        im_api = _FakeImMessageApi(message_ids=["om_debounce", "om_debounce_new"])
         card_calls = []
         modules = _fake_card_modules(card_calls)
         bot = _fake_bot(api, im_api)
@@ -2829,9 +2965,7 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
             self.assertEqual(step_click.sent, [])
 
             # 第一下点选「活动」：正常处理并原位刷新
-            first = _lark_card_event(
-                {"s": "topics", "v": "活动"}, self.next_iid(), bot=bot
-            )
+            first = _lark_card_event({"s": "topics", "v": "活动"}, self.next_iid(), bot=bot)
             await flow.handle_button(first)
             self.assertEqual(len(api.calls), 2)
             self.assertEqual(first.sent, [])
@@ -2839,9 +2973,7 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
             rows_before = self.draft_rows()
 
             # 1.2 秒内重复点击同一按钮：直接忽略，不刷新、不发消息、草稿不变
-            dup = _lark_card_event(
-                {"s": "topics", "v": "活动"}, self.next_iid(), bot=bot
-            )
+            dup = _lark_card_event({"s": "topics", "v": "活动"}, self.next_iid(), bot=bot)
             await flow.handle_button(dup)
             self.assertEqual(len(api.calls), 2)
             self.assertEqual(len(card_calls), 3)
@@ -2851,23 +2983,86 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
             self.assertEqual(self.draft_rows(), rows_before)
 
             # 不同按钮在窗口内连续点击：都正常处理（取消「公告」）
-            other = _lark_card_event(
-                {"s": "topics", "v": "公告"}, self.next_iid(), bot=bot
-            )
+            other = _lark_card_event({"s": "topics", "v": "公告"}, self.next_iid(), bot=bot)
             await flow.handle_button(other)
             self.assertEqual(len(api.calls), 3)
             self.assertEqual(other.sent, [])
             self.assertIn("已选（2 项）", card_calls[-1]["components"][0].text)
 
             # 超过去重窗口后再次点击「活动」：正常处理（取消已选的活动）
+            # 原卡已原位更新 3 次达到上限，第 4 次改为新建卡片发送
             _expire_click_debounce(flow)
-            later = _lark_card_event(
-                {"s": "topics", "v": "活动"}, self.next_iid(), bot=bot
-            )
+            later = _lark_card_event({"s": "topics", "v": "活动"}, self.next_iid(), bot=bot)
             await flow.handle_button(later)
-            self.assertEqual(len(api.calls), 4)
+            self.assertEqual(len(api.calls), 3)
+            self.assertEqual(len(api.create_calls), 2)
+            self.assertEqual(len(im_api.calls), 2)
             self.assertEqual(later.sent, [])
             self.assertIn("已选（1 项）", card_calls[-1]["components"][0].text)
+            draft = load_draft(self.db, PRIVATE_UMO, "ou_1")
+            self.assertEqual(draft.ui_state.get("card_id"), "card_debounce_new")
+        delete_draft(self.db, PRIVATE_UMO, "ou_1")
+
+    async def test_fourth_click_after_card_update_cap_creates_new_card(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        api = _FakeCardKitApi(card_ids=["card_cap_1", "card_cap_2"])
+        im_api = _FakeImMessageApi(message_ids=["om_cap_1", "om_cap_2"])
+        card_calls = []
+        modules = _fake_card_modules(card_calls)
+        bot = _fake_bot(api, im_api)
+        ev0 = make_event("/订阅")
+        _attach_bot(ev0, bot, message_type="FriendMessage")
+        with mock.patch.dict(sys.modules, modules):
+            await flow.start_subscribe(ev0)
+            # 第 1 次更新：进入主题步骤（原卡 card_cap_1）
+            step_click = _lark_card_event(
+                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
+            )
+            await flow.handle_button(step_click)
+            self.assertEqual(step_click.sent, [])
+            self.assertEqual(len(api.calls), 1)
+            self.assertEqual(api.calls[-1].card_id, "card_cap_1")
+
+            # 第 2、3 次更新：同一张卡累计原位更新达到上限 3 次
+            for value in ("活动", "公告"):
+                _expire_click_debounce(flow)
+                click = _lark_card_event(
+                    {"s": "topics", "v": value}, self.next_iid(), bot=bot
+                )
+                await flow.handle_button(click)
+                self.assertEqual(click.sent, [])
+            self.assertEqual(len(api.calls), 3)
+            self.assertEqual([call.request_body.sequence for call in api.calls], [1, 2, 3])
+            self.assertTrue(all(c.card_id == "card_cap_1" for c in api.calls))
+            self.assertEqual(len(api.create_calls), 1)
+            self.assertEqual(len(im_api.calls), 1)
+
+            # 第 4 次点击：达到上限后不再原位更新，改为新建卡片发送
+            _expire_click_debounce(flow)
+            fourth = _lark_card_event(
+                {"s": "topics", "v": "活动"}, self.next_iid(), bot=bot
+            )
+            await flow.handle_button(fourth)
+            self.assertEqual(fourth.sent, [])
+            self.assertEqual(len(api.calls), 3)
+            self.assertEqual(len(api.create_calls), 2)
+            self.assertEqual(len(im_api.calls), 2)
+            self.assertEqual(
+                json.loads(im_api.calls[-1].request_body.content),
+                {"type": "card", "data": {"card_id": "card_cap_2"}},
+            )
+            self.assertIn("已选（1 项）", card_calls[-1]["components"][0].text)
+            draft = load_draft(self.db, PRIVATE_UMO, "ou_1")
+            self.assertEqual(draft.ui_state.get("card_id"), "card_cap_2")
+
+            # 新卡片的原位更新计数从 0 重新开始
+            _expire_click_debounce(flow)
+            fifth = _lark_card_event({"s": "topics", "v": "公告"}, self.next_iid(), bot=bot)
+            await flow.handle_button(fifth)
+            self.assertEqual(fifth.sent, [])
+            self.assertEqual(len(api.calls), 4)
+            self.assertEqual(api.calls[-1].card_id, "card_cap_2")
+            self.assertEqual(api.calls[-1].request_body.sequence, 1)
         delete_draft(self.db, PRIVATE_UMO, "ou_1")
 
     async def test_same_card_updates_are_serialized_and_rate_limited(self):
@@ -2917,17 +3112,13 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
         _attach_bot(ev0, bot, message_type="FriendMessage")
         with mock.patch.dict(sys.modules, modules):
             await flow.start_subscribe(ev0)
-            ev1 = _lark_card_event(
-                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
-            )
+            ev1 = _lark_card_event({"s": "src", "v": "demo"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev1)
             self.assertEqual(len(api.calls), 1)
 
             # 草稿已在 topics 步骤，点到旧步骤（src）按钮
             _expire_click_debounce(flow)
-            stale = _lark_card_event(
-                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
-            )
+            stale = _lark_card_event({"s": "src", "v": "demo"}, self.next_iid(), bot=bot)
             await flow.handle_button(stale)
 
         # 优先原位刷新为当前步骤，不发提示、不新发卡片
@@ -2957,17 +3148,13 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
         _attach_bot(ev0, bot, message_type="FriendMessage")
         with mock.patch.dict(sys.modules, modules):
             await flow.start_subscribe(ev0)
-            ev1 = _lark_card_event(
-                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
-            )
+            ev1 = _lark_card_event({"s": "src", "v": "demo"}, self.next_iid(), bot=bot)
             await flow.handle_button(ev1)
             self.assertEqual(len(api.calls), 1)
 
             api.update_outcome = _fail_response()
             _expire_click_debounce(flow)
-            stale = _lark_card_event(
-                {"s": "src", "v": "demo"}, self.next_iid(), bot=bot
-            )
+            stale = _lark_card_event({"s": "src", "v": "demo"}, self.next_iid(), bot=bot)
             await flow.handle_button(stale)
 
         # 刷新失败：只发提示，不新发实体卡、不关闭卡片
@@ -2984,6 +3171,427 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
         draft = load_draft(self.db, PRIVATE_UMO, "ou_1")
         self.assertEqual(draft.step_key, "topics")
         delete_draft(self.db, PRIVATE_UMO, "ou_1")
+
+
+class ReviewFixesTest(FlowTestBase):
+    async def test_conflict_back_returns_to_param_step(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        item = self.add_item(["公告"])
+        actor = self.make_actor()
+        draft = flow._new_draft("modify", "text", "conflict", "private", actor)
+        draft.item_id = item.id
+        draft.provider_id = "demo"
+        draft.params = {"topics": ["公告"], "detail": True}
+        draft.frequency = "daily"
+        draft.time_hhmm = "09:00"
+        draft.step_key = "conflict"
+        draft.ui_state["scope"] = "params"
+        draft.ui_state["conflict_item_id"] = 9999
+        result = await flow._process(draft, raw="返回", actor=actor)
+        self.assertEqual(result.kind, "prompt")
+        self.assertEqual(result.step.key, "detail")
+        self.assertIsNone(draft.ui_state.get("conflict_item_id"))
+
+    async def test_text_flow_permission_rechecked_when_blocked(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        actor = self.make_actor()
+        draft = flow._new_draft("subscribe", "text", "src", "private", actor)
+        draft.provider_id = "demo"
+        draft.params = {"topics": ["公告"], "detail": True}
+        draft.step_key = "src"
+        flow.prefs.blocked_targets.append(PRIVATE_UMO)
+        result = await flow._process(draft, raw="1", actor=actor)
+        self.assertEqual(result.kind, "finish")
+        self.assertIn("黑名单", result.text)
+        self.assertEqual(self.item_rows(), [])
+
+    async def test_execute_subscribe_recomputes_visibility_from_actor(self):
+        flow = self.make_flow(hub={"ui_mode": "text", "group_member_subscribe": "allow"})
+        member = Actor(
+            umo=GROUP_UMO,
+            sender_id="u_member",
+            scope="group",
+            is_platform_group_admin=False,
+            group_probe_unavailable=False,
+        )
+        # 群管发起（scope=group）的草稿在确认时已被降权为普通成员
+        draft = flow._new_draft("subscribe", "text", "src", "group", member)
+        draft.provider_id = "demo"
+        draft.params = {"topics": ["公告"], "detail": True}
+        draft.frequency = "daily"
+        draft.time_hhmm = "09:00"
+        result = await flow._execute_subscribe(draft, member)
+        self.assertIn("订阅成功", result.text)
+        rows = self.item_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["visibility"], "self_only")
+        self.assertEqual(rows[0]["owner_sender_id"], "u_member")
+        self.assertEqual(draft.scope, "self_only")
+
+        # allow 关闭时，降权后的成员确认直接被拒绝
+        flow2 = self.make_flow(hub={"ui_mode": "text"})
+        denied_draft = flow2._new_draft("subscribe", "text", "src", "group", member)
+        denied_draft.provider_id = "demo"
+        denied_draft.params = {"topics": ["日报"], "detail": True}
+        denied_draft.frequency = "daily"
+        denied_draft.time_hhmm = "09:00"
+        denied = await flow2._execute_subscribe(denied_draft, member)
+        self.assertEqual(denied.kind, "finish")
+        self.assertIn("群管理员", denied.text)
+        self.assertEqual(len(self.item_rows()), 1)
+
+    async def test_duplicate_click_key_includes_card_context(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        data = {"s": "topics", "v": "公告"}
+        self.assertFalse(flow._is_duplicate_click(PRIVATE_UMO, "ou_1", data, "card_a|t1"))
+        self.assertTrue(flow._is_duplicate_click(PRIVATE_UMO, "ou_1", data, "card_a|t1"))
+        # 不同卡片 / 流程代次不误吞同一 data
+        self.assertFalse(flow._is_duplicate_click(PRIVATE_UMO, "ou_1", data, "card_b|t1"))
+        self.assertFalse(flow._is_duplicate_click(PRIVATE_UMO, "ou_1", data, "card_a|t2"))
+
+    async def test_card_update_failure_not_counted_and_close_force(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        api = _FakeCardKitApi(card_ids=["card_force"])
+        im_api = _FakeImMessageApi()
+        card_calls = []
+        modules = _fake_card_modules(card_calls)
+        bot = _fake_bot(api, im_api)
+        actor = self.make_actor()
+        draft = flow._new_draft("subscribe", "buttons", "src", "private", actor)
+        draft.ui_state["card_id"] = "card_force"
+        components = [Plain("刷新")]
+        with mock.patch.dict(sys.modules, modules):
+            api.update_outcome = _fail_response()
+            failed = await flow._try_update_card(
+                _lark_card_event({}, self.next_iid(), bot=bot),
+                draft,
+                components,
+                "FriendMessage",
+            )
+            self.assertFalse(failed)
+            self.assertEqual(flow._card_sequences.get("card_force", 0), 0)
+            api.update_outcome = None
+            for expected in (1, 2, 3):
+                ok = await flow._try_update_card(
+                    _lark_card_event({}, self.next_iid(), bot=bot),
+                    draft,
+                    components,
+                    "FriendMessage",
+                )
+                self.assertTrue(ok)
+                self.assertEqual(flow._card_sequences["card_force"], expected)
+            capped = await flow._try_update_card(
+                _lark_card_event({}, self.next_iid(), bot=bot),
+                draft,
+                components,
+                "FriendMessage",
+            )
+            self.assertFalse(capped)
+            self.assertEqual(flow._card_sequences["card_force"], 3)
+            await flow._close_source_card(
+                _lark_card_event({}, self.next_iid(), bot=bot),
+                draft,
+                "已结束",
+            )
+            self.assertEqual(flow._card_sequences["card_force"], 4)
+            self.assertEqual(api.calls[-1].request_body.sequence, 4)
+
+    async def test_handle_button_swallows_unexpected_errors(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        ev = make_event("")
+        ev.get_button_interaction = mock.Mock(side_effect=RuntimeError("boom"))
+        await flow.handle_button(ev)
+        self.assertEqual(ev.sent, [])
+
+    async def test_start_modify_with_args_prefills_selected_item(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        item = self.add_item(["公告"])
+        ev = make_event("/修改订阅 demo")
+        task = asyncio.create_task(flow.start_modify(ev, "demo"))
+        self._tasks.append(task)
+        for _ in range(80):
+            await asyncio.sleep(0)
+            if ev.sent:
+                break
+        self.assertIn("修改范围", event_text(ev))
+        draft = load_draft(self.db, PRIVATE_UMO, "ou_1")
+        self.assertIsNotNone(draft)
+        self.assertEqual(draft.step_key, "scope")
+        self.assertEqual(draft.item_id, item.id)
+        self.assertEqual(draft.provider_id, "demo")
+        self.assertIsNotNone(draft.ui_state.get("original"))
+
+    async def test_start_modify_with_unknown_or_ambiguous_args(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        self.add_item(["公告"])
+        ev = make_event("/修改订阅 nope")
+        await flow.start_modify(ev, "nope")
+        self.assertIn("未找到对应的订阅项", event_text(ev))
+        self.assertEqual(self.draft_rows(), [])
+        self.add_item(["日报"])
+        ev2 = make_event("/修改订阅 demo")
+        await flow.start_modify(ev2, "demo")
+        self.assertIn("一次只能修改一个订阅项", event_text(ev2))
+        self.assertEqual(self.draft_rows(), [])
+
+    async def test_conflict_merge_dirty_weekdays_returns_error(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        keep = self.add_item(["公告"])
+        drop = self.add_item(["日报"])
+        actor = self.make_actor()
+        draft = flow._new_draft("modify", "text", "conflict", "private", actor)
+        draft.item_id = keep.id
+        draft.provider_id = "demo"
+        draft.params = {"topics": ["日报"], "detail": True}
+        draft.frequency = "weekly"
+        draft.weekdays = ["bad"]
+        draft.time_hhmm = "09:00"
+        draft.ui_state["conflict_item_id"] = drop.id
+        result = await flow._execute_conflict_merge(draft, actor)
+        self.assertEqual(result.kind, "finish")
+        self.assertIn("星期取值应为 1-7", result.text)
+        self.assertFalse(self.service.get_item(drop.id).cancelled)
+
+    async def test_can_manage_item_denies_missing_actor(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        item = self.add_item(["公告"])
+        subscription = self.service.get_subscription_by_target(PRIVATE_UMO)
+        decision = flow._can_manage_item(None, subscription, item)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.role, "none")
+
+
+class StepCachePerformanceTest(FlowTestBase):
+    """步骤缓存：命中、失效、确认步延迟查库（不回退任何可见行为）。"""
+
+    def _subscribe_draft(
+        self,
+        flow,
+        *,
+        step_key="src",
+        topics=None,
+        detail=True,
+        frequency="daily",
+        time_hhmm="09:00",
+    ):
+        actor = self.make_actor()
+        draft = flow._new_draft("subscribe", "text", step_key, "private", actor)
+        draft.provider_id = "demo"
+        draft.params = {"topics": list(topics or ["公告"]), "detail": detail}
+        draft.frequency = frequency
+        draft.time_hhmm = time_hhmm
+        return draft
+
+    async def test_steps_cache_hit_and_confirm_queries_only_at_confirm(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        self.add_item(["公告"])
+        draft = self._subscribe_draft(flow, step_key="src")
+        with (
+            mock.patch.object(
+                flow, "subscribe_steps", wraps=flow.subscribe_steps
+            ) as build_spy,
+            mock.patch.object(
+                flow, "_precheck_subscription", wraps=flow._precheck_subscription
+            ) as precheck_spy,
+            mock.patch.object(
+                self.service, "find_conflict", wraps=self.service.find_conflict
+            ) as conflict_spy,
+            mock.patch.object(
+                self.service, "count_items", wraps=self.service.count_items
+            ) as count_spy,
+        ):
+            steps_first = flow._steps_for(draft)
+            steps_second = flow._steps_for(draft)
+            self.assertEqual(build_spy.call_count, 1)
+            self.assertEqual(precheck_spy.call_count, 0)
+            self.assertEqual(conflict_spy.call_count, 0)
+            self.assertEqual(count_spy.call_count, 0)
+            self.assertEqual(
+                [step.key for step in steps_first],
+                [step.key for step in steps_second],
+            )
+            self.assertIn("confirm", [step.key for step in steps_first])
+            self.assertNotIn("已订阅相同内容", steps_first[-1].prompt)
+
+            # 进入确认步：执行重复项 / 项数查询并生成完整确认页
+            draft.step_key = "confirm"
+            steps_confirm = flow._steps_for(draft)
+            confirm = steps_confirm[-1]
+            self.assertEqual(confirm.key, "confirm")
+            self.assertEqual(precheck_spy.call_count, 1)
+            self.assertEqual(conflict_spy.call_count, 1)
+            self.assertEqual(count_spy.call_count, 1)
+            self.assertIn("已订阅相同内容", confirm.prompt)
+
+            # 同一确认草稿再次查询命中缓存，不重复查库
+            steps_confirm_again = flow._steps_for(draft)
+            self.assertEqual(precheck_spy.call_count, 1)
+            self.assertEqual(conflict_spy.call_count, 1)
+            self.assertEqual(count_spy.call_count, 1)
+            self.assertIn("已订阅相同内容", steps_confirm_again[-1].prompt)
+
+            # 草稿内容变化：缓存失效，重复提示随新参数刷新，不出现过期提示
+            draft.params = {"topics": ["日报"], "detail": True}
+            steps_changed = flow._steps_for(draft)
+            self.assertEqual(precheck_spy.call_count, 2)
+            self.assertEqual(conflict_spy.call_count, 2)
+            self.assertEqual(count_spy.call_count, 2)
+            self.assertNotIn("已订阅相同内容", steps_changed[-1].prompt)
+            flow._steps_for(draft)
+            self.assertEqual(precheck_spy.call_count, 2)
+
+    async def test_steps_cache_invalidates_on_any_draft_change(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        draft = self._subscribe_draft(flow, step_key="freq", frequency="daily")
+        daily_keys = [step.key for step in flow._steps_for(draft)]
+        self.assertIn("time", daily_keys)
+        self.assertNotIn("wd", daily_keys)
+
+        draft.frequency = "off"
+        off_keys = [step.key for step in flow._steps_for(draft)]
+        self.assertNotIn("time", off_keys)
+        self.assertNotIn("wd", off_keys)
+
+        draft.frequency = "weekly"
+        draft.weekdays = [1, 3]
+        weekly_keys = [step.key for step in flow._steps_for(draft)]
+        self.assertIn("wd", weekly_keys)
+        self.assertIn("time", weekly_keys)
+
+        # 参数变化后选项默认值同步刷新（不会返回旧选项）
+        draft.params = {"topics": ["日报"], "detail": False}
+        by_key = {step.key: step for step in flow._steps_for(draft)}
+        self.assertEqual(by_key["topics"].default, ["日报"])
+        self.assertEqual(by_key["detail"].default, False)
+        draft.params = {"topics": ["活动"], "detail": True}
+        by_key = {step.key: step for step in flow._steps_for(draft)}
+        self.assertEqual(by_key["topics"].default, ["活动"])
+        self.assertEqual(by_key["detail"].default, True)
+
+        # 修改流程：修改范围变化后可选步骤同步变化
+        item = self.add_item(["公告"])
+        actor = self.make_actor()
+        modify = flow._new_draft("modify", "text", "scope", "private", actor)
+        modify.item_id = item.id
+        modify.provider_id = "demo"
+        modify.params = {"topics": ["公告"], "detail": True}
+        modify.frequency = "daily"
+        modify.time_hhmm = "09:00"
+        modify.ui_state["original"] = {
+            "params": {"topics": ["公告"], "detail": True},
+            "frequency": "daily",
+            "weekdays": [],
+            "time_hhmm": "09:00",
+        }
+        self.assertEqual([step.key for step in flow._steps_for(modify)], ["item", "scope"])
+        modify.ui_state["scope"] = "params"
+        params_keys = [step.key for step in flow._steps_for(modify)]
+        self.assertIn("topics", params_keys)
+        self.assertIn("detail", params_keys)
+        self.assertIn("confirm", params_keys)
+        self.assertNotIn("freq", params_keys)
+        modify.ui_state["scope"] = "schedule"
+        schedule_keys = [step.key for step in flow._steps_for(modify)]
+        self.assertIn("freq", schedule_keys)
+        self.assertIn("time", schedule_keys)
+        self.assertNotIn("topics", schedule_keys)
+
+        # 退订流程：已选集合变化后确认步出现 / 文案同步更新
+        unsub = flow._new_draft("unsubscribe", "text", "usel", "private", actor)
+        unsub.ui_state["selected_ids"] = []
+        self.assertEqual([step.key for step in flow._steps_for(unsub)], ["usel"])
+        unsub.ui_state["selected_ids"] = [item.id]
+        unsub_steps = flow._steps_for(unsub)
+        self.assertEqual([step.key for step in unsub_steps], ["usel", "uconfirm"])
+        self.assertIn("确认退订以下订阅项", unsub_steps[-1].prompt)
+
+    async def test_save_draft_invalidates_stale_step_cache_entries(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        actor = self.make_actor()
+        draft = self._subscribe_draft(flow, step_key="freq", frequency="daily")
+        with mock.patch.object(
+            flow, "subscribe_steps", wraps=flow.subscribe_steps
+        ) as build_spy:
+            flow._steps_for(draft)
+            self.assertEqual(build_spy.call_count, 1)
+            flow._steps_for(draft)
+            self.assertEqual(build_spy.call_count, 1)
+
+            # 写库前草稿内容已变化：保存后旧状态缓存必须失效
+            draft.frequency = "off"
+            flow._save_draft(draft, actor)
+            self.assertEqual(build_spy.call_count, 1)
+            flow._steps_for(draft)
+            self.assertEqual(build_spy.call_count, 2)
+
+            # 新状态已落库：同内容再次查询命中缓存
+            flow._save_draft(draft, actor)
+            flow._steps_for(draft)
+            self.assertEqual(build_spy.call_count, 2)
+
+            # 回到旧状态必须重新构建，不能命中保存前的旧缓存
+            draft.frequency = "daily"
+            flow._steps_for(draft)
+            self.assertEqual(build_spy.call_count, 3)
+
+    async def test_text_flow_defers_confirm_queries_until_confirm_step(self):
+        flow = self.make_flow(hub={"ui_mode": "text"})
+        self.add_item(["公告"])
+        with (
+            mock.patch.object(
+                flow, "_precheck_subscription", wraps=flow._precheck_subscription
+            ) as precheck_spy,
+            mock.patch.object(
+                self.service, "find_conflict", wraps=self.service.find_conflict
+            ) as conflict_spy,
+            mock.patch.object(
+                self.service, "count_items", wraps=self.service.count_items
+            ) as count_spy,
+        ):
+            ev0 = make_event("/订阅")
+            task, sid = await self.start_waiter(flow, ev0, "start_subscribe")
+            self.assertIn("选择要订阅的内容源", chain_text(ev0.sent[0]))
+            self.assertEqual(precheck_spy.call_count, 0)
+            self.assertEqual(conflict_spy.call_count, 0)
+            self.assertEqual(count_spy.call_count, 0)
+
+            ev = await self.reply(sid, "1")  # 选择内容源 -> 操作步骤
+            self.assertIn("已有 1 项订阅", chain_text(ev.sent[-1]))
+            self.assertEqual(precheck_spy.call_count, 0)
+            self.assertEqual(conflict_spy.call_count, 0)
+            self.assertEqual(count_spy.call_count, 0)
+
+            await self.reply(sid, "1")  # 新增订阅 -> 主题
+            ev = await self.reply(sid, "2")  # 主题：活动 -> 包含详情
+            self.assertIn("包含详情", chain_text(ev.sent[-1]))
+            self.assertEqual(precheck_spy.call_count, 0)
+            self.assertEqual(count_spy.call_count, 0)
+
+            await self.reply(sid, "y")  # 包含详情
+            await self.reply(sid, "1")  # 推送频率：每天
+            self.assertEqual(precheck_spy.call_count, 0)
+            self.assertEqual(conflict_spy.call_count, 0)
+            self.assertEqual(count_spy.call_count, 0)
+
+            ev = await self.reply(sid, "09:00")  # 进入确认步
+            confirm_text = chain_text(ev.sent[-1])
+            self.assertIn("确认订阅信息", confirm_text)
+            self.assertNotIn("已订阅相同内容", confirm_text)
+            self.assertEqual(precheck_spy.call_count, 1)
+            self.assertEqual(conflict_spy.call_count, 1)
+            self.assertEqual(count_spy.call_count, 1)
+
+            # 同一确认草稿发送控制词：命中缓存，不重复查库
+            ev = await self.reply(sid, "帮助")
+            self.assertIn("确认订阅信息", chain_text(ev.sent[-1]))
+            self.assertEqual(precheck_spy.call_count, 1)
+            self.assertEqual(conflict_spy.call_count, 1)
+            self.assertEqual(count_spy.call_count, 1)
+
+            ev = await self.reply(sid, "确认")
+            self.assertIn("🎉 订阅成功（本会话第 2 项）", chain_text(ev.sent[-1]))
+            await self.finish_task(task)
+        self.assertEqual(len(self.item_rows()), 2)
 
 
 if __name__ == "__main__":

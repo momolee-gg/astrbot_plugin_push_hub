@@ -9,11 +9,16 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import time
 import urllib.parse
+from typing import Any
 
+from .models import Target
 from .netguard import NetGuardError, guarded_request
+from .targets import TARGET_FEISHU_WEBHOOK
+from .targets import mask_target as _targets_mask_target
 
 # 官方机器人 webhook 仅有的两个域（国内版 / 国际版），其余一律拒绝
 HOOK_HOSTS = ("open.feishu.cn", "open.larksuite.com")
@@ -26,13 +31,22 @@ class FeishuError(RuntimeError):
     """飞书推送失败（网络 / 平台错误 / 业务错误）。"""
 
 
-def mask_target(target: dict) -> str:
-    """目标脱敏展示：日志不落 webhook 地址与加签密钥。"""
+def mask_target(target: Any) -> str:
+    """目标脱敏展示（复用 hub.targets.mask_target；兼容 dict 形态的 webhook 目标）。"""
+    if isinstance(target, Target):
+        return _targets_mask_target(target)
     if not isinstance(target, dict):
         return "目标"
-    if target.get("kind") == "webhook":
-        return f"webhook(…{str(target.get('url', ''))[-4:]})"
-    return f"{target.get('kind')}({str(target.get('id'))[:6]}…)"
+    kind = str(target.get("kind") or "")
+    webhook = target if kind == "webhook" else None
+    return _targets_mask_target(
+        Target(
+            kind=TARGET_FEISHU_WEBHOOK if webhook is not None else kind,
+            identity=str(target.get("id") or ""),
+            raw="",
+            webhook=webhook,
+        )
+    )
 
 
 def sign_secret(secret: str, timestamp: int) -> str:
@@ -58,12 +72,14 @@ def _request(
         )
     except NetGuardError as e:
         raise FeishuError(f"出网守卫拒绝: {e}") from e
-    except Exception as e:
+    except (OSError, http.client.HTTPException) as e:
         raise FeishuError(f"网络请求失败: {e}") from e
     try:
         data = json.loads(raw.decode("utf-8"))
-    except Exception as e:
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise FeishuError(f"响应解析失败(HTTP {status}): {e}") from e
+    if not isinstance(data, dict):
+        raise FeishuError(f"响应解析失败(HTTP {status}): 返回内容不是 JSON 对象")
     code = data.get("code", data.get("StatusCode"))
     if code not in (0, None):
         raise FeishuError(
@@ -74,9 +90,13 @@ def _request(
 
 def send_webhook(target: dict, text: str) -> None:
     """群自定义机器人发文字消息；有加签密钥时按官方算法签名（timestamp+sign）。"""
-    u = urllib.parse.urlsplit(target["url"])
-    if u.hostname not in HOOK_HOSTS:
+    u = urllib.parse.urlsplit(str(target["url"]))
+    if u.scheme != "https" or u.hostname not in HOOK_HOSTS:
         raise FeishuError("webhook 须为 open.feishu.cn / open.larksuite.com 官方机器人地址")
+    if not u.path.startswith(_HOOK_PATH) or len(u.path) <= len(_HOOK_PATH):
+        raise FeishuError("webhook 路径不合法（应为 /open-apis/bot/v2/hook/xxx）")
+    # query 原样保留（如有），避免丢弃机器人地址上的附加参数
+    path = f"{u.path}?{u.query}" if u.query else u.path
     payload: dict = {"msg_type": "text", "content": {"text": text}}
     if target.get("secret"):
         ts = int(time.time())
@@ -85,7 +105,7 @@ def send_webhook(target: dict, text: str) -> None:
     _request(
         u.hostname,
         "POST",
-        u.path,
+        path,
         body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={
             "User-Agent": USER_AGENT,

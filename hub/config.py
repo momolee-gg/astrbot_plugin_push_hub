@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from astrbot.api import logger
@@ -16,7 +16,9 @@ DEFAULT_BUTTON_PLATFORMS = ["telegram", "lark", "dingtalk"]
 UI_MODES = ("auto", "buttons", "text")
 GROUP_MEMBER_MODES = ("off", "allow")
 
+# 静默区间（HH:MM-HH:MM）与单点时刻（HH:MM）正则：settings.py / main.py 共用，避免重复定义
 _QUIET_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)-([01]?\d|2[0-3]):([0-5]\d)$")
+_TIME_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 # 平台设置页字段元信息（settings/get 返回，前端按 schema 渲染；与 _conf_schema.json 默认值对齐；
 # _conf_schema.json 的 hub 段标记 invisible，仅用于持久化与默认值对齐，不在插件卡片「配置」弹窗显示）
@@ -78,7 +80,7 @@ HUB_FIELDS: list[dict[str, Any]] = [
         "default": 3,
         "minimum": 0,
         "maximum": 10,
-        "hint": "投递层使用，P1 仅预留",
+        "hint": "投递失败后自动重试的最大次数（0 表示不重试）",
     },
     {
         "name": "catch_up_minutes",
@@ -88,7 +90,7 @@ HUB_FIELDS: list[dict[str, Any]] = [
         "default": 120,
         "minimum": 0,
         "maximum": 1440,
-        "hint": "错过时刻后在窗口内补投；调度层使用，P1 仅预留",
+        "hint": "错过订阅时刻后在该时间窗内补投（0 表示不补投）",
     },
     {
         "name": "window_force_enable",
@@ -195,11 +197,28 @@ HUB_FIELDS: list[dict[str, Any]] = [
         "maximum": 600,
         "hint": "单张图片生成的最长等待秒数（30-600）",
     },
+    {
+        "name": "retention_days",
+        "label": "历史数据保留天数",
+        "type": "int",
+        "section": "数据保留",
+        "default": 90,
+        "minimum": 0,
+        "maximum": 3650,
+        "hint": "投递日志与审计日志超过该天数后自动清理；0 表示不清理",
+    },
 ]
 HUB_FIELD_NAMES = tuple(field_meta["name"] for field_meta in HUB_FIELDS)
 
 
-_QUIET_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+def normalize_hhmm(value: Any) -> str | None:
+    """把 HH:MM / H:MM 归一化为两位小时的 HH:MM；非法返回 None。"""
+    if not isinstance(value, str):
+        return None
+    matched = _TIME_HHMM_RE.match(value.strip())
+    if not matched:
+        return None
+    return f"{int(matched.group(1)):02d}:{matched.group(2)}"
 
 
 def parse_quiet_range(value: Any) -> tuple[time, time] | None:
@@ -222,10 +241,11 @@ def _coerce_time(value: Any) -> time | None:
     if isinstance(value, time):
         return value.replace(tzinfo=None)
     if isinstance(value, str):
-        matched = _QUIET_TIME_RE.match(value.strip())
-        if not matched:
+        text = normalize_hhmm(value)
+        if text is None:
             return None
-        return time(int(matched.group(1)), int(matched.group(2)))
+        hour, minute = text.split(":", 1)
+        return time(int(hour), int(minute))
     return None
 
 
@@ -249,6 +269,28 @@ def in_quiet_hours(quiet_value: Any, current_time: time | datetime | str) -> boo
     if start < end:
         return start <= current < end
     return current >= start or current < end
+
+
+def quiet_interval_end(quiet_value: Any, current_time: datetime) -> datetime | None:
+    """返回 current_time 所在静默区间的结束时刻；不在静默内返回 None。
+
+    口径与 in_quiet_hours 一致：左闭右开、跨日区间结束时刻在次日；
+    start == end / off / 空 / 非法配置均返回 None。
+    """
+    if not isinstance(current_time, datetime):
+        return None
+    if not in_quiet_hours(quiet_value, current_time):
+        return None
+    bounds = parse_quiet_range(quiet_value)
+    if bounds is None:
+        return None
+    start, end = bounds
+    if start == end:
+        return None
+    current = current_time.time().replace(tzinfo=None)
+    if start < end or current < end:
+        return datetime.combine(current_time.date(), end)
+    return datetime.combine(current_time.date() + timedelta(days=1), end)
 
 
 def _warn(key: str, raw: Any, fallback: Any) -> None:
@@ -368,6 +410,7 @@ class Prefs:
     image_service: str = ""
     image_aspect_ratio: str = "3:4"
     image_timeout: int = 120
+    retention_days: int = 90
 
     def __init__(self, config: Any = None) -> None:
         hub: Any = None
@@ -420,6 +463,7 @@ class Prefs:
         self.image_service = _read_text(hub, "image_service", "")
         self.image_aspect_ratio = _read_text(hub, "image_aspect_ratio", "3:4")
         self.image_timeout = _read_int(hub, "image_timeout", 120, minimum=30, maximum=600)
+        self.retention_days = _read_int(hub, "retention_days", 90, minimum=0, maximum=3650)
         self._config = config
 
     def hub_values(self) -> dict[str, Any]:

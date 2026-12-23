@@ -86,6 +86,28 @@ class ModelsTest(unittest.TestCase):
         self.assertIsNone(default.cancelled_at)
         self.assertFalse(default.cancelled)
 
+    def test_subscription_item_from_row_tolerates_bad_json(self):
+        item = SubscriptionItem.from_row(
+            {
+                "subscription_id": 1,
+                "provider_id": "demo",
+                "params_json": "{broken",
+                "weekdays_json": "not-json",
+            }
+        )
+        self.assertEqual(item.params, {})
+        self.assertEqual(item.weekdays, [])
+        wrong_type = SubscriptionItem.from_row(
+            {
+                "subscription_id": 1,
+                "provider_id": "demo",
+                "params_json": "[]",
+                "weekdays_json": '{"a": 1}',
+            }
+        )
+        self.assertEqual(wrong_type.params, {})
+        self.assertEqual(wrong_type.weekdays, [])
+
     def test_capabilities_defaults(self):
         caps = Capabilities()
         self.assertTrue(caps.text)
@@ -111,10 +133,10 @@ class ModelsTest(unittest.TestCase):
 
     def test_step_defaults_and_step_error(self):
         step = Step(key="k", prompt="问题")
-        self.assertTrue(step.allow_back)
         self.assertEqual(step.kind, "text")
         self.assertEqual(step.options, [])
-        self.assertIsNone(step.parse)
+        self.assertIsNone(step.default)
+        self.assertEqual(step.meta, {})
         self.assertTrue(issubclass(StepError, ValueError))
 
     def test_draft_roundtrip_and_unknown_keys(self):

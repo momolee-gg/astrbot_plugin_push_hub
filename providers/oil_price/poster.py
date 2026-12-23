@@ -12,15 +12,24 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from datetime import date
 from typing import Any
 
 from astrbot.api import logger
 
+from . import content
 from .charts import FONT_CANDIDATES
 
+# 画布与版式固定为 3:4（1080×1440），不开放配置；改动需同步
+# poster_html.TEMPLATE_SIZES（旧 5 套同为 3:4）与测试中的版式范围断言。
 CANVAS_W = 1080
 CANVAS_H = 1440
+
+# 海报缓存清理：posters/ 下 poster_* / poster_html_* / bg_* 统一按此上限回收
+POSTER_CACHE_KEEP_DAYS = 30
+POSTER_CACHE_MAX_FILES = 200
+_POSTER_CACHE_PREFIXES = ("poster_", "poster_html_", "bg_")
 
 # 确定性版式参数（底部锚定：倒计时条贴近底边，预测条在其上方，数据卡自顶向下铺满）
 MARGIN_X = 24.0
@@ -85,6 +94,7 @@ FONT_SERIF_CANDIDATES: tuple[str, ...] = (
 
 
 # ======================== 配色模板 ========================
+
 
 def _make_palette(key: str, **kwargs: Any) -> dict[str, Any]:
     palette: dict[str, Any] = {"key": key}
@@ -509,11 +519,7 @@ def background_prompt_for_style(style: Any) -> str:
     else:
         name = str(style or "").strip()
     palette = resolve_palette(name)
-    is_preset = (
-        not body
-        or name in _PRESET_STYLE_NAMES
-        or name in _PALETTE_ALIASES
-    )
+    is_preset = not body or name in _PRESET_STYLE_NAMES or name in _PALETTE_ALIASES
     if is_preset:
         return _BUILTIN_BG_PROMPTS[palette["key"]]
     custom = body.replace("{content}", "").strip()
@@ -530,7 +536,9 @@ def background_prompt_for_style(style: Any) -> str:
 # ======================== 通用绘图辅助 ========================
 
 
-def _blend(c1: tuple[int, int, int], c2: tuple[int, int, int], alpha: float) -> tuple[int, int, int]:
+def _blend(
+    c1: tuple[int, int, int], c2: tuple[int, int, int], alpha: float
+) -> tuple[int, int, int]:
     a = max(0.0, min(1.0, float(alpha)))
     return tuple(int(round(c1[i] * (1 - a) + c2[i] * a)) for i in range(3))
 
@@ -684,7 +692,9 @@ def _round_rect(
     if x1 <= x0 or y1 <= y0:
         return
     box_i = [int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1))]
-    radius_i = max(0, int(round(min(radius, (box_i[2] - box_i[0]) / 2, (box_i[3] - box_i[1]) / 2))))
+    radius_i = max(
+        0, int(round(min(radius, (box_i[2] - box_i[0]) / 2, (box_i[3] - box_i[1]) / 2)))
+    )
     params: dict[str, Any] = {"radius": radius_i, "fill": fill}
     if outline is not None and width and width > 0:
         params["outline"] = outline
@@ -723,7 +733,9 @@ def _fit_font(
     return font, size
 
 
-def _wrap_text(draw: Any, text: str, font: Any, max_width: float, max_lines: int = 2) -> list[str]:
+def _wrap_text(
+    draw: Any, text: str, font: Any, max_width: float, max_lines: int = 2
+) -> list[str]:
     raw = str(text or "").strip()
     if not raw:
         return []
@@ -758,7 +770,9 @@ def _wrap_text(draw: Any, text: str, font: Any, max_width: float, max_lines: int
 # ======================== 兜底背景 ========================
 
 
-def _draw_gradient(img: Any, top: tuple[int, int, int], bottom: tuple[int, int, int]) -> None:
+def _draw_gradient(
+    img: Any, top: tuple[int, int, int], bottom: tuple[int, int, int]
+) -> None:
     from PIL import ImageDraw
 
     draw = ImageDraw.Draw(img)
@@ -788,7 +802,6 @@ def _draw_fallback_background(
             )
         draw.ellipse((340, 40, 740, 440), fill=_blend(top, accent, 0.12))
         # 底部深色波浪与金色圆点
-        dark = list(bottom)
         dark_band = _blend(bottom, (80, 0, 8), 0.35)
         draw.ellipse((-260, 1180, 620, 1760), fill=dark_band)
         draw.ellipse((420, 1200, 1400, 1780), fill=dark_band)
@@ -809,13 +822,17 @@ def _draw_fallback_background(
         # 底部山坡与公路
         draw.ellipse((-320, 1120, 560, 1700), fill=_blend(bottom, (86, 196, 138), 0.72))
         draw.ellipse((420, 1160, 1440, 1720), fill=_blend(bottom, (108, 208, 150), 0.66))
-        draw.rounded_rectangle((360, 1236, 720, 1320), radius=28, fill=_blend(bottom, (255, 255, 255), 0.72))
+        draw.rounded_rectangle(
+            (360, 1236, 720, 1320), radius=28, fill=_blend(bottom, (255, 255, 255), 0.72)
+        )
         draw.ellipse((392, 1286, 448, 1342), fill=_blend(bottom, (56, 72, 96), 0.8))
         draw.ellipse((636, 1286, 692, 1342), fill=_blend(bottom, (56, 72, 96), 0.8))
     elif style == "minimal":
         line_color = palette.get("accent") or (198, 176, 146)
         draw.line((80, 64, CANVAS_W - 80, 64), fill=line_color, width=3)
-        draw.line((80, CANVAS_H - 64, CANVAS_W - 80, CANVAS_H - 64), fill=line_color, width=3)
+        draw.line(
+            (80, CANVAS_H - 64, CANVAS_W - 80, CANVAS_H - 64), fill=line_color, width=3
+        )
         draw.line((80, 64, 80, 210), fill=line_color, width=3)
         draw.line((CANVAS_W - 80, 64, CANVAS_W - 80, 210), fill=line_color, width=3)
         dot = (140, 47, 57)
@@ -835,7 +852,12 @@ def _draw_fallback_background(
         for box, color in blobs:
             draw.ellipse(box, fill=color)
         green = _blend(bottom, (148, 178, 104), 0.55)
-        for cx, cy, r in ((170, 1300, 78), (250, 1340, 60), (880, 1310, 86), (960, 1340, 58)):
+        for cx, cy, r in (
+            (170, 1300, 78),
+            (250, 1340, 60),
+            (880, 1310, 86),
+            (960, 1340, 58),
+        ):
             draw.ellipse((cx - r, cy - r * 1.4, cx + r, cy + r), fill=green)
         draw.ellipse((430, 80, 730, 380), fill=_blend(top, (255, 244, 214), 0.22))
     else:  # night
@@ -853,7 +875,9 @@ def _draw_fallback_background(
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=star)
         # 城市剪影
         silhouette = _blend(bottom, (4, 8, 24), 0.6)
-        for i, (w, h) in enumerate(((120, 160), (90, 220), (140, 130), (100, 190), (160, 240), (110, 150))):
+        for i, (w, h) in enumerate(
+            ((120, 160), (90, 220), (140, 130), (100, 190), (160, 240), (110, 150))
+        ):
             x0 = -20 + i * 175
             draw.rectangle((x0, CANVAS_H - h, x0 + w, CANVAS_H), fill=silhouette)
         window = _blend(bottom, (255, 205, 100), 0.7)
@@ -884,7 +908,9 @@ def _cover_resize(img: Any, target_w: int, target_h: int, image_mod: Any) -> Any
     return resized.crop((left, top, left + target_w, top + target_h))
 
 
-def _draw_lightning(draw: Any, cx: float, cy: float, color: Any, scale: float = 24.0) -> None:
+def _draw_lightning(
+    draw: Any, cx: float, cy: float, color: Any, scale: float = 24.0
+) -> None:
     """多色层叠矢量闪电：深色描边 + 橙黄主体 + 亮黄高光块 + 3 条短射线。"""
     base = color if isinstance(color, (tuple, list)) and len(color) >= 3 else (255, 170, 30)
     base = (int(base[0]), int(base[1]), int(base[2]))
@@ -909,7 +935,9 @@ def _draw_lightning(draw: Any, cx: float, cy: float, color: Any, scale: float = 
     draw.polygon(main, fill=base)
     # 上臂左侧亮黄高光条
     upper_hl = ((0.18, -0.86), (-0.42, 0.05), (-0.27, 0.05), (-0.02, -0.45))
-    draw.polygon([(cx + px * sx, cy + py * sy) for px, py in upper_hl], fill=highlight_color)
+    draw.polygon(
+        [(cx + px * sx, cy + py * sy) for px, py in upper_hl], fill=highlight_color
+    )
     # 下臂右侧柔和反光块
     lower_hl = ((0.46, -0.13), (0.35, -0.13), (0.02, 0.46), (-0.01, 0.46))
     draw.polygon([(cx + px * sx, cy + py * sy) for px, py in lower_hl], fill=soft_highlight)
@@ -976,12 +1004,21 @@ def _draw_calendar_icon(
             draw.ellipse((gx - dot_r, gy - dot_r, gx + dot_r, gy + dot_r), fill=dot)
     # 右下角钟表徽章
     clock_x, clock_y = bx + 22 * s, cy + 27 * s
-    draw.ellipse((clock_x - 14 * s, clock_y - 14 * s, clock_x + 14 * s, clock_y + 14 * s), fill=page)
-    draw.ellipse((clock_x - 12 * s, clock_y - 12 * s, clock_x + 12 * s, clock_y + 12 * s), fill=red)
-    draw.ellipse((clock_x - 8.5 * s, clock_y - 8.5 * s, clock_x + 8.5 * s, clock_y + 8.5 * s), fill=page)
+    draw.ellipse(
+        (clock_x - 14 * s, clock_y - 14 * s, clock_x + 14 * s, clock_y + 14 * s), fill=page
+    )
+    draw.ellipse(
+        (clock_x - 12 * s, clock_y - 12 * s, clock_x + 12 * s, clock_y + 12 * s), fill=red
+    )
+    draw.ellipse(
+        (clock_x - 8.5 * s, clock_y - 8.5 * s, clock_x + 8.5 * s, clock_y + 8.5 * s),
+        fill=page,
+    )
     hand_w = max(2, int(round(2.6 * s)))
     draw.line((clock_x, clock_y, clock_x, clock_y - 6 * s), fill=red, width=hand_w)
-    draw.line((clock_x, clock_y, clock_x + 4.5 * s, clock_y + 1.5 * s), fill=red, width=hand_w)
+    draw.line(
+        (clock_x, clock_y, clock_x + 4.5 * s, clock_y + 1.5 * s), fill=red, width=hand_w
+    )
 
 
 def _draw_header(
@@ -1036,7 +1073,9 @@ def _draw_header(
 
     day = _parse_day(day_text)
     mmdd = f"{day.month:02d}-{day.day:02d}" if day is not None else ""
-    subtitle_text = f"{province or '全国'}油价（{mmdd}）" if mmdd else f"{province or '全国'}油价"
+    subtitle_text = (
+        f"{province or '全国'}油价（{mmdd}）" if mmdd else f"{province or '全国'}油价"
+    )
     sub_font, _ = _fit_font(
         draw, image_font, subtitle_text, "bold", 46, 28, 930 - 84, cache, serif=serif
     )
@@ -1052,9 +1091,7 @@ def _draw_header(
         outline=outline,
         width=3 if outline else 0,
     )
-    _draw_text(
-        draw, (cx, sy), subtitle_text, sub_font, palette["subtitle_fg"], anchor="mm"
-    )
+    _draw_text(draw, (cx, sy), subtitle_text, sub_font, palette["subtitle_fg"], anchor="mm")
 
 
 def _draw_fuel_row(
@@ -1116,7 +1153,11 @@ def _draw_fuel_row(
     badge_text = str(row.get("badge") or "").strip()
     badge_kind = str(row.get("badge_kind") or "neutral").strip().lower()
     badges = palette.get("badges") or {}
-    badge_colors = badges.get(badge_kind) or badges.get("neutral") or ((240, 240, 244), (110, 112, 124))
+    badge_colors = (
+        badges.get(badge_kind)
+        or badges.get("neutral")
+        or ((240, 240, 244), (110, 112, 124))
+    )
     badge_gap = 16.0
     badge_pad = 34.0
     max_badge_w = max(150.0, row_w * 0.40)
@@ -1164,7 +1205,15 @@ def _draw_fuel_row(
         badge_space = min(max_badge_w, max(70.0, badge_space))
         inner_max = max(36.0, badge_space - badge_pad)
         badge_font, _ = _fit_font(
-            draw, image_font, badge_text, "bold", badge_size, 20, inner_max, cache, serif=serif
+            draw,
+            image_font,
+            badge_text,
+            "bold",
+            badge_size,
+            20,
+            inner_max,
+            cache,
+            serif=serif,
         )
         badge_text = _ellipsize(draw, badge_text, badge_font, inner_max)
         badge_w = _text_w(draw, badge_text, badge_font) + badge_pad
@@ -1174,7 +1223,15 @@ def _draw_fuel_row(
     price_max = max(60.0, x1 - cursor - badge_reserve - tag_w - tag_gap - unit_w - unit_gap)
     if _text_w(draw, price_text, price_font) > price_max:
         price_font, _ = _fit_font(
-            draw, image_font, price_text, "bold", price_size, 44, price_max, cache, serif=serif
+            draw,
+            image_font,
+            price_text,
+            "bold",
+            price_size,
+            44,
+            price_max,
+            cache,
+            serif=serif,
         )
         price_text = _ellipsize(draw, price_text, price_font, price_max)
         price_w = _text_w(draw, price_text, price_font)
@@ -1265,7 +1322,9 @@ def _draw_forecast_bar(
         width=3 if border else 0,
     )
     cy = (y0 + y1) / 2.0
-    _draw_lightning(draw, x0 + FORECAST_ICON_X, cy, palette["forecast_icon"], FORECAST_ICON_SCALE)
+    _draw_lightning(
+        draw, x0 + FORECAST_ICON_X, cy, palette["forecast_icon"], FORECAST_ICON_SCALE
+    )
     text_x = x0 + FORECAST_TEXT_X
     line_h = FORECAST_LINE_H
     start_y = cy - (line_h * len(lines)) / 2.0 + line_h / 2.0
@@ -1302,7 +1361,12 @@ def _draw_countdown_bar(
     )
     cy = (y0 + y1) / 2.0
     _draw_calendar_icon(
-        draw, x0 + COUNTDOWN_ICON_X, cy, palette["countdown_icon"], palette["countdown_bg"], 1.0
+        draw,
+        x0 + COUNTDOWN_ICON_X,
+        cy,
+        palette["countdown_icon"],
+        palette["countdown_bg"],
+        1.0,
     )
     text_x = x0 + COUNTDOWN_TEXT_X
     serif = palette.get("body_font") == "serif"
@@ -1344,14 +1408,26 @@ def _draw_countdown_bar(
         line1 = _ellipsize(draw, line1, main_font, left_avail)
         line2 = _ellipsize(draw, line2, main_font, left_avail)
         _draw_text(
-            draw, (text_x, cy - line_gap / 2.0), line1, main_font, palette["countdown_fg"], anchor="lm"
+            draw,
+            (text_x, cy - line_gap / 2.0),
+            line1,
+            main_font,
+            palette["countdown_fg"],
+            anchor="lm",
         )
         _draw_text(
-            draw, (text_x, cy + line_gap / 2.0), line2, main_font, palette["countdown_fg"], anchor="lm"
+            draw,
+            (text_x, cy + line_gap / 2.0),
+            line2,
+            main_font,
+            palette["countdown_fg"],
+            anchor="lm",
         )
     else:
         line1 = _ellipsize(draw, line1, main_font, left_avail)
-        _draw_text(draw, (text_x, cy), line1, main_font, palette["countdown_fg"], anchor="lm")
+        _draw_text(
+            draw, (text_x, cy), line1, main_font, palette["countdown_fg"], anchor="lm"
+        )
 
     _draw_text(
         draw, (block_x0, cy), days_text, day_font, palette["countdown_accent"], anchor="lm"
@@ -1436,6 +1512,56 @@ def _poster_filename(
     return f"poster_{day}_{prov}_{digest}.png"
 
 
+def cleanup_poster_cache(
+    out_dir: str,
+    *,
+    keep_days: int = POSTER_CACHE_KEEP_DAYS,
+    max_files: int = POSTER_CACHE_MAX_FILES,
+) -> int:
+    """清理海报缓存目录：删除过旧文件并限制总数，返回删除数量。
+
+    仅处理 poster_ / poster_html_ / bg_ 前缀的 .png，避免误删自定义模板等文件；
+    任何 IO 失败均静默跳过，不影响渲染。
+    """
+    target = str(out_dir or "").strip()
+    if not target or not os.path.isdir(target):
+        return 0
+    try:
+        names = os.listdir(target)
+    except OSError:
+        return 0
+    now = time.time()
+    kept: list[tuple[float, str]] = []
+    removed = 0
+    for name in names:
+        if not name.endswith(".png") or not name.startswith(_POSTER_CACHE_PREFIXES):
+            continue
+        path = os.path.join(target, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if keep_days > 0 and (now - mtime) > keep_days * 86400:
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                pass
+            continue
+        kept.append((mtime, path))
+    if max_files > 0 and len(kept) > max_files:
+        kept.sort(key=lambda item: item[0])
+        for _mtime, path in kept[: len(kept) - max_files]:
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def render_poster(
     data: Any,
     *,
@@ -1462,6 +1588,7 @@ def render_poster(
         filename = _poster_filename(data_dict, palette, bg_path, day_text, province)
         path = os.path.join(target_dir, filename)
         if os.path.isfile(path) and os.path.getsize(path) > 0:
+            cleanup_poster_cache(target_dir)
             return path
 
         img = Image.new("RGB", (CANVAS_W, CANVAS_H), palette["gradient"][0])
@@ -1474,7 +1601,9 @@ def render_poster(
                     img.paste(covered, (0, 0))
                     bg_ok = True
             except Exception as exc:
-                logger.warning(f"[推送中心][oil_price] AI 背景图不可用，改用兜底背景: {exc}")
+                logger.warning(
+                    f"[推送中心][oil_price] AI 背景图不可用，改用兜底背景: {exc}"
+                )
                 bg_ok = False
         if not bg_ok:
             _draw_fallback_background(img, palette, Image, ImageDraw)
@@ -1487,7 +1616,7 @@ def render_poster(
         rows = _normalize_rows(data_dict)
         forecast_text = str(data_dict.get("forecast_text") or "").strip()
         if not forecast_text:
-            forecast_text = "当前非调价窗口期，暂无调价预测"
+            forecast_text = content.DEFAULT_FORECAST_TEXT
         body_serif = palette.get("body_font") == "serif"
         bar_x0 = MARGIN_X
         bar_x1 = CANVAS_W - MARGIN_X
@@ -1497,27 +1626,11 @@ def render_poster(
         forecast_wrap_w = max(200.0, (bar_x1 - 28.0) - (bar_x0 + FORECAST_TEXT_X))
         forecast_lines = _wrap_text(draw, forecast_text, forecast_font, forecast_wrap_w, 2)
         if not forecast_lines:
-            forecast_lines = ["当前非调价窗口期，暂无调价预测"]
+            forecast_lines = [content.DEFAULT_FORECAST_TEXT]
         forecast_h = FORECAST_PAD_V * 2 + FORECAST_LINE_H * len(forecast_lines)
 
-        countdown = data_dict.get("countdown") if isinstance(data_dict.get("countdown"), dict) else {}
-        cd_main = str(countdown.get("text_main") or "").strip() if countdown else ""
-        cd_sub = str(countdown.get("text_sub") or "").strip() if countdown else ""
-        raw_days = countdown.get("days") if countdown else None
-        cd_days: str | None = None
-        if raw_days is not None and not isinstance(raw_days, bool):
-            if isinstance(raw_days, (int, float)):
-                cd_days = str(int(raw_days))
-            else:
-                text_days = str(raw_days).strip()
-                if text_days:
-                    cd_days = text_days
-        if not cd_main:
-            cd_main = "下次调价窗口待定"
-            cd_days = None
-            cd_sub = ""
-        if cd_days is None:
-            cd_sub = cd_sub if cd_main != "下次调价窗口待定" else ""
+        # 倒计时规范化与 HTML 海报共用 content.normalize_countdown（单一实现）
+        cd_main, cd_sub, cd_days = content.normalize_countdown(data_dict)
         countdown_h = COUNTDOWN_H
         margin_x = MARGIN_X
         card_x0 = margin_x
@@ -1580,7 +1693,7 @@ def render_poster(
             _draw_text(
                 draw,
                 (CANVAS_W / 2.0, (card_y0 + card_y1) / 2.0),
-                "暂无油价数据",
+                content.EMPTY_ROWS_TEXT,
                 empty_font,
                 palette["muted"],
                 anchor="mm",
@@ -1616,6 +1729,7 @@ def render_poster(
             except Exception:
                 pass
             img.save(path, "PNG")
+        cleanup_poster_cache(target_dir)
         return path
     except Exception as exc:
         logger.warning(f"[推送中心][oil_price] 海报渲染失败: {exc}")

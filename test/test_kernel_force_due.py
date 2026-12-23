@@ -32,22 +32,38 @@ from astrbot_plugin_push_hub.providers.oil_price.sources import (
     SourceError,
 )
 
-_HTML_POSTER_PATCHER = None
+_MODULE_PATCHERS = []
 
 
 def setUpModule():
-    # 本文件验证调度与 Pillow 回退链路：统一禁用 HTML 截图
-    global _HTML_POSTER_PATCHER
-    _HTML_POSTER_PATCHER = mock.patch(
-        "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
-        new=mock.AsyncMock(return_value=None),
-    )
-    _HTML_POSTER_PATCHER.start()
+    # 本文件只验证调度与文本投递链路：统一关闭 HTML 截图、Pillow 排版与
+    # AI 生图，避免用例结果随环境是否安装 Pillow / HTML 渲染引擎而改变。
+    patchers = [
+        mock.patch(
+            "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+            new=mock.AsyncMock(return_value=None),
+        ),
+        mock.patch(
+            "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
+            return_value=None,
+        ),
+        mock.patch(
+            "astrbot_plugin_push_hub.hub.imagegen.image_available",
+            return_value=False,
+        ),
+        mock.patch(
+            "astrbot_plugin_push_hub.hub.imagegen.generate_image",
+            new=mock.AsyncMock(return_value=None),
+        ),
+    ]
+    for patcher in patchers:
+        patcher.start()
+    _MODULE_PATCHERS.extend(patchers)
 
 
 def tearDownModule():
-    if _HTML_POSTER_PATCHER is not None:
-        _HTML_POSTER_PATCHER.stop()
+    while _MODULE_PATCHERS:
+        _MODULE_PATCHERS.pop().stop()
 
 
 GROUP_UMO = "telegram:GroupMessage:1001"
@@ -392,7 +408,7 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.calls, [])
         mocked.assert_not_awaited()
 
-    async def test_show_forecast_false_not_forced(self):
+    async def test_show_forecast_false_still_forced_in_window(self):
         db = make_db()
         sub_id = add_subscription(db)
         now = datetime(2026, 12, 21, 9, 0)
@@ -412,10 +428,10 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
             new=mock.AsyncMock(return_value=(window_prediction(days=3), make_prices())),
         ) as mocked:
             summary = await scheduler.tick(now)
-        self.assertEqual(summary["sent"], 0)
-        self.assertEqual(summary["forced"], 0)
-        self.assertEqual(transport.calls, [])
-        mocked.assert_not_awaited()
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(summary["forced"], 1)
+        self.assertEqual(len(transport.calls), 1)
+        mocked.assert_awaited_once()
 
     async def test_disabled_provider_not_forced(self):
         db = make_db()
@@ -546,9 +562,7 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
             scheduler, transport = make_scheduler(db, provider, config=config)
             with mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                new=mock.AsyncMock(
-                    return_value=(window_prediction(days=1), make_prices())
-                ),
+                new=mock.AsyncMock(return_value=(window_prediction(days=1), make_prices())),
             ) as mocked:
                 summary = await scheduler.tick(now)
             self.assertEqual(summary["forced"], expected_forced, window_days)
@@ -679,9 +693,7 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
                     "astrbot_plugin_push_hub.hub.imagegen.generate_image",
                     new=mock.AsyncMock(return_value=image_path),
                 ) as generate,
-                mock.patch.object(
-                    provider, "_poster_output_dir", return_value=posters_dir
-                ),
+                mock.patch.object(provider, "_poster_output_dir", return_value=posters_dir),
                 mock.patch(
                     "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
                     return_value=image_path,
@@ -1111,7 +1123,7 @@ class OilProviderForceDueMultiValueTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(calls, ["浙江", "江苏"])
 
-    async def test_force_due_list_province_respects_show_forecast(self):
+    async def test_force_due_list_province_ignores_show_forecast(self):
         provider = OilPriceProvider()
         provider.force_state = FakeState()
         with mock.patch.object(
@@ -1124,8 +1136,8 @@ class OilProviderForceDueMultiValueTest(unittest.IsolatedAsyncioTestCase):
                 province=["江苏", "浙江"],
                 show_forecast=False,
             )
-            self.assertFalse(await provider.force_due(item, "2026-12-21"))
-            mocked.assert_not_awaited()
+            self.assertTrue(await provider.force_due(item, "2026-12-21"))
+            mocked.assert_awaited_once()
 
 
 class PlannerForceCandidatesTest(unittest.TestCase):
@@ -1233,9 +1245,7 @@ class PlannerForceCandidatesTest(unittest.TestCase):
             force_candidates(self.db, before, self.prefs, provider_ids={"fake"}),
             [],
         )
-        candidates = force_candidates(
-            self.db, self.now, self.prefs, provider_ids={"fake"}
-        )
+        candidates = force_candidates(self.db, self.now, self.prefs, provider_ids={"fake"})
         self.assertEqual([due.item.id for due in candidates], [item_id])
         self.assertEqual(candidates[0].scheduled_at, datetime(2026, 12, 21, 9, 0))
         self.assertEqual(candidates[0].scheduled_date, "2026-12-21")
@@ -1266,6 +1276,49 @@ class PlannerForceCandidatesTest(unittest.TestCase):
             force_candidates(
                 self.db,
                 datetime(2026, 12, 21, 9, 31),
+                prefs,
+                provider_ids={"fake"},
+            ),
+            [],
+        )
+
+    def test_time_gate_quiet_hours_extends_catch_up_window(self):
+        add_item(
+            self.db,
+            self.sub_id,
+            provider_id="fake",
+            frequency="weekly",
+            weekdays=[self.other],
+            time_hhmm="05:00",
+        )
+        prefs = make_prefs(quiet_hours="23:00-07:00", catch_up_minutes=120)
+        # 05:00 落在静默内：补投窗口从 07:00 起算至 09:00（旧口径 07:00 截止会漏）
+        self.assertEqual(
+            len(
+                force_candidates(
+                    self.db,
+                    datetime(2026, 12, 21, 7, 0, 30),
+                    prefs,
+                    provider_ids={"fake"},
+                )
+            ),
+            1,
+        )
+        self.assertEqual(
+            len(
+                force_candidates(
+                    self.db,
+                    datetime(2026, 12, 21, 9, 0),
+                    prefs,
+                    provider_ids={"fake"},
+                )
+            ),
+            1,
+        )
+        self.assertEqual(
+            force_candidates(
+                self.db,
+                datetime(2026, 12, 21, 9, 0, 1),
                 prefs,
                 provider_ids={"fake"},
             ),

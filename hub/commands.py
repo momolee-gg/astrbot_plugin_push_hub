@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -35,6 +37,25 @@ from .permissions import (
 from .provider import CommandSpec
 from .state import ProviderState
 from .subscription import query_allowed
+
+# 命令表缓存 TTL（秒）：ProviderRegistry 没有变更版本钩子，靠
+# 「注册表指纹（provider 实例列表）+ 短 TTL + 显式失效」保证动态变更可见。
+# 内置 provider 的 commands() 声明是静态的，TTL 只兜底运行时动态声明变化。
+COMMAND_TABLE_TTL = 10.0
+
+_CACHE_GENERATION_LOCK = threading.Lock()
+_CACHE_GENERATION = 0
+
+
+def invalidate_command_cache() -> None:
+    """显式失效所有 CommandDispatcher 的命令表缓存。
+
+    调用时机：provider 注册 / 注销（注册表指纹变化也会自动重建）、
+    provider 配置保存后可能影响 commands() 声明时。
+    """
+    global _CACHE_GENERATION
+    with _CACHE_GENERATION_LOCK:
+        _CACHE_GENERATION += 1
 
 
 @dataclass
@@ -92,6 +113,17 @@ class CommandDispatcher:
         )
         self.state = state if state is not None else ProviderState(db)
         self.data_dir = str(data_dir or "")
+        # (注册表指纹, 全局失效代次, 构建时间, 命令表, 按长度降序的键列表)
+        self._table_cache: (
+            tuple[
+                tuple[Any, ...],
+                int,
+                float,
+                dict[str, tuple[Any, CommandSpec, str]],
+                list[str],
+            ]
+            | None
+        ) = None
 
     # ======================== 命令表 ========================
 
@@ -153,16 +185,54 @@ class CommandDispatcher:
                     table[key] = (provider, spec, original)
         return table
 
+    def invalidate_command_cache(self) -> None:
+        """显式失效本分发器的命令表缓存。"""
+        self._table_cache = None
+
+    def _registry_fingerprint(self) -> tuple[Any, ...] | None:
+        """注册表指纹（provider 实例身份列表）；读取失败返回 None 表示不缓存。"""
+        if self.registry is None:
+            return ()
+        try:
+            providers = self.registry.all()
+        except Exception:
+            return None
+        return tuple(id(provider) for provider in providers)
+
+    def _command_cache(
+        self,
+    ) -> tuple[dict[str, tuple[Any, CommandSpec, str]], list[str]]:
+        """返回 (命令表, 按命令长度降序的键列表)，命中缓存时复用。"""
+        fingerprint = self._registry_fingerprint()
+        if fingerprint is None:
+            table = self._command_table()
+            return table, sorted(table, key=len, reverse=True)
+        now = time.monotonic()
+        with _CACHE_GENERATION_LOCK:
+            generation = _CACHE_GENERATION
+        cached = self._table_cache
+        if (
+            cached is not None
+            and cached[0] == fingerprint
+            and cached[1] == generation
+            and now - cached[2] < COMMAND_TABLE_TTL
+        ):
+            return cached[3], cached[4]
+        table = self._command_table()
+        sorted_keys = sorted(table, key=len, reverse=True)
+        self._table_cache = (fingerprint, generation, now, table, sorted_keys)
+        return table, sorted_keys
+
     def match(self, text: Any) -> CommandMatch | None:
         """按消息文本匹配 provider 命令；未命中返回 None。"""
         normalized = self._strip_prefix(text)
         if not normalized:
             return None
-        table = self._command_table()
+        table, sorted_keys = self._command_cache()
         if not table:
             return None
         lowered = normalized.casefold()
-        for key in sorted(table, key=len, reverse=True):
+        for key in sorted_keys:
             if not lowered.startswith(key):
                 continue
             if len(lowered) > len(key) and not lowered[len(key)].isspace():
@@ -197,8 +267,8 @@ class CommandDispatcher:
         else:
             try:
                 guard.prefs = self.prefs
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"[推送中心][commands] 同步权限配置到守卫失败: {exc}")
         actor, _unavailable = await guard.actor_from_event(event)
         requires_subscription = bool(getattr(spec, "requires_subscription", True))
         provider_id = str(getattr(provider, "id", "") or "")

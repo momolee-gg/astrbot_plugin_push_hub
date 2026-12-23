@@ -27,6 +27,7 @@ class HubSettingsTest(unittest.TestCase):
             "image_service",
             "image_aspect_ratio",
             "image_timeout",
+            "retention_days",
         ):
             self.assertIn(name, names)
         self.assertTrue(payload["values"]["image_enable"])
@@ -35,6 +36,7 @@ class HubSettingsTest(unittest.TestCase):
         self.assertEqual(payload["values"]["image_service"], "")
         self.assertEqual(payload["values"]["image_aspect_ratio"], "3:4")
         self.assertEqual(payload["values"]["image_timeout"], 120)
+        self.assertEqual(payload["values"]["retention_days"], 90)
 
     def test_apply_hub_update_valid_persists(self):
         cfg = Cfg()
@@ -132,6 +134,29 @@ class HubSettingsTest(unittest.TestCase):
         self.assertIsNone(bad_prefs)
         self.assertEqual(bad_changed, [])
         self.assertEqual(len(bad_errors), 2)
+
+    def test_apply_hub_update_retention_days(self):
+        cfg = Cfg()
+        new_prefs, errors, changed = settings.apply_hub_update(cfg, {"retention_days": 0})
+        self.assertEqual(errors, [])
+        self.assertEqual(changed, ["retention_days"])
+        self.assertEqual(new_prefs.retention_days, 0)
+        self.assertEqual(cfg["hub"]["retention_days"], 0)
+
+        cfg2 = Cfg()
+        new_prefs2, errors2, _changed2 = settings.apply_hub_update(
+            cfg2, {"retention_days": 30}
+        )
+        self.assertEqual(errors2, [])
+        self.assertEqual(new_prefs2.retention_days, 30)
+
+        for bad in (3651, -1, "90", True):
+            bad_prefs, bad_errors, bad_changed = settings.apply_hub_update(
+                Cfg(), {"retention_days": bad}
+            )
+            self.assertIsNone(bad_prefs, bad)
+            self.assertTrue(bad_errors, bad)
+            self.assertEqual(bad_changed, [], bad)
 
     def test_apply_hub_update_window_force_enable(self):
         cfg = Cfg()
@@ -342,6 +367,24 @@ class ProviderSettingsTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(final["token"], "secret-1")
         self.assertEqual(changed, [])
+
+    def test_secret_whitespace_only_keeps_existing(self):
+        self.cfg["providers"] = {"demo": {"token": "secret-1", "greeting": "Hi"}}
+        for blank in ("   ", "\t\n", "  ********  "):
+            final, errors, changed = settings.apply_provider_update(
+                self.cfg, self.demo, {"greeting": "Hi", "token": blank}
+            )
+            self.assertEqual(errors, [], blank)
+            self.assertEqual(final["token"], "secret-1", blank)
+            self.assertEqual(changed, [], blank)
+
+        # 无既有密钥时，仅空白串不写入空白值
+        empty_cfg = Cfg()
+        final, errors, _changed = settings.apply_provider_update(
+            empty_cfg, self.demo, {"token": "   "}
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(final["token"], "")
 
     def test_apply_provider_update_rejects_invalid(self):
         final, errors, _changed = settings.apply_provider_update(

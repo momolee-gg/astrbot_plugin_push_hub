@@ -5,96 +5,56 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>推送中心</title>
 <style>
-  :root {
-    --bg: #f5f6f8; --card: #ffffff; --line: #e3e6eb; --line-strong: #cfd4dc;
-    --text: #24292f; --sub: #6b7280; --input-bg: #ffffff;
-    --btn: #1f6feb; --btn-hover: #1a5cd4; --ok: #1a7f37; --err: #cf222e;
-    --warn: #9a6700; --chip: #e7f0fe; --chip-text: #1f6feb;
-    --ok-bg: #dafbe1; --err-bg: #ffebe9; --warn-bg: #fff8c5;
-    --nav-bg: #ffffff; --nav-active: #e7f0fe;
-    --radius: 10px;
-  }
-  html.dark, html[data-theme="dark"] {
-    --bg: #181a26; --card: #212536; --line: #30344a; --line-strong: #3c415c;
-    --text: #e9ecf4; --sub: #9298b0; --input-bg: #181a26;
-    --btn: #4078e0; --btn-hover: #5589ea; --ok: #51cf66; --err: #ff6b6b;
-    --warn: #f2c94c; --chip: #2c3350; --chip-text: #9db8f0;
-    --ok-bg: #1f3b2a; --err-bg: #4a2427; --warn-bg: #3d3520;
-    --nav-bg: #1c2030; --nav-active: #2c3350;
-  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    background: var(--bg); color: var(--text);
+    color: var(--text);
     font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   }
   a { color: var(--chip-text); text-decoration: none; }
   .topbar {
-    position: sticky; top: 0; z-index: 20;
+    position: sticky; top: 0;
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    background: var(--card); border-bottom: 1px solid var(--line);
-    padding: 12px 22px;
   }
-  .brand { font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
-  .brand .tag {
-    font-size: 11px; font-weight: 600; color: var(--sub);
-    border: 1px solid var(--line-strong); border-radius: 999px; padding: 1px 8px;
-  }
-  .status { font-size: 13px; color: var(--sub); min-height: 20px; text-align: right; }
-  .status.ok { color: var(--ok); }
-  .status.err { color: var(--err); }
-  .layout { display: flex; align-items: flex-start; min-height: calc(100vh - 53px); }
+  .brand { font-weight: 800; display: flex; align-items: center; }
+  .status { text-align: right; }
+  .layout { display: flex; align-items: flex-start; }
   .sidenav {
-    width: 190px; flex: 0 0 190px; position: sticky; top: 53px;
-    display: flex; flex-direction: column; gap: 4px;
-    padding: 16px 12px; background: var(--nav-bg);
-    border-right: 1px solid var(--line); min-height: calc(100vh - 53px);
+    position: sticky;
+    display: flex; flex-direction: column;
   }
-  .sidenav a {
-    display: block; padding: 8px 12px; border-radius: 8px;
-    color: var(--text); font-weight: 600; font-size: 14px;
-  }
-  .sidenav a:hover { background: var(--nav-active); }
-  .sidenav a.active { background: var(--nav-active); color: var(--chip-text); }
   .main { flex: 1 1 auto; min-width: 0; padding: 22px 26px 40px; max-width: 1080px; }
-  .page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
-  .page-head h1 { font-size: 19px; font-weight: 800; }
+  .page-head { display: flex; align-items: center; flex-wrap: wrap; }
   .page-head .sub { color: var(--sub); font-size: 13px; }
   .spacer { flex: 1 1 auto; }
   .card {
-    background: var(--card); border: 1px solid var(--line);
     border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px;
   }
-  .card h2 { font-size: 15px; font-weight: 700; margin-bottom: 10px; }
+  .card h2 { margin-bottom: 10px; }
   .field { display: flex; flex-direction: column; gap: 4px; padding: 9px 0; border-bottom: 1px dashed var(--line); }
   .field:last-child { border-bottom: none; }
   .field-label { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .field-label .name { color: var(--sub); font-weight: 400; font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; }
   .hint { color: var(--sub); font-size: 12px; }
   input[type="text"], input[type="number"], input[type="password"], input[type="date"], select, textarea {
-    width: 100%; max-width: 620px; background: var(--input-bg); color: var(--text);
-    border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px;
+    width: 100%; max-width: 620px;
+    padding: 7px 10px;
     font: inherit; outline: none;
   }
   textarea { resize: vertical; min-height: 66px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
   input:focus, select:focus, textarea:focus { border-color: var(--btn); }
   .check-line { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
-  .check-line input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--btn); }
+  .check-line input[type="checkbox"] { width: 16px; height: 16px; }
   .actions { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
   .btn {
     display: inline-flex; align-items: center; gap: 6px;
-    background: var(--btn); color: #fff; border: none; border-radius: 8px;
+    border-radius: 8px;
     padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer;
   }
-  .btn:hover { background: var(--btn-hover); }
-  .btn:disabled { opacity: .55; cursor: not-allowed; }
-  .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line-strong); }
-  .btn.ghost:hover { background: var(--nav-active); }
-  .btn.danger { background: transparent; color: var(--err); border: 1px solid var(--err); }
   .btn.small { padding: 4px 10px; font-size: 12px; }
   .objects-editor { display: flex; flex-direction: column; gap: 10px; max-width: 720px; }
   .object-card {
-    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
-    background: var(--input-bg); display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
   }
   .object-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .object-card-head input[type="text"] { flex: 1 1 200px; max-width: 320px; }
@@ -108,11 +68,9 @@
   .prio-selected { display: flex; flex-direction: column; gap: 6px; }
   .prio-row {
     display: flex; align-items: center; gap: 10px;
-    padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 10px; border: 1px solid var(--line);
     background: var(--input-bg);
-    transition: transform .18s ease, background-color .18s ease, opacity .18s ease, box-shadow .18s ease;
   }
-  .prio-row.is-moved { background: var(--nav-active); box-shadow: inset 3px 0 0 var(--btn); }
   .prio-row.is-new { opacity: 0; transform: translateY(-4px); }
   .prio-row.is-removing { opacity: 0; transform: translateX(12px); transition-duration: .15s; }
   .prio-idx {
@@ -134,20 +92,19 @@
   .prio-empty { padding: 6px 2px; }
   .prio-empty[hidden] { display: none; }
   .chip {
-    display: inline-block; font-size: 11px; font-weight: 600; border-radius: 999px;
+    font-size: 11px; font-weight: 600; border-radius: 999px;
     padding: 1px 8px; background: var(--chip); color: var(--chip-text); white-space: nowrap;
   }
   .chip.ok { background: var(--ok-bg); color: var(--ok); }
   .chip.err { background: var(--err-bg); color: var(--err); }
   .chip.warn { background: var(--warn-bg); color: var(--warn); }
   .chip.gray { background: var(--bg); color: var(--sub); border: 1px solid var(--line); }
-  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
   .toolbar input[type="text"] { max-width: 260px; }
   .toolbar select { max-width: 160px; }
   .provider-row {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-    background: var(--card); border: 1px solid var(--line);
-    border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px;
+    border-radius: var(--radius); padding: 14px 16px;
   }
   .provider-main { flex: 1 1 320px; min-width: 0; }
   .provider-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 700; font-size: 15px; }
@@ -156,29 +113,22 @@
   .provider-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
   .provider-actions { flex: 0 0 auto; }
   .muted { color: var(--sub); }
-  .empty { padding: 26px; text-align: center; color: var(--sub); }
   .placeholder { padding: 28px; color: var(--sub); }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--sub); }
   .dot.ok { background: var(--ok); }
   .dot.err { background: var(--err); }
   .check-group { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 2px 0; }
   .check-group-section { flex: 1 1 100%; min-width: 0; }
-  .check-group-title { font-size: 12px; font-weight: 600; color: var(--sub); margin: 2px 0 4px; }
-  .check-group-options { display: flex; flex-wrap: wrap; gap: 8px 18px; flex: 1 1 100%; min-width: 0; }
+  .check-group-title { font-size: 12px; font-weight: 600; color: var(--sub); }
   .session-picker {
-    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
-    background: var(--input-bg); max-width: 720px;
-    transition: border-color .18s ease, box-shadow .18s ease;
-  }
-  .session-picker:focus-within {
-    border-color: var(--btn);
-    box-shadow: 0 0 0 3px rgba(31, 111, 235, .12);
+    padding: 10px 12px;
+    max-width: 720px;
   }
   .picker-head { display: flex; flex-direction: column; gap: 6px; }
   .picker-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 0; }
   .picker-toolbar .picker-search { flex: 1 1 180px; max-width: 320px; }
-  .picker-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; background: var(--card); margin-top: 6px; }
-  .session-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-bottom: 1px dashed var(--line); cursor: pointer; }
+  .picker-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); padding: 4px 6px; margin-top: 6px; }
+  .session-row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
   .session-row:last-child { border-bottom: none; }
   .session-row input[type="checkbox"] { margin-top: 4px; width: 15px; height: 15px; accent-color: var(--btn); }
   .session-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -190,20 +140,17 @@
   .picker-tag {
     display: inline-flex; align-items: center; gap: 4px;
     max-width: 240px; padding: 2px 4px 2px 10px; border-radius: 999px;
-    background: var(--chip); color: var(--chip-text);
     font-size: 12px; font-weight: 600; line-height: 1.5;
     transition: background .15s ease, box-shadow .15s ease;
   }
-  .picker-tag:hover { box-shadow: inset 0 0 0 1px var(--chip-text); }
   .picker-tag-label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .picker-tag-x {
     display: inline-flex; align-items: center; justify-content: center;
     width: 16px; height: 16px; padding: 0; border: none; border-radius: 50%;
     background: transparent; color: inherit; font: inherit; font-size: 11px; line-height: 1;
     cursor: pointer; opacity: .7;
-    transition: background .15s ease, color .15s ease, opacity .15s ease;
   }
-  .picker-tag-x:hover { background: var(--err); color: #fff; opacity: 1; }
+  .picker-tag-x:hover { opacity: 1; }
   .btn.picker-toggle { flex: 0 0 auto; padding: 4px 12px; font-size: 12px; }
   .session-picker.collapsible.collapsed { padding: 8px 10px; }
   .session-picker.collapsible.collapsed .picker-head { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -214,15 +161,14 @@
   .toolbar input[type="date"] { max-width: 150px; }
   .toolbar input.search-wide { max-width: 320px; }
   .page-head select.stats-days { width: auto; max-width: 140px; }
-  .btn.armed, .btn.ghost.armed, .btn.danger.armed { background: var(--err); border-color: var(--err); color: #fff; }
   .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
-  .err-text { color: var(--err); word-break: break-word; overflow-wrap: anywhere; }
+  .err-text { word-break: break-word; overflow-wrap: anywhere; }
   .btn[hidden] { display: none; }
   .poster-engine-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
   .poster-engine-status .libs-missing { color: var(--err); font-size: 12px; }
-  .engine-progress { height: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 0 0 6px; max-width: 620px; }
+  .engine-progress { height: 8px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 0 0 6px; max-width: 620px; }
   .engine-progress[hidden] { display: none; }
-  .engine-progress-fill { height: 100%; width: 0%; background: var(--btn); transition: width .25s ease; }
+  .engine-progress-fill { height: 100%; width: 0%; transition: width .25s ease; }
   .engine-log { margin-top: 10px; max-height: 180px; overflow: auto; background: var(--input-bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--sub); white-space: pre-wrap; word-break: break-all; }
   .engine-log[hidden] { display: none; }
   .poster-styles { max-width: 720px; }
@@ -233,17 +179,14 @@
   .ps-head-tip { color: var(--sub); font-size: 12px; }
   .ps-list { display: flex; flex-direction: column; gap: 8px; }
   .ps-row {
-    border: 1px solid var(--line); border-radius: 12px; background: var(--input-bg);
-    transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
+    border-radius: 12px;
     overflow: hidden;
   }
   .ps-row:hover {
     border-color: var(--line-strong);
-    box-shadow: 0 2px 6px rgba(15, 23, 42, .06), 0 8px 20px rgba(15, 23, 42, .08);
   }
   .ps-row.is-open {
     border-color: var(--btn);
-    box-shadow: 0 0 0 3px rgba(31, 111, 235, .10);
   }
   .ps-row.is-disabled .ps-row-head { opacity: .62; }
   .ps-row.is-disabled .ps-swatch { filter: grayscale(.65); }
@@ -287,7 +230,6 @@
     transition: background-color .15s ease, color .15s ease, border-color .15s ease;
   }
   .ps-icon-btn svg { width: 16px; height: 16px; display: block; transition: transform .18s ease; }
-  .ps-icon-btn:hover { background: var(--nav-active); color: var(--text); border-color: var(--line); }
   .ps-icon-btn:focus-visible { outline: 2px solid var(--btn); outline-offset: 1px; }
   .ps-icon-danger:hover { color: var(--err); background: var(--err-bg); border-color: transparent; }
   .ps-row.is-open [data-ps-expand] svg { transform: rotate(180deg); }
@@ -309,7 +251,6 @@
     box-shadow: 0 1px 2px rgba(0, 0, 0, .22);
     transition: transform .18s ease;
   }
-  .ps-switch input:checked + .ps-switch-track { background: var(--btn); }
   .ps-switch input:checked + .ps-switch-track::after { transform: translateX(14px); }
   .ps-switch input:focus-visible + .ps-switch-track { outline: 2px solid var(--btn); outline-offset: 2px; }
   .ps-editor {
@@ -335,9 +276,7 @@
   .ps-preview-popover {
     position: fixed; z-index: 9999; pointer-events: none;
     width: 380px; max-width: calc(100vw - 24px); padding: 10px;
-    border-radius: 14px; background: var(--card); color: var(--text);
-    border: 1px solid var(--line-strong);
-    box-shadow: 0 12px 32px rgba(15, 23, 42, .22), 0 2px 8px rgba(15, 23, 42, .10);
+    border-radius: 14px; color: var(--text);
     transition: opacity .15s ease;
   }
   .ps-preview-popover[hidden] { display: none; }
@@ -374,8 +313,6 @@
   .ps-tag-custom { color: #5b21b6; background: rgba(124, 58, 237, .14); border-color: rgba(124, 58, 237, .35); }
   .ps-tag-plain { color: var(--sub); background: var(--bg); border-color: var(--line); }
   html.dark .ps-tag-custom, html[data-theme="dark"] .ps-tag-custom { color: #c4b5fd; background: rgba(139, 92, 246, .22); border-color: rgba(167, 139, 250, .45); }
-  .ps-upload-btn { color: var(--btn); border-color: var(--btn); }
-  .ps-upload-btn:hover { background: var(--nav-active); }
   .ps-custom-info {
     display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
     padding: 8px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; background: var(--bg);
@@ -386,16 +323,12 @@
     position: fixed; inset: 0; z-index: 10000;
     display: flex; align-items: flex-start; justify-content: center;
     padding: 28px 16px; overflow-y: auto;
-    background: rgba(15, 23, 42, .48);
     animation: psModalFade .16s ease;
   }
   .ps-modal-overlay[hidden] { display: none; }
   .ps-modal {
     width: min(560px, 100%); max-height: calc(100vh - 56px); overflow-y: auto;
-    background: var(--card); color: var(--text);
-    border: 1px solid var(--line-strong); border-radius: 14px;
-    box-shadow: 0 18px 48px rgba(15, 23, 42, .28), 0 2px 8px rgba(15, 23, 42, .12);
-    animation: psModalIn .18s ease;
+    color: var(--text);
   }
   html.dark .ps-modal, html[data-theme="dark"] .ps-modal {
     box-shadow: 0 20px 56px rgba(0, 0, 0, .6), 0 2px 10px rgba(0, 0, 0, .4);
@@ -433,7 +366,6 @@
   .batch-bar {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     padding: 10px 12px; margin-bottom: 12px;
-    background: var(--chip); border: 1px solid var(--line-strong); border-radius: var(--radius);
   }
   .batch-bar[hidden] { display: none; }
   .batch-bar input[type="text"] { width: 90px; max-width: 90px; }
@@ -448,15 +380,10 @@
   }
   .sub-card {
     position: relative;
-    background: var(--card); border: 1px solid var(--line);
     border-left: 3px solid var(--line);
     border-radius: 14px; padding: 14px 16px; margin-bottom: 14px;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 4px 14px rgba(0, 0, 0, .04);
-    transition: box-shadow .2s ease, transform .2s ease, border-color .2s ease;
   }
   .sub-card:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 10px rgba(0, 0, 0, .08), 0 10px 24px rgba(0, 0, 0, .07);
     border-left-color: var(--btn);
   }
   .sub-card.expanded { border-left-color: var(--btn); }
@@ -477,6 +404,10 @@
   .sub-stat { border-radius: 999px; }
   .sub-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .sub-actions .btn, .item-actions .btn { padding: 4px 12px; font-size: 12px; }
+  .sub-rename-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 8px 2px; }
+  .sub-rename-row input[type="text"] { flex: 1 1 200px; max-width: 320px; }
+  .sub-rename-row .btn { padding: 4px 12px; font-size: 12px; }
+  .sub-rename-err { flex: 1 1 100%; }
   .sub-toggle-btn { flex: 0 0 auto; }
   .sub-chevron {
     display: inline-flex; align-items: center; justify-content: center;
@@ -498,30 +429,22 @@
   .item-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
   .item-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--sub); }
   .item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; }
-  .table-wrap { width: 100%; overflow-x: auto; }
   .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .data-table th, .data-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .data-table th, .data-table td { text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
   .data-table th { color: var(--sub); font-weight: 600; font-size: 12px; white-space: nowrap; }
   .data-table tbody tr:last-child td { border-bottom: none; }
   .data-table td.nowrap { white-space: nowrap; }
-  .data-table tbody tr[data-href] { cursor: pointer; }
-  .data-table tbody tr[data-href]:hover { background: var(--bg); }
   .log-content-preview {
     max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    cursor: pointer; border-radius: 6px; padding: 1px 4px; margin: -1px -4px;
-    transition: background .15s ease, color .15s ease;
+    cursor: pointer; padding: 1px 4px; margin: -1px -4px;
   }
   .log-content-preview:hover, .log-content-preview:focus {
-    background: var(--chip); color: var(--chip-text); outline: none;
+    outline: none;
   }
   .log-preview-pop {
     position: fixed; z-index: 999; max-width: 380px; min-width: 200px;
-    background: var(--card); color: var(--text);
-    border: 1px solid var(--line); border-radius: 12px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
-    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    color: var(--text);
     padding: 12px 14px; font-size: 13px; line-height: 1.55;
-    animation: popIn .16s ease;
   }
   .log-preview-pop[hidden] { display: none; }
   .log-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
@@ -530,10 +453,8 @@
   .preview-text.muted { color: var(--sub); }
   .preview-img { display: block; max-width: 320px; max-height: 220px; border-radius: 10px; border: 1px solid var(--line); margin-top: 8px; }
   .preview-hint { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); color: var(--sub); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-  .pager-info { color: var(--sub); font-size: 13px; }
   .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
-  .stat-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+  .stat-card { border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
   .stat-label { color: var(--sub); font-size: 12px; }
   .stat-value { font-size: 22px; font-weight: 800; line-height: 1.3; margin-top: 2px; word-break: break-word; }
   .stat-extra { color: var(--sub); font-size: 12px; margin-top: 2px; }
@@ -576,12 +497,11 @@
   .check-group[hidden], .weekday-checks[hidden] { display: none; }
   @media (max-width: 760px) {
     .layout { flex-direction: column; }
-    .sidenav { width: 100%; flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; min-height: 0; position: static; border-right: none; border-bottom: 1px solid var(--line); }
+    .sidenav { width: 100%; flex: 0 0 auto; position: static; }
     .main { padding: 16px 14px 32px; width: 100%; }
     .sub-head { flex-direction: column; align-items: stretch; }
     .sub-actions { width: 100%; justify-content: flex-end; }
     .item-row { flex-wrap: wrap; }
-    .log-preview-pop { max-width: calc(100vw - 24px); }
     .item-actions { width: 100%; }
     .stat-grid { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
     .stat-value { font-size: 19px; }
@@ -893,8 +813,6 @@
   .card, .stat-card, .ps-row, .object-card, .provider-row {
     --card-bd-1: var(--line);
     --card-bd-2: var(--line-strong);
-    border: 1px solid var(--line);
-    background: var(--card);
     border: 1px solid transparent;
     background:
       linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
@@ -907,8 +825,6 @@
   .sub-card {
     --card-bd-1: var(--line);
     --card-bd-2: var(--line-strong);
-    border: 1px solid var(--line);
-    background: var(--card);
     border: 1px solid transparent;
     background:
       linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
@@ -981,8 +897,6 @@
   .session-picker:hover { border-color: var(--line-strong); }
   .session-picker:focus-within { border-color: var(--accent-1); box-shadow: 0 0 0 3px var(--ring); }
   .picker-list { border-radius: 10px; background: var(--glass-bg); }
-  .session-row { border-radius: 8px; padding: 6px 8px; transition: background .15s ease; }
-  .session-row:hover { background: var(--nav-active); }
   .prio-row {
     border-radius: 10px;
     transition: transform .18s ease, background-color .18s ease, opacity .18s ease, box-shadow .18s ease;
@@ -1119,7 +1033,7 @@
     backdrop-filter: blur(16px) saturate(150%);
     box-shadow: 0 22px 54px -14px rgba(0, 0, 0, .55), 0 0 0 1px var(--ring-soft), 0 0 34px -14px var(--glow);
   }
-  .log-preview-pop { border-radius: 14px; animation: popIn .18s var(--ease); }
+  .log-preview-pop { border-radius: 14px; }
   .log-preview-title { display: inline-flex; align-items: center; gap: 6px; }
   .preview-img { border-color: var(--line); }
   .ps-modal-overlay {
@@ -1156,6 +1070,8 @@
   .ps-switch input:checked + .ps-switch-track { background: var(--accent-grad); }
   .ps-icon-btn:hover { background: var(--nav-active); color: var(--text); border-color: var(--line-strong); }
   .sub-title-ic { display: inline-flex; align-items: center; color: var(--accent-1); }
+  .sub-title-text { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub-members { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub-card .sub-head:hover { background: var(--nav-active); }
   .item-row { transition: background .16s ease, box-shadow .16s ease; }
   .item-row:hover { background: var(--row-hover-a); box-shadow: inset 3px 0 0 var(--accent-1); border-radius: 10px; padding-left: 8px; padding-right: 8px; }
@@ -1289,7 +1205,7 @@
   .ms-panel {
     position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40;
     display: flex; flex-direction: column; gap: 8px; padding: 10px;
-    background: var(--card); border: 1px solid var(--line-strong); border-radius: 12px;
+    border: 1px solid var(--line-strong); border-radius: 12px;
     box-shadow: 0 18px 40px -18px rgba(0, 0, 0, .45), 0 0 0 1px var(--line) inset;
     opacity: 0; visibility: hidden; transform: translateY(-6px) scale(.98); transform-origin: top center;
     pointer-events: none;
@@ -1377,7 +1293,7 @@
   .cs-panel {
     position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40;
     display: flex; flex-direction: column; gap: 2px; padding: 5px; max-height: 260px; overflow-y: auto;
-    background: var(--card); border: 1px solid var(--line-strong); border-radius: 12px;
+    border: 1px solid var(--line-strong); border-radius: 12px;
     box-shadow: 0 18px 40px -18px rgba(0, 0, 0, .45), 0 0 0 1px var(--line) inset;
     scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
     opacity: 0; visibility: hidden; transform: translateY(-6px) scale(.98); transform-origin: top center;
@@ -1605,15 +1521,18 @@
       <div class="ps-modal-field">
         <span class="ps-field-label">HTML 模板文件 <span class="ps-required">*</span></span>
         <input type="file" id="psUploadFile" class="ps-file-input" accept=".html,.htm,text/html">
+        <!-- 512KB 与后端 custom_styles.MAX_HTML_BYTES 及 PS_UPLOAD_MAX_BYTES 保持一致 -->
         <span class="hint" id="psUploadFileMeta" data-ps-upload-filemeta>未选择文件（单个 HTML 文件，最大 512KB）</span>
       </div>
       <label class="ps-modal-field" for="psUploadName">
         <span class="ps-field-label">风格名称 <span class="ps-required">*</span></span>
+        <!-- maxlength=40 与后端 custom_styles.MAX_NAME_LEN 保持一致 -->
         <input type="text" id="psUploadName" maxlength="40" placeholder="我的油价公报风" autocomplete="off">
         <span class="hint">1–40 字，不能与内置风格同名</span>
       </label>
       <label class="ps-modal-field" for="psUploadRatio">
         <span class="ps-field-label">画幅比例</span>
+        <!-- 画幅选项与后端 custom_styles.ALLOWED_CUSTOM_SIZES 保持一致 -->
         <select id="psUploadRatio">
           <option value="1080x1440" selected>3:4（1080×1440）</option>
           <option value="1080x1920">9:16（1080×1920）</option>
@@ -1791,6 +1710,7 @@
   let bridge = null;
   let statusTimer = null;
   let routeSeq = 0;
+  const routeCache = new Map();
   let providersCache = [];
   let providerFilters = { text: "", status: "all" };
   let enginePollTimer = null;
@@ -1803,6 +1723,8 @@
   let psPreviewGlobalsBound = false;
   const psPreviewCache = new Map();
   const psCustomStyles = new Map();
+  // 上传大小上限：与后端 custom_styles.MAX_HTML_BYTES（512*1024）保持一致，
+  // 仅作前端预检，最终仍由后端校验；改动需两端同步。
   const PS_UPLOAD_MAX_BYTES = 512 * 1024;
   let psCustomListSeq = 0;
   let psUploadTargetEditor = null;
@@ -1823,9 +1745,21 @@
   }
 
   // 内联 SVG sprite 图标：返回 <svg class="ic ..."><use href="#i-xxx"></use></svg>
+  // name 仅允许下方 sprite 内已声明的 symbol id 白名单，非法名回退 info，
+  // 避免未转义字符串直拼进 <use href>。
+  const ICON_SPRITE_IDS = new Set([
+    "settings", "providers", "subscriptions", "logs", "stats", "search",
+    "refresh", "save", "plus", "trash", "check", "x", "chevron-down",
+    "chevron-left", "chevron-right", "chevron-up", "arrow-up", "arrow-down",
+    "play", "pause", "eye", "download", "upload", "sun", "moon", "monitor",
+    "sparkles", "filter", "clock", "user", "shield", "image", "send",
+    "external-link", "more", "info", "alert", "calendar", "layers", "palette",
+  ]);
   function icon(name, cls) {
+    const key = String(name == null ? "" : name);
+    const safe = ICON_SPRITE_IDS.has(key) ? key : "info";
     const c = cls ? "ic " + cls : "ic";
-    return '<svg class="' + c + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-' + name + '"></use></svg>';
+    return '<svg class="' + c + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-' + safe + '"></use></svg>';
   }
 
   function hintHtml(text) {
@@ -2208,6 +2142,8 @@
     empty.hidden = !!list.querySelector("[data-object-item]");
   }
 
+  // 与后端 providers/oil_price/params.py 的 DEFAULT_GEN_STYLES 前 5 套保持同步
+  // （名称 / prompt 文案）；新 5 套由接口返回，这里仅作旧 5 套兜底与内置判定。
   const POSTER_BUILTIN_DEFAULTS = [
     { name: "红色促销", prompt: "高饱和中国红渐变背景，顶部金色警灯与喇叭装饰，底部加油站与油枪剪影，金色光斑与斜向射线点缀，醒目促销氛围，中部留白" },
     { name: "晴空卡通", prompt: "明亮天蓝色天空渐变背景，顶部白色云朵与太阳，底部卡通加油站、小汽车与绿树，圆润可爱的卡通插画风格，中部留白" },
@@ -2242,6 +2178,8 @@
     return el ? String(el.value || "").trim() : "";
   }
 
+  // 内置 10 套风格名白名单：来源为后端 params.DEFAULT_GEN_STYLES，
+  // 新增 / 改名内置风格时需同步此列表（仅用于前端识别内置风格）。
   const PS_BUILTIN_STYLE_NAMES = [
     "红色促销", "晴空卡通", "米白简约", "暖彩水彩", "深蓝夜色",
     "手账种草风", "汽车杂志风", "民生提醒风", "通勤插画风格", "国潮水墨风",
@@ -2271,10 +2209,20 @@
     return (Math.round(n / 104857.6) / 10) + " MB";
   }
 
+  // 后端写入 UTC ISO 时间（如 2026-12-22T02:00:00Z），这里按浏览器本地时区
+  // 格式化为 YYYY-MM-DD HH:mm，避免页面「更新于」比本地时间早 8 小时。
   function psFormatCustomTime(raw) {
     const text = String(raw == null ? "" : raw).trim();
     if (!text) return "";
-    return text.replace("T", " ").replace(/\.\d+.*$/, "").replace(/Z$/, "");
+    const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+    const iso = text.indexOf("T") > 0 && !hasZone ? text + "Z" : text;
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) {
+      return text.replace("T", " ").replace(/\.\d+.*$/, "").replace(/Z$/, "");
+    }
+    const pad2 = function (n) { return n < 10 ? "0" + n : String(n); };
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+      " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   }
 
   function psCustomMetaText(info) {
@@ -2465,7 +2413,6 @@
         list.innerHTML = styles.map(function (item) {
           return posterStyleRowHtml({ name: item.name, prompt: item.prompt, enabled: item.enabled !== false }, false);
         }).join("");
-        psPreviewCache.clear();
         if (psPreviewPinnedRow) psPreviewPinnedRow = null;
         psHidePreview();
         refreshPosterStyles(editor);
@@ -2534,6 +2481,8 @@
         if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "删除模板失败");
         psCustomStyles.delete(name);
         psPreviewCache.clear();
+        routeCacheInvalidate("settings");
+        routeCacheInvalidate("provider");
         if (psPreviewPinnedRow === row) { psPreviewPinnedRow = null; psHidePreview(); }
         else if (psPreviewAnchorRow === row) psHidePreview();
         psSyncPosterStyleRow(row);
@@ -2807,6 +2756,8 @@
       psCustomStyles.set(entry.name, entry);
       const targetEditor = psUploadTargetEditor;
       psPreviewCache.clear();
+      routeCacheInvalidate("settings");
+      routeCacheInvalidate("provider");
       if (psPreviewPinnedRow) psPreviewPinnedRow = null;
       psHidePreview();
       psUploadBusy = false;
@@ -3925,6 +3876,13 @@
       selectedEl.innerHTML = chips.length ? chips.join("") : '<span class="picker-selected-empty">未选择会话</span>';
       if (countEl) countEl.textContent = "已选 " + selected.size;
     };
+    const schedulePaint = function () {
+      if (picker._searchTimer) clearTimeout(picker._searchTimer);
+      picker._searchTimer = setTimeout(function () {
+        picker._searchTimer = null;
+        paint();
+      }, 150);
+    };
     if (!picker._bound) {
       listEl.addEventListener("change", function (e) {
         const target = e.target;
@@ -3944,7 +3902,7 @@
         selected.delete(umo);
         paint();
       });
-      if (searchEl) searchEl.addEventListener("input", paint);
+      if (searchEl) searchEl.addEventListener("input", schedulePaint);
       picker._bound = true;
     }
     paint();
@@ -4124,6 +4082,7 @@
         try {
           const res = await bridge.apiPost("poster-engine/install", { mirror: "auto" });
           if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "启动安装失败");
+          routeCacheInvalidate("settings");
           renderPosterEngine({ state: "installing", installed: false, progress: 0, stage: "准备中", log: [], error: "" });
           scheduleEnginePoll(seq);
           setStatus("已开始下载安装渲染引擎");
@@ -4144,6 +4103,7 @@
           try {
             const res = await bridge.apiPost("poster-engine/remove", {});
             if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "删除失败");
+            routeCacheInvalidate("settings");
             setStatus("已删除已下载的海报渲染引擎组件", "ok");
             await refreshPosterEngine(seq);
           } catch (e) {
@@ -4164,10 +4124,15 @@
   }
 
   async function loadSettings(seq) {
-    app.innerHTML = '<div class="card placeholder">正在加载平台设置…</div>';
-    const data = await bridge.apiGet("settings/get");
-    if (seq !== routeSeq) return;
-    if (!data || data.ok === false) throw new Error((data && data.message) || "读取平台设置失败");
+    const cacheKey = routeKeyFor("settings", "");
+    let data = routeCacheGet(cacheKey);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载平台设置…</div>';
+      data = await bridge.apiGet("settings/get");
+      if (seq !== routeSeq) return;
+      if (!data || data.ok === false) throw new Error((data && data.message) || "读取平台设置失败");
+      routeCacheSet(cacheKey, data);
+    }
     const fields = data.fields || [];
     const values = data.values || {};
     const groups = groupFields(fields);
@@ -4194,6 +4159,9 @@
       try {
         const res = await bridge.apiPost("settings/save", { values: collected.values });
         if (res && res.ok === false) throw new Error(res.message || "保存失败");
+        routeCacheInvalidate("settings");
+        routeCacheInvalidate("providers");
+        routeCacheInvalidate("provider");
         const changed = (res && res.changed) || [];
         setStatus(changed.length ? "已保存（变更：" + changed.join("、") + "）" : "已保存（无变化）", "ok");
       } catch (e) {
@@ -4267,6 +4235,8 @@
     try {
       const res = await bridge.apiPost("providers/toggle", { provider_id: id, enabled: want });
       if (res && res.ok === false) throw new Error(res.message || "切换失败");
+      routeCacheInvalidate("providers");
+      routeCacheInvalidate("provider");
       const idx = providersCache.findIndex(function (p) { return p.id === id; });
       if (idx >= 0) {
         providersCache[idx] = res.provider || Object.assign({}, providersCache[idx], { enabled: want });
@@ -4280,10 +4250,15 @@
   }
 
   async function loadProviders(seq) {
-    app.innerHTML = '<div class="card placeholder">正在加载内容源…</div>';
-    const data = await bridge.apiGet("providers/list");
-    if (seq !== routeSeq) return;
-    if (!data || data.ok === false) throw new Error((data && data.message) || "读取内容源列表失败");
+    const cacheKey = routeKeyFor("providers", "");
+    let data = routeCacheGet(cacheKey);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载内容源…</div>';
+      data = await bridge.apiGet("providers/list");
+      if (seq !== routeSeq) return;
+      if (!data || data.ok === false) throw new Error((data && data.message) || "读取内容源列表失败");
+      routeCacheSet(cacheKey, data);
+    }
     providersCache = data.providers || [];
     let html = '<div class="page-head"><h1>' + icon("providers") + '<span>内容源</span></h1><span class="sub">共 ' + providersCache.length + ' 个内容源 · 点击「配置」进入对应内容源的独立配置子页</span></div>';
     html += '<div class="toolbar"><input type="text" id="providerSearch" placeholder="搜索名称 / ID / 描述">' +
@@ -4303,10 +4278,15 @@
   // ---------------- 内容源独立配置子页 ----------------
 
   async function loadProviderDetail(providerId, seq) {
-    app.innerHTML = '<div class="card placeholder">正在加载内容源配置…</div>';
-    const data = await bridge.apiGet("providers/config/get", { provider_id: providerId });
-    if (seq !== routeSeq) return;
-    if (!data || data.ok === false) throw new Error((data && data.message) || "读取内容源配置失败");
+    const cacheKey = routeKeyFor("provider", providerId);
+    let data = routeCacheGet(cacheKey);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载内容源配置…</div>';
+      data = await bridge.apiGet("providers/config/get", { provider_id: providerId });
+      if (seq !== routeSeq) return;
+      if (!data || data.ok === false) throw new Error((data && data.message) || "读取内容源配置失败");
+      routeCacheSet(cacheKey, data);
+    }
     const provider = data.provider || { id: providerId, name: providerId };
     const allFields = data.fields || [];
     const formFields = allFields.filter(function (f) { return f.name !== "enable"; });
@@ -4359,9 +4339,8 @@
     }
     (async function () {
       try {
-        const data = await bridge.apiGet("sessions/list", { search: "" });
+        const sessions = await loadSessions();
         if (seq !== routeSeq) return;
-        const sessions = (data && data.sessions) || [];
         const sel = $("testSendTarget");
         if (!sel) return;
         sessions.forEach(function (s) {
@@ -4418,6 +4397,8 @@
       try {
         const res = await bridge.apiPost("providers/config/save", { provider_id: provider.id, values: collected.values });
         if (res && res.ok === false) throw new Error(res.message || "保存失败");
+        routeCacheInvalidate("provider");
+        routeCacheInvalidate("providers");
         const changed = (res && res.changed) || [];
         setStatus(changed.length ? "已保存（变更：" + changed.join("、") + "）" : "已保存（无变化）", "ok");
         await loadProviderDetail(provider.id, seq);
@@ -4438,6 +4419,10 @@
   let subSelected = new Set();
   let subItemPages = {};
   let expandedSubs = new Set();
+  let subRenameId = "";
+  let subRenameDraft = "";
+  let subRenameError = "";
+  let subRenameSaving = false;
   let subPageClampRetry = false;
   let logFilters = { date_from: "", date_to: "", provider_id: "", status: "all", search: "", page: 1, page_size: 20 };
   let logData = { logs: [], total: 0, page: 1, pages: 1, summary: {}, providers: [] };
@@ -4445,6 +4430,8 @@
   let logPreviewPinned = false;
   let logPreviewHideTimer = null;
   let logPreviewGlobalBound = false;
+  const logImageCache = new Map();
+  const logImageLoading = new Set();
   let statsDays = 7;
   let statsData = null;
 
@@ -4652,6 +4639,7 @@
   }
 
   function reloadSubscriptions() {
+    routeCacheInvalidate("subscriptions");
     routeSeq += 1;
     const seq = routeSeq;
     loadSubscriptions(seq).catch(function (e) {
@@ -4675,21 +4663,24 @@
   }
 
   async function loadSubscriptions(seq) {
-    app.innerHTML = '<div class="card placeholder">正在加载订阅管理…</div>';
-    let data = null;
+    const cacheKey = routeKeyFor("subscriptions", "");
+    let data = routeCacheGet(cacheKey);
     let error = "";
-    try {
-      data = await bridge.apiGet("subscriptions/list", {
-        search: subFilters.search,
-        provider_id: subFilters.provider_id,
-        status: subFilters.status,
-        page: subFilters.page,
-        page_size: subFilters.page_size,
-      });
-    } catch (e) {
-      error = errMsg(e);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载订阅管理…</div>';
+      try {
+        data = await bridge.apiGet("subscriptions/list", {
+          search: subFilters.search,
+          provider_id: subFilters.provider_id,
+          status: subFilters.status,
+          page: subFilters.page,
+          page_size: subFilters.page_size,
+        });
+      } catch (e) {
+        error = errMsg(e);
+      }
+      if (seq !== routeSeq) return;
     }
-    if (seq !== routeSeq) return;
     if (!error && (!data || data.ok === false)) {
       error = (data && data.message) || "读取订阅列表失败";
     }
@@ -4701,6 +4692,7 @@
       renderSubscriptionsPage(error);
       return;
     }
+    routeCacheSet(cacheKey, data);
     const respPage = Math.max(1, num(data.page) || 1);
     const respPages = Math.max(1, num(data.pages) || 1);
     if (respPage > respPages && respPages >= 1 && respPage > 1) {
@@ -4806,14 +4798,28 @@
     else if (status === "active") chipKind = "ok";
     else if (status === "paused") chipKind = "warn";
     else if (status === "blocked") chipKind = "err";
+    const titleText = sub.session_name || sub.display_name || sub.umo || "未命名会话";
+    const hasNote = !!(sub.display_name && String(sub.display_name).trim());
+    const isGroup = String(sub.scope || "") === "group";
+    const members = Array.isArray(sub.session_members)
+      ? sub.session_members.filter(function (m) { return String(m || "").trim(); })
+      : [];
+    let memberHint = "";
+    if (isGroup && !sub.session_name && members.length) {
+      const shown = members.slice(0, 2).join("、");
+      const memberTotal = num(sub.session_member_count) || members.length;
+      memberHint = '<span class="hint sub-members">群成员：' + esc(shown) +
+        (memberTotal > 2 ? " 等 " + num(memberTotal) + " 人" : "") + "</span>";
+    }
     let html = '<article class="sub-card ' + (expanded ? "expanded" : "collapsed") + '" data-sub-id="' + esc(sub.id) + '">';
     html += '<div class="sub-head" data-sub-toggle="1" data-sub-id="' + esc(sub.id) + '"><div class="sub-main">';
-    html += '<div class="sub-title"><span class="sub-title-ic">' + icon("user", "sm") + "</span><span>" + esc(sub.display_name || sub.umo || "未命名会话") + "</span>" +
+    html += '<div class="sub-title"><span class="sub-title-ic">' + icon("user", "sm") + '</span><span class="sub-title-text" title="' + esc(sub.umo || "") + '">' + esc(titleText) + "</span>" +
+      (hasNote ? '<span class="chip gray sub-note-tag">备注</span>' : "") +
       (sub.scope_label ? '<span class="chip gray">' + esc(sub.scope_label) + "</span>" : "") +
       '<span class="chip ' + chipKind + '">' + esc(chipLabel) + "</span>" +
       (sub.blocked && status !== "blocked" ? '<span class="chip err">blocked</span>' : "") +
       "</div>";
-    html += '<div class="sub-meta"><span class="provider-id">' + esc(sub.umo || "") + "</span>" +
+    html += '<div class="sub-meta"><span class="provider-id">' + esc(sub.umo || "") + "</span>" + memberHint +
       (sub.created_at ? '<span class="hint">创建于 ' + esc(sub.created_at) + "</span>" : "") +
       (sub.created_by ? '<span class="hint">创建者 ' + esc(sub.created_by) + "</span>" : "") +
       '<span class="chip gray sub-stat">' + num(sub.active_item_count) + " / " + num(sub.item_count) + " 项有效" +
@@ -4822,6 +4828,7 @@
       "</div>";
     html += "</div>";
     html += '<div class="sub-actions">' +
+      '<button type="button" class="btn ghost" data-action="rename_sub" data-id="' + esc(sub.id) + '">' + icon("save", "sm") + "<span>备注</span></button>" +
       (status === "active"
         ? '<button class="btn ghost" data-action="pause_subscription" data-id="' + esc(sub.id) + '">' + icon("pause", "sm") + "<span>暂停主体</span></button>"
         : '<button class="btn ghost" data-action="resume_subscription" data-id="' + esc(sub.id) + '">' + icon("play", "sm") + "<span>恢复主体</span></button>") +
@@ -4829,6 +4836,14 @@
       '" aria-expanded="' + (expanded ? "true" : "false") + '"><span class="sub-chevron" aria-hidden="true">' + icon("chevron-down", "sm") + '</span><span>' +
       (expanded ? "收起" : "展开") + "</span></button>" +
       "</div></div>";
+    if (subRenameId === subId) {
+      html += '<div class="sub-rename-row">' +
+        '<input type="text" data-sub-rename-input="1" maxlength="40" placeholder="给这个会话起个备注" aria-label="会话备注" value="' + esc(subRenameDraft) + '">' +
+        '<button type="button" class="btn" data-action="rename_sub_save" data-id="' + esc(sub.id) + '">' + icon("check", "sm") + "<span>保存</span></button>" +
+        '<button type="button" class="btn ghost" data-action="rename_sub_cancel" data-id="' + esc(sub.id) + '">' + icon("x", "sm") + "<span>取消</span></button>" +
+        (subRenameError ? '<span class="err-text sub-rename-err">' + esc(subRenameError) + "</span>" : "") +
+        "</div>";
+    }
     if (!items.length) {
       html += '<div class="hint sub-empty">' + icon("info", "sm") + "<span>该订阅主体暂无订阅项</span></div>";
     } else if (!expanded) {
@@ -4941,6 +4956,8 @@
     if (!root) return;
     root.addEventListener("click", onSubClick);
     root.addEventListener("change", onSubChange);
+    root.addEventListener("keydown", onSubRenameKeydown);
+    root.addEventListener("input", onSubRenameInput);
     const searchEl = $("subSearch");
     if (searchEl) {
       searchEl.addEventListener("input", function (e) { subFilters.search = e.target.value; });
@@ -4979,6 +4996,9 @@
     try {
       const res = await bridge.apiPost("subscriptions/manage", payload);
       if (!res || res.ok === false) throw new Error((res && res.message) || "操作失败");
+      routeCacheInvalidate("subscriptions");
+      routeCacheInvalidate("subscription_edit");
+      routeCacheInvalidate("stats");
       setStatus(okText, "ok");
       if ($("subPage")) reloadSubscriptions();
       else if (btn) btn.disabled = false;
@@ -5059,6 +5079,18 @@
       subManageAndReload({ action: action, subscription_id: entityId }, "已" + sverb + "该订阅主体", btn);
       return;
     }
+    if (action === "rename_sub") {
+      openSubRename(rawId);
+      return;
+    }
+    if (action === "rename_sub_save") {
+      submitSubRename(btn);
+      return;
+    }
+    if (action === "rename_sub_cancel") {
+      cancelSubRename();
+      return;
+    }
     if (action === "batch_clear") {
       subSelected = new Set();
       const root = $("subPage");
@@ -5096,6 +5128,101 @@
         subManageAndReload({ action: "delete_items", item_ids: current }, "已批量退订 " + current.length + " 项", btn);
       });
       return;
+    }
+  }
+
+  // ---------------- 订阅主体备注（内联编辑） ----------------
+
+  function openSubRename(subId) {
+    const sid = String(subId == null ? "" : subId);
+    if (!sid) return;
+    let draft = "";
+    (subData.subscriptions || []).forEach(function (s) {
+      if (String(s.id) === sid) draft = s.display_name ? String(s.display_name) : "";
+    });
+    subRenameId = sid;
+    subRenameDraft = draft;
+    subRenameError = "";
+    subRenameSaving = false;
+    renderSubscriptionsPage("");
+    const input = document.querySelector("#subPage [data-sub-rename-input]");
+    if (input) {
+      input.focus();
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch (e) {}
+    }
+  }
+
+  function cancelSubRename() {
+    if (!subRenameId && !subRenameError) return;
+    subRenameId = "";
+    subRenameDraft = "";
+    subRenameError = "";
+    subRenameSaving = false;
+    renderSubscriptionsPage("");
+  }
+
+  function onSubRenameInput(e) {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("[data-sub-rename-input]")) return;
+    subRenameDraft = String(t.value || "");
+  }
+
+  function onSubRenameKeydown(e) {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches("[data-sub-rename-input]")) return;
+    if (e.key === "Enter" || e.keyCode === 13) {
+      e.preventDefault();
+      const row = t.closest(".sub-rename-row");
+      const saveBtn = row ? row.querySelector('[data-action="rename_sub_save"]') : null;
+      submitSubRename(saveBtn);
+    } else if (e.key === "Escape" || e.keyCode === 27) {
+      e.preventDefault();
+      cancelSubRename();
+    }
+  }
+
+  async function submitSubRename(btn) {
+    if (!subRenameId || subRenameSaving) return;
+    const input = document.querySelector("#subPage [data-sub-rename-input]");
+    const raw = input ? String(input.value || "") : subRenameDraft;
+    // 与后端一致：去掉控制字符并裁剪首尾空白，长度不超过 40 个字
+    const value = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+    subRenameDraft = raw;
+    if (value.length > 40) {
+      subRenameError = "备注长度不能超过 40 个字";
+      renderSubscriptionsPage("");
+      return;
+    }
+    const sidRaw = subRenameId;
+    const numId = Number(sidRaw);
+    const entityId = isFinite(numId) ? numId : sidRaw;
+    subRenameSaving = true;
+    if (btn) btn.disabled = true;
+    setStatus("处理中…");
+    try {
+      const res = await bridge.apiPost("subscriptions/manage", {
+        action: "rename_subscription",
+        subscription_id: entityId,
+        display_name: value,
+      });
+      if (!res || res.ok === false) {
+        throw new Error((res && (res.error || res.message)) || "保存备注失败");
+      }
+      subRenameSaving = false;
+      subRenameId = "";
+      subRenameDraft = "";
+      subRenameError = "";
+      routeCacheInvalidate("subscriptions");
+      routeCacheInvalidate("subscription_edit");
+      routeCacheInvalidate("stats");
+      setStatus(value ? "已保存备注" : "已清除备注", "ok");
+      if ($("subPage")) reloadSubscriptions();
+    } catch (e) {
+      subRenameSaving = false;
+      subRenameError = "保存失败：" + errMsg(e);
+      setStatus("操作失败：" + errMsg(e), "err");
+      if ($("subPage")) renderSubscriptionsPage("");
+      else if (btn) btn.disabled = false;
     }
   }
 
@@ -5293,15 +5420,18 @@
   }
 
   async function loadSubscriptionEdit(itemId, seq) {
-    app.innerHTML = '<div class="card placeholder">正在加载订阅配置…</div>';
-    let data = null;
+    const cacheKey = routeKeyFor("subscription_edit", itemId);
+    let data = routeCacheGet(cacheKey);
     let error = "";
-    try {
-      data = await bridge.apiGet("subscriptions/item/get", { id: itemId });
-    } catch (e) {
-      error = errMsg(e);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载订阅配置…</div>';
+      try {
+        data = await bridge.apiGet("subscriptions/item/get", { id: itemId });
+      } catch (e) {
+        error = errMsg(e);
+      }
+      if (seq !== routeSeq) return;
     }
-    if (seq !== routeSeq) return;
     if (!error && (!data || data.ok === false)) {
       error = (data && data.message) || "读取订阅配置失败";
     }
@@ -5310,6 +5440,7 @@
       app.innerHTML = '<div id="subEditPage">' + editErrorCardHtml(error) + "</div>";
       return;
     }
+    routeCacheSet(cacheKey, data);
     try {
       renderSubscriptionEdit(itemId, data, seq);
     } catch (e) {
@@ -5457,6 +5588,9 @@
             time_hhmm: timeRaw,
           });
           if (!res || res.ok === false) throw new Error((res && res.message) || "保存失败");
+          routeCacheInvalidate("subscriptions");
+          routeCacheInvalidate("subscription_edit");
+          routeCacheInvalidate("stats");
           setEditStatus("已保存订阅配置", "ok");
           if (seq !== routeSeq) return;
           location.hash = "#/subscriptions";
@@ -5510,6 +5644,71 @@
     return null;
   }
 
+  function logImageSrc(raw) {
+    const img = String(raw == null ? "" : raw);
+    const valid = img.indexOf("data:image/") === 0 && img.indexOf('"') < 0;
+    if (!valid) return "";
+    return img;
+  }
+
+  function logPreviewImageHtml(log) {
+    const inline = logImageSrc(log && log.content_image != null ? log.content_image : "");
+    if (inline) {
+      return '<img class="preview-img" src="' + inline + '" alt="消息图片">';
+    }
+    if (!logHasPreviewImage(log)) return "";
+    const cacheKey = log && log.id != null ? String(log.id) : "";
+    if (cacheKey && logImageCache.has(cacheKey)) {
+      const cached = logImageSrc(logImageCache.get(cacheKey));
+      if (cached) {
+        return '<img class="preview-img" src="' + cached + '" alt="消息图片">';
+      }
+      return '<div class="preview-text muted">图片不可用</div>';
+    }
+    return '<div class="preview-text muted">图片加载中…</div>';
+  }
+
+  function logPreviewImageId() {
+    if (!logPreviewAnchor || !logPreviewAnchor.getAttribute) return "";
+    return String(logPreviewAnchor.getAttribute("data-log-preview") || "");
+  }
+
+  function applyLogImageToPopover(id) {
+    if (!id || logPreviewImageId() !== id) return;
+    const pop = $("logPreviewPop");
+    if (!pop || pop.hasAttribute("hidden")) return;
+    const log = findLogById(id);
+    if (!log) return;
+    pop.innerHTML = logPreviewPopHtml(log);
+    positionLogPreview(pop, logPreviewAnchor);
+  }
+
+  async function fetchLogImageData(log, id) {
+    if (!id || logImageLoading.has(id) || logImageCache.has(id)) return;
+    if (log && logImageSrc(log.content_image)) return;
+    logImageLoading.add(id);
+    let dataUri = "";
+    try {
+      const res = await bridge.apiGet("delivery/log-image", { id: id });
+      if (res && res.ok !== false) {
+        dataUri = logImageSrc(res.content_image);
+      }
+    } catch (e) {
+      dataUri = "";
+    } finally {
+      logImageLoading.delete(id);
+    }
+    logImageCache.set(id, dataUri);
+    applyLogImageToPopover(id);
+  }
+
+  function ensureLogPreviewImage(log) {
+    const id = log && log.id != null ? String(log.id) : "";
+    if (!id || !logHasPreviewImage(log)) return;
+    if (logImageSrc(log.content_image) || logImageCache.has(id)) return;
+    fetchLogImageData(log, id).catch(function () {});
+  }
+
   function logPreviewPopHtml(log) {
     const title = [log.provider_name || log.provider_id || "未知内容源", log.scheduled_date || ""]
       .filter(Boolean).join(" · ");
@@ -5526,12 +5725,7 @@
     } else {
       html += '<div class="preview-text muted">暂无内容快照</div>';
     }
-    const img = String(log.content_image == null ? "" : log.content_image);
-    if (img.indexOf("data:image/") === 0) {
-      html += '<img class="preview-img" src="' + esc(img) + '" alt="消息图片">';
-    } else if (log.has_image) {
-      html += '<div class="preview-text muted">图片不可用</div>';
-    }
+    html += logPreviewImageHtml(log);
     const hintBits = [];
     if (log.content_key) hintBits.push("内容键 " + String(log.content_key));
     hintBits.push("点击空白处或按 Esc 关闭");
@@ -5577,6 +5771,7 @@
     pop.style.top = "0px";
     logPreviewAnchor = cell;
     positionLogPreview(pop, cell);
+    ensureLogPreviewImage(log);
   }
 
   function hideLogPreview() {
@@ -5781,6 +5976,7 @@
   }
 
   function reloadLogs() {
+    routeCacheInvalidate("logs");
     routeSeq += 1;
     const seq = routeSeq;
     loadLogs(seq).catch(function (e) {
@@ -5791,23 +5987,26 @@
 
   async function loadLogs(seq) {
     hideLogPreview();
-    app.innerHTML = '<div class="card placeholder">正在加载投递日志…</div>';
-    let data = null;
+    const cacheKey = routeKeyFor("logs", "");
+    let data = routeCacheGet(cacheKey);
     let error = "";
-    try {
-      data = await bridge.apiGet("delivery/logs", {
-        date_from: logFilters.date_from,
-        date_to: logFilters.date_to,
-        provider_id: logFilters.provider_id,
-        status: logFilters.status,
-        search: logFilters.search,
-        page: logFilters.page,
-        page_size: logFilters.page_size,
-      });
-    } catch (e) {
-      error = errMsg(e);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载投递日志…</div>';
+      try {
+        data = await bridge.apiGet("delivery/logs", {
+          date_from: logFilters.date_from,
+          date_to: logFilters.date_to,
+          provider_id: logFilters.provider_id,
+          status: logFilters.status,
+          search: logFilters.search,
+          page: logFilters.page,
+          page_size: logFilters.page_size,
+        });
+      } catch (e) {
+        error = errMsg(e);
+      }
+      if (seq !== routeSeq) return;
     }
-    if (seq !== routeSeq) return;
     if (!error && (!data || data.ok === false)) {
       error = (data && data.message) || "读取投递日志失败";
     }
@@ -5816,6 +6015,7 @@
       renderLogsPage(error);
       return;
     }
+    routeCacheSet(cacheKey, data);
     logData = {
       logs: data.logs || [],
       total: num(data.total),
@@ -5854,6 +6054,8 @@
     }
     if (okText) setStatus(okText, "ok");
     else setStatus(errText, "err");
+    routeCacheInvalidate("logs");
+    routeCacheInvalidate("stats");
     if ($("logPage")) reloadLogs();
   }
 
@@ -5895,6 +6097,7 @@
   }
 
   function reloadStats() {
+    routeCacheInvalidate("stats");
     routeSeq += 1;
     const seq = routeSeq;
     loadStats(seq).catch(function (e) {
@@ -5904,15 +6107,18 @@
   }
 
   async function loadStats(seq) {
-    app.innerHTML = '<div class="card placeholder">正在加载统计数据…</div>';
-    let data = null;
+    const cacheKey = routeKeyFor("stats", "");
+    let data = routeCacheGet(cacheKey);
     let error = "";
-    try {
-      data = await bridge.apiGet("stats/overview", { days: statsDays });
-    } catch (e) {
-      error = errMsg(e);
+    if (!data) {
+      app.innerHTML = '<div class="card placeholder">正在加载统计数据…</div>';
+      try {
+        data = await bridge.apiGet("stats/overview", { days: statsDays });
+      } catch (e) {
+        error = errMsg(e);
+      }
+      if (seq !== routeSeq) return;
     }
-    if (seq !== routeSeq) return;
     if (!error && (!data || data.ok === false)) {
       error = (data && data.message) || "读取统计数据失败";
     }
@@ -5922,6 +6128,7 @@
       renderStatsPage(error);
       return;
     }
+    routeCacheSet(cacheKey, data);
     statsData = data;
     const d = Number(data.days);
     if (isFinite(d) && d > 0) statsDays = d;
@@ -6097,9 +6304,61 @@
     }
   }
 
-  // 路由切换后触发卡片淡入上浮（CSS stagger ≤ 60ms）
-  function pulseRouteEnter() {
+  // 轻量路由缓存：按 路由名 + 路由参数 + 当前筛选条件 缓存接口结果，命中时不重新请求
+  function routeKeyFor(name, id) {
+    const bits = [String(name || ""), String(id || "")];
+    if (name === "logs") {
+      bits.push(
+        String(logFilters.date_from || ""),
+        String(logFilters.date_to || ""),
+        String(logFilters.provider_id || ""),
+        String(logFilters.status || "all"),
+        String(logFilters.search || ""),
+        String(logFilters.page || 1),
+        String(logFilters.page_size || 20)
+      );
+    } else if (name === "stats") {
+      bits.push(String(statsDays || 7));
+    } else if (name === "subscriptions") {
+      bits.push(
+        String(subFilters.search || ""),
+        String(subFilters.provider_id || ""),
+        String(subFilters.status || "all"),
+        String(subFilters.has_items || "has"),
+        String(subFilters.page || 1),
+        String(subFilters.page_size || 10)
+      );
+    } else if (name === "providers") {
+      bits.push(String(providerFilters.text || ""), String(providerFilters.status || "all"));
+    }
+    return String(name || "") + "::" + JSON.stringify(bits);
+  }
+
+  function routeCacheGet(key) {
+    return routeCache.has(key) ? routeCache.get(key) : null;
+  }
+
+  function routeCacheSet(key, value) {
+    if (value !== null && value !== undefined) routeCache.set(key, value);
+    return value;
+  }
+
+  function routeCacheInvalidate(name) {
+    if (!name) { routeCache.clear(); return; }
+    const prefix = String(name) + "::";
+    Array.from(routeCache.keys()).forEach(function (key) {
+      if (key.indexOf(prefix) === 0) routeCache.delete(key);
+    });
+  }
+
+  // 路由切换后触发卡片淡入上浮（CSS stagger ≤ 60ms）；缓存命中时不播动画也不强制回流
+  function pulseRouteEnter(cached) {
     if (!app) return;
+    if (cached) {
+      if (routeEnterTimer) { clearTimeout(routeEnterTimer); routeEnterTimer = null; }
+      app.classList.remove("route-enter");
+      return;
+    }
     app.classList.remove("route-enter");
     void app.offsetWidth;
     app.classList.add("route-enter");
@@ -6117,6 +6376,7 @@
     stopEnginePolling();
     const r = parseRoute();
     setActiveNav(r);
+    const cached = routeCache.has(routeKeyFor(r.name, r.id));
     try {
       if (r.name === "settings") await loadSettings(seq);
       else if (r.name === "providers") await loadProviders(seq);
@@ -6130,7 +6390,7 @@
       setStatus(e && e.message ? e.message : String(e), "err");
       app.innerHTML = '<div class="card placeholder">加载失败：' + esc(e && e.message ? e.message : String(e)) + "</div>";
     }
-    pulseRouteEnter();
+    pulseRouteEnter(cached);
   }
 
   (async function init() {

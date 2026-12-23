@@ -1,10 +1,13 @@
-"""油价图表与海报提示词（N4b）。
+"""油价图表与海报风格辅助（N4b）。
 
 - render_monthly_chart：Pillow 绘制月度走势折线图；未安装 Pillow / 数据不足 /
   绘图失败返回 None（由 Renderer 降级文字）；
-- render_poster_prompt：海报提示词占位符替换与风格选择（纯函数）。
+- _normalize_styles / _pick_style：海报风格列表归一化与轮换选择（生产主路，
+  供 provider 选风格与 AI 背景提示词）；
+- render_poster_prompt：旧版整张 AI 海报提示词拼装，**仅测试保留**，生产主路已
+  改为 build_prompt() 返回 None + Pillow / HTML 确定性排版，不在生产路径调用。
 
-生图服务调用已上移到公共能力 hub.imagegen；本模块只提供内容与提示词。
+生图服务调用已上移到公共能力 hub.imagegen；本模块只提供图表与风格辅助。
 Pillow 在函数内延迟导入，缺省安全降级。
 """
 
@@ -18,7 +21,8 @@ from typing import Any
 from astrbot.api import logger
 
 from . import params
-from .content import coerce_date
+from .config_utils import to_bool
+from .content import coerce_date, history_prices
 
 FONT_CANDIDATES: tuple[str, ...] = (
     r"C:\Windows\Fonts\msyh.ttc",
@@ -37,32 +41,11 @@ FONT_CANDIDATES: tuple[str, ...] = (
 
 
 def _monthly_points(history: Any, year_month: str, fuel: str) -> list[tuple[date, float]]:
-    records = history if isinstance(history, list) else []
+    """按月筛选 history 中某油号价格点（解析逻辑统一复用 content.history_prices）。"""
     prefix = str(year_month or "").strip()
-    points: list[tuple[date, float]] = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        day_text = str(record.get("date") or "").strip()
-        if not prefix or not day_text.startswith(prefix):
-            continue
-        day = coerce_date(day_text)
-        if day is None:
-            continue
-        fuels = record.get("fuels")
-        if not isinstance(fuels, dict):
-            continue
-        node = fuels.get(str(fuel))
-        raw = node.get("price") if isinstance(node, dict) else getattr(node, "price", None)
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            price = float(raw)
-        except (TypeError, ValueError):
-            continue
-        points.append((day, price))
-    points.sort(key=lambda item: item[0])
-    return points
+    if not prefix:
+        return []
+    return history_prices(history, str(fuel), month=prefix)
 
 
 def _load_font(image_font: Any, size: int) -> Any:
@@ -201,16 +184,6 @@ def render_monthly_chart(
 # ======================== 海报提示词 ========================
 
 
-def _to_enabled(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return True
-    if isinstance(value, str):
-        return value.strip().lower() not in ("0", "false", "no", "off", "n", "")
-    return bool(value)
-
-
 def _normalize_styles(styles: Any) -> list[dict[str, Any]]:
     """归一化风格对象列表为 [{name, prompt, enabled}]（仅保留可启用项）。
 
@@ -227,7 +200,7 @@ def _normalize_styles(styles: Any) -> list[dict[str, Any]]:
         prompt = str(item.get("prompt") or "").strip()
         if not name or not prompt:
             continue
-        if not _to_enabled(item.get("enabled", True)):
+        if not to_bool(item.get("enabled", True), True):
             continue
         if name in seen:
             continue
@@ -264,6 +237,9 @@ def render_poster_prompt(
     fields: Any,
 ) -> tuple[str, str]:
     """按选中风格对象拼装海报提示词，返回 (prompt, style_name)。
+
+    注意：生产主路已不再调用本函数（build_prompt() 恒返回 None，海报改由
+    Pillow / HTML 确定性排版）；保留仅供既有单测验证旧提示词拼装规则。
 
     styles 为 [{name, prompt, enabled}] 对象列表（空 / 无可用项时回退
     params.DEFAULT_GEN_STYLES）。prompt 为纯风格描述，把「风格名：风格提示词」

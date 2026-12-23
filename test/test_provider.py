@@ -11,6 +11,7 @@ from astrbot_plugin_push_hub.hub.provider import (
     CommandSpec,
     Content,
     Health,
+    Provider,
     ProviderRegistry,
     build_default_registry,
 )
@@ -75,6 +76,14 @@ class ProviderRegistryTest(unittest.TestCase):
         self.assertEqual(spec.aliases, [])
         free = CommandSpec(command="公告", aliases=["g"], requires_subscription=False)
         self.assertFalse(free.requires_subscription)
+
+    def test_optional_provider_hooks_not_required(self):
+        demo = TestSourceProvider()
+        self.assertFalse(hasattr(Provider, "variant_summary"))
+        self.assertFalse(hasattr(Provider, "option_input_forms"))
+        self.assertFalse(hasattr(demo, "variant_summary"))
+        self.assertFalse(hasattr(demo, "option_input_forms"))
+        self.assertEqual(demo.params[0].options, ["公告", "活动", "日报"])
 
     def test_demo_declaration(self):
         demo = TestSourceProvider()

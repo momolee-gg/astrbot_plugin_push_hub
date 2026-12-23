@@ -85,6 +85,12 @@ class ResolveTargetTest(unittest.TestCase):
         self.assertIsNone(target)
         self.assertIn("请填完整 UMO", err)
 
+    def test_non_http_scheme_rejected(self):
+        for raw in ("ftp://example.com/x", "file:///etc/passwd", "ws://host/path"):
+            target, err = resolve_target(raw)
+            self.assertIsNone(target, raw)
+            self.assertIn("协议", err)
+
     def test_unrecognized(self):
         target, err = resolve_target("not-a-target")
         self.assertIsNone(target)

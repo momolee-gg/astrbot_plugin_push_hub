@@ -7,32 +7,60 @@ dataclass / 元组列表，便于用本地 fixture 离线测试。解析失败�
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import hashlib
 import html as html_lib
 import json
 import re
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from typing import Any
+
+from astrbot.api import logger
 
 from ...hub.netguard import NetGuardError, guarded_request
+from ...hub.state import FetchShareCache
+from .params import (
+    MAX_FUEL_PRICE,
+    MAX_INSTITUTION_PER_TON,
+    MAX_INSTITUTION_RATE_PCT,
+    MAX_OFFICIAL_PER_TON,
+    MIN_NONZERO_INSTITUTION_PER_TON,
+)
 
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_RETRIES = 1
+# 取数工作线程上限：单次构建最多同时占用 5 个工作线程。取值理由：一轮油价构建涉及
+# 的独立外联数据源共 5 类（本地宝官方时间表记录 / ShowAPI / 本地宝·卓创·金联创机构源 /
+# EIA Brent+WTI / 新浪 SC0），5 个线程足以覆盖且不会因多省多类型变体并发无限开线程。
+FETCH_MAX_WORKERS = 5
+# 一次构建的取数总预算（秒）：超时按「取数失败」降级，避免构建无限挂住。
+FETCH_TOTAL_TIMEOUT_SECONDS = 60.0
+# 「明确不可重试」失败结果在共享缓存中的 TTL（秒）：60 秒。
+# 取值理由：远短于成功结果 TTL（FETCH_SHARE_TTL_SECONDS=300 秒），既让同轮与紧邻
+# 的 tick（30 秒周期）不再重复发起必然失败的请求（如出网守卫拒绝 / 解析失败），
+# 又在外部原因（DNS 恢复 / 页面改版修复）消除后最多 1 分钟即可重新探测；
+# 超时 / 网络 / HTTP 错误与空数据不缓存，避免把可恢复失败固化下来。
+FETCH_FAILURE_TTL_SECONDS = 60.0
+_FETCH_EXECUTOR = ThreadPoolExecutor(
+    max_workers=FETCH_MAX_WORKERS, thread_name_prefix="oil-fetch"
+)
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
 
 SHOWAPI_HOST = "route.showapi.com"
-EASTMONEY_HOST = "datacenter-web.eastmoney.com"
 EIA_HOST = "www.eia.gov"
 SINA_FUTURES_HOST = "stock2.finance.sina.com.cn"
 BENDIBAO_HOST = "m.bendibao.com"
 SCI99_HOST = "energy.sci99.com"
 JLC_HOST = "oil.315i.com"
 
-EASTMONEY_WTI_TOKEN = "894050c76af8597a853f5b408b759f5d"
 SHOWAPI_FUEL_FIELDS: dict[str, str] = {
     "92": "p92",
     "95": "p95",
@@ -51,8 +79,25 @@ class SourceRequestError(SourceError):
     """网络请求 / 出网守卫 / HTTP 状态错误。"""
 
 
+class SourceGuardError(SourceRequestError):
+    """出网守卫拒绝（解析失败 / 非公网地址 / 无可用公网结果）。
+
+    与普通 SourceRequestError（HTTP 状态 / 网络抖动 / 超时）区分：守卫拒绝在
+    同轮取数内不会自行恢复，可由 fetch_shared 按不可重试失败短时缓存；
+    继承 SourceRequestError 保持调用方捕获类型与降级行为不变。
+    """
+
+
 class SourceParseError(SourceError):
     """响应内容解析失败或关键字段缺失。"""
+
+
+class SourceEmptyError(SourceParseError):
+    """响应成功但未给出有效数据（空页 / 无有效行 / 无有效字段）。
+
+    继承 SourceParseError 保持调用方降级口径不变；按「返回空数据不缓存」约定，
+    fetch_shared 不对该异常做失败缓存。
+    """
 
 
 @dataclass
@@ -120,6 +165,19 @@ class JlcQuote:
     quote_date: date | None = None
 
 
+@dataclass
+class LongzhongQuote:
+    """隆众资讯价格中心调价预测（getRollBar 接口）。"""
+
+    name: str
+    rate: float | None
+    per_ton: float | None
+    direction: str | None
+    workday_n: int | None
+    window_date: date | None
+    quote_date: date | None = None
+
+
 # ======================== 通用辅助 ========================
 
 
@@ -148,22 +206,53 @@ def _decode_percent(text: str) -> float | None:
     return _to_float(matched.group(1))
 
 
+_PREDICTION_TEXT_RE = re.compile(
+    r"(上调|下调|搁浅|不作调整|不调整)\s*(?:约|幅度)?\s*"
+    r"(\d+(?:\.\d+)?)?\s*(元/吨|元/升)?"
+)
+
+
+def _validate_institution_rate(rate: float, label: str) -> float:
+    """机构原油变化率合理区间守卫（%），越界抛 SourceParseError。"""
+    if abs(rate) > MAX_INSTITUTION_RATE_PCT:
+        raise SourceParseError(f"{label}原油变化率超出合理范围: {rate}%")
+    return rate
+
+
+def _validate_institution_per_ton(value: float, label: str = "机构") -> float:
+    """机构预测幅度合理区间守卫（元/吨），越界或疑似单位错误抛 SourceParseError。"""
+    magnitude = abs(value)
+    if magnitude > MAX_INSTITUTION_PER_TON:
+        raise SourceParseError(f"{label}预测幅度超出合理范围: {value} 元/吨")
+    if 0 < magnitude < MIN_NONZERO_INSTITUTION_PER_TON:
+        raise SourceParseError(f"{label}预测幅度疑似单位错误（应为元/吨，实得 {value}）")
+    return value
+
+
 def _parse_prediction_text(text: str) -> tuple[str | None, float | None]:
-    """解析「上调/下调/搁浅 + N元/吨」为 (direction, signed per_ton)。"""
+    """解析「上调/下调/搁浅 + N元/吨」为 (direction, signed per_ton)。
+
+    单位与量级守卫：只接受元/吨（或无单位数字且量级合理）；出现「元/升」、
+    幅度超过 MAX_INSTITUTION_PER_TON 或落在 (0, 1) 的疑似升价数值时抛
+    SourceParseError，不猜测换算。
+    """
     if not text:
         return None, None
-    matched = re.search(
-        r"(上调|下调|搁浅|不作调整|不调整)\s*(?:约|幅度)?\s*(\d+(?:\.\d+)?)?",
-        text,
-    )
+    matched = _PREDICTION_TEXT_RE.search(text)
     if not matched:
         return None, None
     word = matched.group(1)
+    unit = (matched.group(3) or "").strip()
+    if unit and unit != "元/吨":
+        raise SourceParseError(f"预测幅度单位不支持: {unit}（仅接受元/吨）")
     number = _to_float(matched.group(2))
     if word in ("搁浅", "不作调整", "不调整"):
-        return "flat", 0.0 if number is None else number
+        if number is not None and abs(number) > 0:
+            raise SourceParseError(f"搁浅幅度应接近 0，实得: {number}")
+        return "flat", 0.0
     if number is None:
         return ("up" if word == "上调" else "down"), None
+    _validate_institution_per_ton(number, word)
     signed = number if word == "上调" else -number
     return ("up" if word == "上调" else "down"), signed
 
@@ -191,14 +280,137 @@ def _http_get(
                 raise SourceRequestError(f"{host} 返回 HTTP {status}")
             return raw.decode(encoding, errors="replace")
         except NetGuardError as exc:
-            last_error = SourceRequestError(f"出网守卫拒绝 {host}: {exc}")
+            last_error = SourceGuardError(f"出网守卫拒绝 {host}: {exc}")
         except SourceError as exc:
             last_error = exc
         except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 请求 {host} 异常: {exc}")
             last_error = SourceRequestError(f"请求 {host} 失败: {exc}")
         if attempt < attempts - 1:
             time.sleep(0.3)
     raise last_error or SourceRequestError(f"请求 {host} 失败")
+
+
+# ======================== 异步取数辅助（事件循环不被同步 I/O 阻塞） ========================
+
+
+async def run_fetch(
+    fetcher: Any,
+    *args: Any,
+    wait_timeout: float | None = None,
+    **kwargs: Any,
+) -> Any:
+    """在工作线程执行同步取数函数并返回其结果。
+
+    - 线程来自模块级固定大小线程池（FETCH_MAX_WORKERS），占用有上限；
+    - 同步 fetch_* 内部仍经 hub.netguard.guarded_request（校验在工作线程内照常生效）；
+    - wait_timeout 只限制事件循环等待时间：超时抛 SourceRequestError（视为取数失败，
+      由调用方降级），不会强制终止已提交到线程池的请求（其仍受 HTTP socket 超时约束）。
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(
+        _FETCH_EXECUTOR, functools.partial(fetcher, *args, **kwargs)
+    )
+    if wait_timeout is None:
+        return await future
+    try:
+        return await asyncio.wait_for(future, timeout=wait_timeout)
+    except asyncio.TimeoutError as exc:
+        raise SourceRequestError(
+            f"取数超时（剩余预算 {max(float(wait_timeout), 0.0):.1f} 秒内未完成）"
+        ) from exc
+
+
+def share_key(source: str, day: date, *parts: Any) -> tuple:
+    """共享取数缓存键：(数据源, 日期, 关键参数...)；日期使缓存跨天自然失效。"""
+    return (str(source), day.isoformat(), *(str(part) for part in parts))
+
+
+def showapi_share_key(day: date, province: str, app_key: str) -> tuple:
+    """ShowAPI 按省取数键：省份相关不可跨省共享；app_key 只存短指纹避免明文落键。"""
+    fingerprint = hashlib.sha1(str(app_key or "").encode("utf-8")).hexdigest()[:10]
+    return share_key("showapi", day, province, fingerprint)
+
+
+@dataclass(frozen=True)
+class _SharedFailure:
+    """共享缓存中的失败占位：命中时按原异常类型 / 消息重新抛出，不吞成返回值。"""
+
+    error: BaseException
+
+
+def _is_cacheable_failure(exc: BaseException) -> bool:
+    """失败是否属于「明确不可重试」可缓存类别；判断不清一律不缓存。
+
+    缓存：SourceGuardError / NetGuardError（出网守卫拒绝）、SourceParseError
+    （解析失败 / 关键字段缺失 / 接口业务错误，同轮内同一响应不会自行恢复）。
+    不缓存：超时（asyncio.TimeoutError / TimeoutError）、SourceEmptyError（空数据）、
+    SourceRequestError（HTTP 状态 / 网络抖动 / 超时 / 缺配置）及其它异常。
+    """
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return False
+    if isinstance(exc, (SourceGuardError, NetGuardError)):
+        return True
+    if isinstance(exc, SourceEmptyError):
+        return False
+    if isinstance(exc, SourceParseError):
+        return True
+    return False
+
+
+def _is_cacheable_value(value: Any) -> bool:
+    """成功结果是否可缓存：空数据（None / 空容器 / 空串）一律不缓存。"""
+    if value is None:
+        return False
+    if (
+        isinstance(value, (str, bytes, list, tuple, dict, set, frozenset))
+        and len(value) == 0
+    ):
+        return False
+    return True
+
+
+def _reraise_cached_failure(failure: _SharedFailure) -> None:
+    """按缓存中的失败类型与消息重新抛出（新建实例，避免复用对象累积 traceback）。"""
+    error = failure.error
+    try:
+        clone: BaseException = type(error)(*error.args)
+    except Exception:
+        clone = error
+    raise clone
+
+
+async def fetch_shared(
+    fetch_share: Any,
+    key: Any,
+    fetcher: Any,
+    *args: Any,
+    wait_timeout: float | None = None,
+    **kwargs: Any,
+) -> Any:
+    """经「共享取数缓存」取数：命中直接返回 / 重抛缓存失败，未命中在工作线程执行。
+
+    fetch_share 为 None 时等价于直接 run_fetch（不缓存，行为与未引入共享缓存一致）；
+    - 成功且非空的结果按默认 TTL 缓存；
+    - 仅「明确不可重试」的失败（解析失败 / 出网守卫拒绝）按更短的
+      FETCH_FAILURE_TTL_SECONDS 缓存，命中时抛出同类型同消息异常，不吞成返回值；
+    - 超时、网络 / HTTP 错误、空数据与其它判断不清的失败不缓存。
+    """
+    if fetch_share is not None:
+        cached = fetch_share.get(key)
+        if cached is not FetchShareCache.MISSING:
+            if isinstance(cached, _SharedFailure):
+                _reraise_cached_failure(cached)
+            return cached
+    try:
+        value = await run_fetch(fetcher, *args, wait_timeout=wait_timeout, **kwargs)
+    except Exception as exc:
+        if fetch_share is not None and _is_cacheable_failure(exc):
+            fetch_share.put(key, _SharedFailure(exc), ttl_seconds=FETCH_FAILURE_TTL_SECONDS)
+        raise
+    if fetch_share is not None and _is_cacheable_value(value):
+        fetch_share.put(key, value)
+    return value
 
 
 # ======================== ShowAPI 138-49 ========================
@@ -224,9 +436,20 @@ def parse_showapi_138_49(text: str) -> ProvincePrices:
         node = body.get(field_name)
         if not isinstance(node, dict):
             continue
-        price = _to_float(node.get("price"))
+        raw_price = node.get("price")
+        price = _to_float(raw_price)
         if price is None:
+            if raw_price is not None and str(raw_price).strip() not in (
+                "",
+                "--",
+                "-",
+                "null",
+                "None",
+            ):
+                raise SourceParseError(f"ShowAPI 油价字段非法: {fuel}={raw_price!r}")
             continue
+        if price <= 0 or price > MAX_FUEL_PRICE:
+            raise SourceParseError(f"ShowAPI 油价超出合理范围: {fuel}={price}")
         fuels[fuel] = FuelQuote(
             price=price,
             before=_to_float(node.get("before_change_price")),
@@ -234,7 +457,7 @@ def parse_showapi_138_49(text: str) -> ProvincePrices:
             pct=_to_float(node.get("change_percent")),
         )
     if not fuels:
-        raise SourceParseError("ShowAPI 未返回有效油价字段")
+        raise SourceEmptyError("ShowAPI 未返回有效油价字段")
     return ProvincePrices(
         fuels=fuels,
         before_change_time=str(body.get("before_change_time") or ""),
@@ -284,131 +507,6 @@ def fetch_showapi_province(
     return parse_showapi_138_49(text)
 
 
-# ======================== 东财官方调价记录 ========================
-
-
-def parse_official_adjustments(text: str) -> list[OfficialAdjustment]:
-    try:
-        root = json.loads(text)
-    except Exception as exc:
-        raise SourceParseError(f"官方调价记录非合法 JSON: {exc}") from exc
-    if not isinstance(root, dict):
-        raise SourceParseError("官方调价记录结构非法")
-    if root.get("success") is False:
-        raise SourceParseError(f"官方调价记录接口失败: {root.get('message')}")
-    result = root.get("result")
-    rows = result.get("data") if isinstance(result, dict) else None
-    if not isinstance(rows, list):
-        raise SourceParseError("官方调价记录缺少 result.data")
-    by_date: dict[date, OfficialAdjustment] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        raw_date = str(row.get("DIM_DATE") or "")[:10]
-        try:
-            effective = datetime.strptime(raw_date, "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        by_date[effective] = OfficialAdjustment(
-            effective_date=effective,
-            gas_per_ton=_to_float(row.get("QY_FD")),
-            diesel_per_ton=_to_float(row.get("CY_FD")),
-        )
-    if not by_date:
-        raise SourceParseError("官方调价记录无有效行")
-    return sorted(by_date.values(), key=lambda r: r.effective_date, reverse=True)
-
-
-def fetch_official_adjustments(
-    *,
-    page_size: int = 5,
-    timeout: float = DEFAULT_TIMEOUT,
-    retries: int = DEFAULT_RETRIES,
-) -> list[OfficialAdjustment]:
-    query = urllib.parse.urlencode(
-        {
-            "reportName": "RPTA_WEB_YJ_BD",
-            "columns": "ALL",
-            "sortColumns": "DIM_DATE",
-            "sortTypes": "-1",
-            "pageNumber": "1",
-            "pageSize": str(page_size),
-            "source": "WEB",
-        }
-    )
-    text = _http_get(
-        EASTMONEY_HOST,
-        f"/api/data/v1/get?{query}",
-        timeout=timeout,
-        retries=retries,
-        headers={"Referer": "https://data.eastmoney.com/"},
-    )
-    return parse_official_adjustments(text)
-
-
-# ======================== 东财 WTI 日线 ========================
-
-
-def parse_eastmoney_wti(text: str, *, limit: int = 120) -> list[tuple[date, float]]:
-    try:
-        root = json.loads(text)
-    except Exception as exc:
-        raise SourceParseError(f"东财 WTI 日线非合法 JSON: {exc}") from exc
-    if not isinstance(root, dict):
-        raise SourceParseError("东财 WTI 日线结构非法")
-    result = root.get("result")
-    rows = result.get("data") if isinstance(result, dict) else None
-    if not isinstance(rows, list):
-        raise SourceParseError("东财 WTI 日线缺少 result.data")
-    by_date: dict[date, float] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        raw_date = str(row.get("DATE") or "")[:10]
-        try:
-            day = datetime.strptime(raw_date, "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        close = _to_float(row.get("CLOSE"))
-        if close is None:
-            continue
-        by_date[day] = close
-    if not by_date:
-        raise SourceParseError("东财 WTI 日线无有效行")
-    pairs = sorted(by_date.items())
-    if limit and limit > 0 and len(pairs) > limit:
-        pairs = pairs[-limit:]
-    return pairs
-
-
-def fetch_eastmoney_wti(
-    *,
-    limit: int = 120,
-    timeout: float = DEFAULT_TIMEOUT,
-    retries: int = DEFAULT_RETRIES,
-) -> list[tuple[date, float]]:
-    query = urllib.parse.urlencode(
-        {
-            "reportName": "RPTA_WEB_JY_HQ",
-            "columns": "ALL",
-            "sortColumns": "date",
-            "sortTypes": "-1",
-            "token": EASTMONEY_WTI_TOKEN,
-            "pageNumber": "1",
-            "pageSize": "500",
-            "source": "WEB",
-        }
-    )
-    text = _http_get(
-        EASTMONEY_HOST,
-        f"/api/data/v1/get?{query}",
-        timeout=timeout,
-        retries=retries,
-        headers={"Referer": "https://data.eastmoney.com/"},
-    )
-    return parse_eastmoney_wti(text, limit=limit)
-
-
 # ======================== EIA 现货 ========================
 
 _MONTHS = {
@@ -450,7 +548,7 @@ def parse_eia_html(text: str) -> list[tuple[date, float]]:
                 continue
             by_date[start + timedelta(days=offset)] = value
     if not by_date:
-        raise SourceParseError("EIA 页面未解析出有效数据")
+        raise SourceEmptyError("EIA 页面未解析出有效数据")
     return sorted(by_date.items())
 
 
@@ -490,7 +588,7 @@ def fetch_eia_wti(
 def parse_sina_sc0(text: str) -> list[tuple[date, float]]:
     cleaned = str(text or "").lstrip("\ufeff").strip()
     if not cleaned:
-        raise SourceParseError("新浪 SC0 响应为空")
+        raise SourceEmptyError("新浪 SC0 响应为空")
     try:
         rows = json.loads(cleaned)
     except Exception as exc:
@@ -511,7 +609,7 @@ def parse_sina_sc0(text: str) -> list[tuple[date, float]]:
             continue
         by_date[day] = close
     if not by_date:
-        raise SourceParseError("新浪 SC0 无有效行")
+        raise SourceEmptyError("新浪 SC0 无有效行")
     return sorted(by_date.items())
 
 
@@ -624,8 +722,14 @@ def parse_bendibao_article(html: str) -> LocalArticle:
         if not rate_match or not pred_match:
             raise SourceParseError(f"本地宝机构块缺少关键字段: {name}")
         rate = _to_float(rate_match.group(1))
-        direction, per_ton = _parse_prediction_text(pred_match.group(1))
-        if rate is None or direction is None or per_ton is None:
+        if rate is None:
+            raise SourceParseError(f"本地宝机构块解析失败: {name}")
+        _validate_institution_rate(rate, f"本地宝 {name} ")
+        try:
+            direction, per_ton = _parse_prediction_text(pred_match.group(1))
+        except SourceParseError as exc:
+            raise SourceParseError(f"本地宝机构块解析失败: {name}（{exc}）") from exc
+        if direction is None or per_ton is None:
             raise SourceParseError(f"本地宝机构块解析失败: {name}")
         if name in seen:
             continue
@@ -640,7 +744,7 @@ def parse_bendibao_article(html: str) -> LocalArticle:
             )
         )
     if not institutions:
-        raise SourceParseError("本地宝文章未解析出机构预测")
+        raise SourceEmptyError("本地宝文章未解析出机构预测")
     return LocalArticle(
         published_at=published_at,
         window_date=window_date,
@@ -666,13 +770,12 @@ def fetch_bendibao_article(
     return parse_bendibao_article(html)
 
 
-# 本地宝固定发现入口（均为真实页面）：
+# 本地宝固定发现入口（真实页面，不使用写死文章 ID）：
 # - 查油价页：列出最新一期调价文章（m.bendibao.com/showXXXX.html）
-# - 油价调整日历页（每期更新）：相关推荐中含当轮「国内油价调整趋势预测」文章链接
 BENDIBAO_INDEX_PATH = "/news/youjiachaxun/"
-BENDIBAO_CALENDAR_PATH = "/show912592.html"
 _ANCHOR_RE = re.compile(r"<a\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", re.S | re.I)
 _BENDI_SHOW_PATH_RE = re.compile(r"/show\d+\.html$")
+_BENDI_SHOW_ID_RE = re.compile(r"/show(\d+)\.html$")
 
 
 def _absolute_bendibao_show(href: str) -> str:
@@ -725,24 +828,38 @@ def parse_bendibao_article_links(html: str, *, keyword: str = "") -> list[str]:
     return out
 
 
+def _bendibao_show_id(url: str) -> int:
+    """取本地宝 show 文章 ID（同站文章 ID 随发布时间递增），无法解析返回 -1。"""
+    path = urllib.parse.urlsplit(str(url or "")).path or ""
+    matched = _BENDI_SHOW_ID_RE.search(path)
+    return int(matched.group(1)) if matched else -1
+
+
+def _latest_bendibao_link(links: list[str]) -> str:
+    """从候选中取最新一条（show ID 最大）；同 ID 时保留页面原有先后顺序。"""
+    return max(links, key=_bendibao_show_id)
+
+
 def discover_bendibao_url(
     *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES
 ) -> str | None:
     """自动发现本地宝当轮油价调整趋势预测文章链接；失败返回 None。
 
-    探测入口（真实固定页面）：
-      1. 查油价页 https://m.bendibao.com/news/youjiachaxun/ → 最新一期调价文章；
+    探测入口（真实页面，不依赖写死的文章 ID）：
+      1. 查油价页 https://m.bendibao.com/news/youjiachaxun/ → 页面中直接给出的
+         当轮「油价调整趋势预测」链接，或最新一期调价文章（取 show ID 最大者，
+         m.bendibao.com/showXXXX.html）；
       2. 最新调价文章页：查找「油价调整趋势预测」链接，并收集「油价调整日历 /
          油价调整时间表」页面继续查找；
-      3. 油价调整日历页 https://m.bendibao.com/show912592.html（每期更新）→
-         相关推荐中的当轮趋势预测文章。
+      3. 上一步动态发现的日历 / 时间表页面 → 相关推荐中的当轮趋势预测文章。
     任一步失败不抛错，继续下一入口；全部失败返回 None（调用方走卓创 / 金联创降级）。
     """
 
     def fetch(path: str) -> str:
         try:
             return _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 本地宝页面获取失败 {path}: {exc}")
             return ""
 
     pending: list[str] = []
@@ -750,11 +867,11 @@ def discover_bendibao_url(
     if index_html:
         found = parse_bendibao_predict_links(index_html)
         if found:
-            return found[0]
+            return _latest_bendibao_link(found)
         article_links = parse_bendibao_article_links(index_html)
         if article_links:
-            pending.append(urllib.parse.urlsplit(article_links[0]).path)
-    pending.append(BENDIBAO_CALENDAR_PATH)
+            latest_article = _latest_bendibao_link(article_links)
+            pending.append(urllib.parse.urlsplit(latest_article).path)
 
     scanned: set[str] = set()
     queue = list(pending)
@@ -768,13 +885,260 @@ def discover_bendibao_url(
             continue
         found = parse_bendibao_predict_links(html)
         if found:
-            return found[0]
+            return _latest_bendibao_link(found)
         for keyword in ("油价调整日历", "油价调整时间表"):
             for url in parse_bendibao_article_links(html, keyword=keyword):
                 link_path = urllib.parse.urlsplit(url).path
                 if link_path not in scanned and link_path not in queue:
                     queue.append(link_path)
     return None
+
+
+# ======================== 本地宝官方调价时间表 ========================
+# 官方调价记录主数据来源：本地宝移动版「国内油价调整时间表」页面表格
+# （列：月份 | 调价时间 | 调整结果）。页面链接按锚文字动态发现（不写死 show ID），
+# 页面里的全国级调价 / 不调价公告文章只作人工交叉校验参考，不参与解析。
+
+_BENDI_SCHEDULE_ROW_TIME_RE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*24\s*时")
+_BENDI_SCHEDULE_TABLE_YEAR_RE = re.compile(r"(\d{4})\s*年?[^<>]{0,10}调整时间表")
+_BENDI_SCHEDULE_PAGE_YEAR_RE = re.compile(r"(\d{4})\s*年国内[^<>]{0,10}调整时间表")
+_BENDI_SCHEDULE_LINK_RE = re.compile(
+    r"(\d{4})\s*年国内(?:汽柴油|成品油|油价)(?:价格)?调整时间表"
+)
+_BENDI_UNCHANGED_RE = re.compile(r"不作调整|不调整")
+_BENDI_BOTH_SAME_RE = re.compile(
+    r"汽\s*[、,，]?\s*柴油(?:价格)?每吨\s*均?\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元"
+)
+_BENDI_SEPARATE_RE = re.compile(
+    r"汽油每吨\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元\s*[，,、;；]?\s*"
+    r"柴油每吨\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元"
+)
+_BENDI_RESPECTIVELY_RE = re.compile(
+    r"汽\s*[、,，]?\s*柴油(?:价格)?每吨分别\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元\s*"
+    r"[、,，和及]?\s*(?:(上调|下调)\s*)?(\d+(?:\.\d+)?)\s*元"
+)
+_BENDI_PENDING_TOKENS = ("", "—", "-", "--", "待定", "暂无", "未公布", "未调整")
+
+
+def _schedule_cells(row_html: str) -> list[str]:
+    cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, re.S | re.I)
+    return [
+        re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(cell))).strip() for cell in cells
+    ]
+
+
+def _parse_schedule_result(text: str) -> tuple[float, float] | None:
+    """解析表格「调整结果」单元为 (汽油元/吨, 柴油元/吨)；解析不出或超限返回 None。"""
+    raw = re.sub(r"\s+", "", text or "")
+    if raw in _BENDI_PENDING_TOKENS:
+        return None
+    if _BENDI_UNCHANGED_RE.search(raw) and len(raw) <= 12:
+        return 0.0, 0.0
+    gas_value: float | None = None
+    diesel_value: float | None = None
+    matched = _BENDI_BOTH_SAME_RE.search(raw)
+    if matched:
+        number = _to_float(matched.group(2))
+        if number is None:
+            return None
+        signed = number if matched.group(1) == "上调" else -number
+        gas_value = diesel_value = signed
+    else:
+        matched = _BENDI_SEPARATE_RE.search(raw)
+        if matched:
+            gas_number = _to_float(matched.group(2))
+            diesel_number = _to_float(matched.group(4))
+            if gas_number is None or diesel_number is None:
+                return None
+            gas_value = gas_number if matched.group(1) == "上调" else -gas_number
+            diesel_value = diesel_number if matched.group(3) == "上调" else -diesel_number
+        else:
+            matched = _BENDI_RESPECTIVELY_RE.search(raw)
+            if not matched:
+                return None
+            gas_number = _to_float(matched.group(2))
+            diesel_number = _to_float(matched.group(4))
+            if gas_number is None or diesel_number is None:
+                return None
+            gas_value = gas_number if matched.group(1) == "上调" else -gas_number
+            diesel_direction = matched.group(3) or matched.group(1)
+            diesel_value = diesel_number if diesel_direction == "上调" else -diesel_number
+    if abs(gas_value) > MAX_OFFICIAL_PER_TON or abs(diesel_value) > MAX_OFFICIAL_PER_TON:
+        return None
+    return gas_value, diesel_value
+
+
+def _schedule_page_year(html: str) -> int | None:
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    for candidate in (title_match.group(1) if title_match else "", html):
+        text = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(candidate)))
+        matched = _BENDI_SCHEDULE_PAGE_YEAR_RE.search(text)
+        if matched:
+            return int(matched.group(1))
+    return None
+
+
+def _schedule_table_year(table_html: str, page_year: int | None) -> int | None:
+    text = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(table_html)))
+    matched = _BENDI_SCHEDULE_TABLE_YEAR_RE.search(text)
+    if matched:
+        return int(matched.group(1))
+    return page_year
+
+
+def parse_bendibao_schedule(html: str) -> list[OfficialAdjustment]:
+    """解析本地宝「国内油价调整时间表」页面表格为官方调价记录（按生效日倒序）。
+
+    - 生效日 = 表格「调价时间」的日期 + 1 天（NN月NN日24时即次日零时生效），
+      12 月 31 日 24 时经 timedelta 自然跨年落到次年 1 月 1 日；
+    - 表格年份取自表格内「YYYY汽柴油价格调整时间表」标题，缺失时回退页面标题年份；
+    - 未公布结果（待定 / 空 / — 等）与解析不出、幅度超限的行跳过；
+    - 整页找不到调价表格抛 SourceParseError，表格存在但无有效行抛 SourceEmptyError。
+    """
+    source_html = str(html or "")
+    page_year = _schedule_page_year(source_html)
+    tables = re.findall(r"<table[^>]*>(.*?)</table>", source_html, re.S | re.I)
+    by_date: dict[date, OfficialAdjustment] = {}
+    schedule_tables = 0
+    for table_html in tables:
+        table_text = re.sub(r"\s+", "", html_lib.unescape(_strip_tags(table_html)))
+        if "调价时间" not in table_text or "调整结果" not in table_text:
+            continue
+        schedule_tables += 1
+        year = _schedule_table_year(table_html, page_year)
+        if year is None:
+            raise SourceParseError("本地宝调价时间表缺少年份")
+        time_idx, result_idx = 1, 2
+        header_found = False
+        for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", table_html, re.S | re.I):
+            cells = _schedule_cells(row_html)
+            if not header_found and (
+                any("调价时间" in cell for cell in cells)
+                and any("调整结果" in cell for cell in cells)
+            ):
+                time_idx = next(idx for idx, cell in enumerate(cells) if "调价时间" in cell)
+                result_idx = next(
+                    idx for idx, cell in enumerate(cells) if "调整结果" in cell
+                )
+                header_found = True
+                continue
+            if len(cells) <= max(time_idx, result_idx):
+                continue
+            time_matched = _BENDI_SCHEDULE_ROW_TIME_RE.search(cells[time_idx])
+            if not time_matched:
+                continue
+            parsed = _parse_schedule_result(cells[result_idx])
+            if parsed is None:
+                continue
+            try:
+                announced = date(
+                    year, int(time_matched.group(1)), int(time_matched.group(2))
+                )
+            except ValueError:
+                continue
+            effective = announced + timedelta(days=1)
+            gas_value, diesel_value = parsed
+            by_date[effective] = OfficialAdjustment(
+                effective_date=effective,
+                gas_per_ton=gas_value,
+                diesel_per_ton=diesel_value,
+            )
+    if schedule_tables == 0:
+        raise SourceParseError("本地宝页面缺少调价时间表")
+    if not by_date:
+        raise SourceEmptyError("本地宝调价时间表无有效行")
+    return sorted(by_date.values(), key=lambda r: r.effective_date, reverse=True)
+
+
+def _bendibao_schedule_link_entries(html: str, current_year: int) -> list[tuple[int, str]]:
+    """锚文字匹配「YYYY年国内油价调整时间表」的链接 (年份, url)，当前年份优先，其次年份倒序。"""
+    entries: list[tuple[int, int, int, str]] = []
+    seen: set[str] = set()
+    for index, (href, inner) in enumerate(_ANCHOR_RE.findall(str(html or ""))):
+        label = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(inner))).strip()
+        matched = _BENDI_SCHEDULE_LINK_RE.search(label)
+        if not matched:
+            continue
+        url = _absolute_bendibao_show(href)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        link_year = int(matched.group(1))
+        entries.append((0 if link_year == current_year else 1, -link_year, index, url))
+    entries.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [(int(-item[1]), item[3]) for item in entries]
+
+
+def parse_bendibao_schedule_links(
+    html: str, *, current_year: int | None = None
+) -> list[str]:
+    """从本地宝页面解析「YYYY年国内油价调整时间表」链接（当前年份优先）。"""
+    year = current_year if current_year is not None else date.today().year
+    return [
+        url for _link_year, url in _bendibao_schedule_link_entries(str(html or ""), year)
+    ]
+
+
+def discover_bendibao_schedule_url(
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+    current_year: int | None = None,
+) -> str | None:
+    """动态发现本地宝「国内油价调整时间表」页面链接；找不到返回 None 并记 warning。
+
+    发现路径（真实页面，不写死文章 ID）：
+      1. 查油价页 https://m.bendibao.com/news/youjiachaxun/ 直接给出的时间表链接；
+      2. 查油价页最新一篇文章（show ID 最大）正文 / 相关推荐中的时间表链接。
+    锚文字按「YYYY年国内油价调整时间表」匹配，优先年份等于当前年份的页面；
+    当前年份缺失时回退到候选中最新年份并记 warning。
+    """
+    year = current_year if current_year is not None else date.today().year
+
+    def fetch(path: str) -> str:
+        try:
+            return _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)
+        except Exception as exc:
+            logger.warning(
+                f"[推送中心][oil_price] 本地宝时间表发现页面获取失败 {path}: {exc}"
+            )
+            return ""
+
+    def entries_from(html: str) -> list[tuple[int, str]]:
+        return _bendibao_schedule_link_entries(html, year) if html else []
+
+    index_html = fetch(BENDIBAO_INDEX_PATH)
+    entries = entries_from(index_html)
+    if not entries:
+        article_links = parse_bendibao_article_links(index_html)
+        if article_links:
+            latest_path = urllib.parse.urlsplit(_latest_bendibao_link(article_links)).path
+            if latest_path and latest_path != BENDIBAO_INDEX_PATH:
+                entries = entries_from(fetch(latest_path))
+    if not entries:
+        logger.warning("[推送中心][oil_price] 本地宝页面未发现油价调整时间表链接")
+        return None
+    link_year, url = entries[0]
+    if link_year != year:
+        logger.warning(
+            f"[推送中心][oil_price] 本地宝未发现 {year} 年油价调整时间表，"
+            f"回退使用 {link_year} 年页面"
+        )
+    return url
+
+
+def fetch_official_adjustments(
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+) -> list[OfficialAdjustment]:
+    """抓取本地宝「国内油价调整时间表」页面并解析为官方调价记录（生效日倒序）。"""
+    url = discover_bendibao_schedule_url(timeout=timeout, retries=retries)
+    if not url:
+        raise SourceEmptyError("未发现本地宝油价调整时间表页面")
+    path = urllib.parse.urlsplit(url).path or "/"
+    html = _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)
+    return parse_bendibao_schedule(html)
 
 
 # ======================== 卓创官网 ========================
@@ -798,9 +1162,13 @@ def parse_sci99_refined_oil(html: str) -> Sci99Quote:
     rate = _decode_percent(items["原油变化率"])
     if rate is None:
         raise SourceParseError(f"卓创原油变化率非法: {items['原油变化率']}")
+    _validate_institution_rate(rate, "卓创 ")
     if "预测幅度" not in items:
         raise SourceParseError("卓创页面缺少预测幅度")
-    direction, per_ton = _parse_prediction_text(items["预测幅度"])
+    try:
+        direction, per_ton = _parse_prediction_text(items["预测幅度"])
+    except SourceParseError as exc:
+        raise SourceParseError(f"卓创预测幅度非法: {items['预测幅度']}（{exc}）") from exc
     if direction is None or per_ton is None:
         raise SourceParseError(f"卓创预测幅度非法: {items['预测幅度']}")
     workday_match = re.search(r"第\s*(\d{1,2})\s*个工作日", items.get("监测日期", ""))
@@ -878,30 +1246,56 @@ def parse_jlc_chengpy(html: str) -> JlcQuote:
     )
     if target is None:
         raise SourceParseError("金联创页面缺少数据查询表")
-    rate_text = date_text = amount_text = None
-    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", target, re.S | re.I)
-    for row in rows:
-        cells = [
+    rows = [
+        [
             re.sub(r"\s+", " ", _strip_tags(cell)).strip()
             for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)
         ]
-        for idx, cell in enumerate(cells):
-            if re.fullmatch(r"[+-]?\d+(?:\.\d+)?\s*%", cell):
-                rate_text = cell
-                if idx > 0:
-                    date_text = cells[idx - 1]
-                for tail in cells[idx + 1 :]:
-                    if "元/吨" in tail or re.search(r"上调|下调|搁浅|不作调整", tail):
-                        amount_text = tail
-                        break
-                break
-        if rate_text is not None:
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", target, re.S | re.I)
+    ]
+    rows = [cells for cells in rows if any(cells)]
+    # 按表头列名定位「日期 / 变化率 / 对应幅度」列，避免列序变化时把其它
+    # 百分数（如涨跌幅）误当变化率。
+    rate_idx = amount_idx = date_idx = None
+    header_index = None
+    for row_index, cells in enumerate(rows):
+        for col_index, cell in enumerate(cells):
+            if "变化率" in cell and rate_idx is None:
+                rate_idx = col_index
+                header_index = row_index
+            if "对应幅度" in cell and amount_idx is None:
+                amount_idx = col_index
+                if header_index is None:
+                    header_index = row_index
+            if "日期" in cell and date_idx is None:
+                date_idx = col_index
+        if rate_idx is not None and amount_idx is not None:
             break
+    if rate_idx is None or amount_idx is None:
+        raise SourceParseError("金联创数据查询表缺少变化率或对应幅度列")
+    rate_text = date_text = amount_text = None
+    for cells in rows:
+        if max(rate_idx, amount_idx) >= len(cells):
+            continue
+        candidate = cells[rate_idx]
+        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?\s*%", candidate):
+            continue
+        rate_text = candidate
+        amount_text = cells[amount_idx]
+        if date_idx is not None and date_idx < len(cells):
+            date_text = cells[date_idx]
+        break
     if rate_text is None or amount_text is None:
         raise SourceParseError("金联创数据查询表缺少变化率或对应幅度")
     rate = _decode_percent(rate_text)
-    direction, per_ton = _parse_prediction_text(amount_text)
-    if rate is None or direction is None or per_ton is None:
+    if rate is None:
+        raise SourceParseError("金联创变化率解析失败")
+    _validate_institution_rate(rate, "金联创 ")
+    try:
+        direction, per_ton = _parse_prediction_text(amount_text)
+    except SourceParseError as exc:
+        raise SourceParseError(f"金联创对应幅度解析失败: {amount_text}（{exc}）") from exc
+    if direction is None or per_ton is None:
         raise SourceParseError("金联创变化率或对应幅度解析失败")
 
     table_text = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(target)))
@@ -956,3 +1350,86 @@ def fetch_jlc_chengpy(
         retries=retries,
     )
     return parse_jlc_chengpy(html)
+
+
+# ======================== 隆众资讯价格中心 ========================
+
+OILCHEM_HOST = "dc.oilchem.net"
+OILCHEM_ROLLBAR_PATH = "/ndc/common/getRollBar"
+_CN_DATE_RE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+
+
+def _parse_cn_date(value: Any) -> date | None:
+    matched = _CN_DATE_RE.search(str(value or ""))
+    if not matched:
+        return None
+    try:
+        return date(int(matched.group(1)), int(matched.group(2)), int(matched.group(3)))
+    except ValueError:
+        return None
+
+
+def parse_longzhong_rollbar(text: str) -> LongzhongQuote:
+    """解析隆众价格中心顶栏接口 getRollBar 的返回 JSON。
+
+    接口字段：oilChangeRate（原油变化率 %）、monitorDay（本周期第几个工作日）、
+    adjustmentRange（调价幅度绝对值，元/吨；方向由变化率正负决定）、
+    nextPriceTime（新价生效日，窗口日 = 生效日前一天）、closingDate（数据日期）。
+    """
+    try:
+        payload = json.loads(str(text or ""))
+    except (TypeError, ValueError) as exc:
+        raise SourceParseError("隆众接口返回非 JSON") from exc
+    if not isinstance(payload, dict) or str(payload.get("status") or "") != "200":
+        message = payload.get("message") if isinstance(payload, dict) else ""
+        raise SourceParseError(f"隆众接口返回异常: {message or '未知错误'}")
+    data = payload.get("response")
+    if not isinstance(data, dict):
+        raise SourceParseError("隆众接口缺少 response")
+    rate = _to_float(data.get("oilChangeRate"))
+    if rate is None:
+        raise SourceParseError("隆众缺少原油变化率")
+    _validate_institution_rate(rate, "隆众")
+    raw_amount = _to_float(data.get("adjustmentRange"))
+    if raw_amount is None:
+        raise SourceParseError("隆众缺少调价幅度")
+    amount = abs(float(raw_amount))
+    _validate_institution_per_ton(amount, "隆众")
+    if amount < 1e-9:
+        direction, per_ton = "flat", 0.0
+    elif rate < 0:
+        direction, per_ton = "down", -amount
+    elif rate > 0:
+        direction, per_ton = "up", amount
+    else:
+        raise SourceParseError("隆众变化率为 0 但有调价幅度，方向无法判定")
+    try:
+        workday_n = int(data.get("monitorDay"))
+    except (TypeError, ValueError) as exc:
+        raise SourceParseError("隆众缺少监测工作日") from exc
+    if workday_n <= 0 or workday_n > 31:
+        raise SourceParseError(f"隆众监测工作日非法: {workday_n}")
+    effective = _parse_cn_date(data.get("nextPriceTime"))
+    window_date = effective - timedelta(days=1) if effective is not None else None
+    return LongzhongQuote(
+        name="隆众资讯",
+        rate=rate,
+        per_ton=per_ton,
+        direction=direction,
+        workday_n=workday_n,
+        window_date=window_date,
+        quote_date=_parse_cn_date(data.get("closingDate")),
+    )
+
+
+def fetch_longzhong(
+    *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES
+) -> LongzhongQuote:
+    text = _http_get(
+        OILCHEM_HOST,
+        OILCHEM_ROLLBAR_PATH,
+        timeout=timeout,
+        retries=retries,
+        headers={"Referer": "https://dc.oilchem.net/page/"},
+    )
+    return parse_longzhong_rollbar(text)

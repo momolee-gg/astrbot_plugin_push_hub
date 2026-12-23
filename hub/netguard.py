@@ -50,6 +50,22 @@ def resolve_public_ip(host: str, port: int = 443) -> str:
     return dial_ip
 
 
+def _request_headers(
+    host: str, port: int, headers: dict[str, str] | None = None
+) -> dict[str, str]:
+    """合并请求头并保证 Host 为原始域名（非 443 端口带端口）。
+
+    按校验后的 IP 直连时，http.client 默认会把 Host 生成为 IP；虚拟主机
+    （飞书 webhook、图床 CDN 等）需要原始域名。调用方显式传入的 Host
+    （大小写不敏感）优先，保留覆盖能力。
+    """
+    merged = dict(headers or {})
+    if not any(str(key).lower() == "host" for key in merged):
+        port_num = int(port or 443)
+        merged["Host"] = host if port_num == 443 else f"{host}:{port_num}"
+    return merged
+
+
 def guarded_request(
     host: str,
     method: str,
@@ -64,13 +80,19 @@ def guarded_request(
     """经守卫发起一次 HTTPS 请求，返回 (HTTP 状态码, 响应体 bytes)。
 
     先解析校验（拒绝内网 / 非公网解析），再按校验后的 IP 直连（SNI/证书仍校验
-    原主机名，阻断 DNS rebinding）；网络层异常原样抛出，由调用方包装。
+    原主机名，阻断 DNS rebinding）；Host 头默认补回原始域名（调用方显式传入
+    时以其为准）；网络层异常原样抛出，由调用方包装。
     resp_headers 不为空时把响应头（小写键名）填入该字典，供调用方处理重定向。
     """
     dial_ip = resolve_public_ip(host, port)
     conn = SNISafeConnection(dial_ip, sni=host, port=port, timeout=timeout)
     try:
-        conn.request(method, path, body=body, headers=headers or {})
+        conn.request(
+            method,
+            path,
+            body=body,
+            headers=_request_headers(host, port, headers),
+        )
         resp = conn.getresponse()
         raw = resp.read()
         if resp_headers is not None:

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import html as html_lib
 import importlib.util
 import os
@@ -37,6 +38,16 @@ ALIYUN_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
 OFFICIAL_INDEX = "https://pypi.org/simple/"
 CHROMIUM_MIRROR_HOST = "https://cdn.npmmirror.com/binaries/playwright"
 
+# 下载主机白名单：仅允许当前安装流程实际使用的官方源 / 镜像域
+ALLOWED_DOWNLOAD_HOSTS = frozenset(
+    {
+        "mirrors.aliyun.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "cdn.npmmirror.com",
+    }
+)
+
 # 安装临时目录（位于 data_dir 下，卸载时一并清理）
 INSTALL_TMP_NAME = ".engine_install_tmp"
 
@@ -46,8 +57,8 @@ CHROMIUM_INSTALL_TIMEOUT = 1200
 DEPS_INSTALL_TIMEOUT = 420
 VERIFY_TIMEOUT = 90
 
-_INDEX_MAX_BYTES = 8 * 1024 * 1024
-_MAX_WHEEL_BYTES = 200 * 1024 * 1024
+_INDEX_MAX_BYTES = 4 * 1024 * 1024
+_MAX_WHEEL_BYTES = 128 * 1024 * 1024
 _USER_AGENT = "astrbot-push-hub-engine-installer/1.0"
 _LOG_CAP = 300
 LOG_TAIL_LINES = 40
@@ -128,11 +139,15 @@ _KNOWN_ARCH_TOKENS = (
 
 # 同一时刻只允许一个安装线程；start_install 非阻塞 acquire，线程结束 finally 释放
 install_lock = threading.Lock()
+# 引擎文件删除与安装互斥
+_UNINSTALL_LOCK = threading.Lock()
 
 _STATE_LOCK = threading.RLock()
 _STATUS: dict[str, dict[str, Any]] = {}
 _ACTIVE_CANCEL: threading.Event | None = None
-_ACTIVE_ROOT = ""
+# 每个数据目录的「生命周期代次」：新插件实例激活 / 启动新安装都会递增，
+# 旧的卸载清理线程据此发现自己已过期并跳过删除（避免 8 秒窗口内重装被误删）
+_LIFECYCLE_GEN: dict[str, int] = {}
 _LDD_LOCK = threading.Lock()
 _LDD_CACHE: dict[tuple[str, float], list[str]] = {}
 
@@ -266,6 +281,20 @@ def _clear_ldd_cache() -> None:
         _LDD_CACHE.clear()
 
 
+def invalidate_engine_cache() -> None:
+    """使渲染引擎就绪探测缓存失效（安装 / 卸载 / 插件实例激活后调用）。
+
+    同时清空 htmlshot.engine_ready 的路径+mtime 缓存与 ldd 检查缓存。
+    webapi 的安装 / 卸载端点若改为绕过 start_install / uninstall_engine_files，
+    需显式调用本函数。
+    """
+    try:
+        htmlshot.invalidate_engine_cache()
+    except Exception:
+        pass
+    _clear_ldd_cache()
+
+
 def browser_ready(browsers_dir: Any) -> bool:
     """ms-playwright 下存在 Chromium 可执行文件且（Linux）无缺失系统库。"""
     exe = find_chromium_executable(browsers_dir)
@@ -369,9 +398,7 @@ def engine_status(data_dir: Any = "") -> dict:
         state = "installed"
         progress = 100
         stage = (
-            snapshot["stage"]
-            if snapshot and snapshot["state"] == "installed"
-            else ""
+            snapshot["stage"] if snapshot and snapshot["state"] == "installed" else ""
         ) or "已安装"
         log = snapshot["log"] if snapshot and snapshot["state"] == "installed" else []
         error = ""
@@ -527,33 +554,91 @@ def _select_wheel(pkg: str, filenames: list[str]) -> str:
     return best[1] if best is not None else ""
 
 
+def _validate_download_url(url: str) -> str:
+    """校验下载地址：仅 https、主机在白名单内、端口为 443、不含认证信息。"""
+    raw = str(url or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        port = parts.port
+    except ValueError as exc:
+        raise RuntimeError(f"下载地址非法: {raw}") from exc
+    if parts.scheme.lower() != "https":
+        raise RuntimeError(f"仅允许 https 下载地址: {raw}")
+    if parts.username or parts.password:
+        raise RuntimeError(f"下载地址不允许包含认证信息: {raw}")
+    host = (parts.hostname or "").lower()
+    if not host or host not in ALLOWED_DOWNLOAD_HOSTS:
+        raise RuntimeError(f"下载主机不在白名单内: {host or raw}")
+    if port not in (None, 443):
+        raise RuntimeError(f"下载地址端口不在白名单内: {port}")
+    return raw
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """跟随重定向前重新校验目标地址（协议 / 主机白名单 / 端口）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = _validate_download_url(urllib.parse.urljoin(req.full_url, newurl))
+        return urllib.request.Request(
+            target,
+            headers=dict(req.header_items()),
+            origin_req_host=req.origin_req_host,
+            unverifiable=True,
+        )
+
+
+def _open_download(url: str, timeout: float):
+    """校验 URL 后打开下载连接；每次重定向都会经处理器重新校验。"""
+    checked = _validate_download_url(url)
+    opener = urllib.request.build_opener(_ValidatedRedirectHandler())
+    req = urllib.request.Request(checked, headers={"User-Agent": _USER_AGENT})
+    return opener.open(req, timeout=timeout)
+
+
 def _fetch_text(url: str, timeout: float) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_download(url, timeout) as resp:
         data = resp.read(_INDEX_MAX_BYTES + 1)
     if len(data) > _INDEX_MAX_BYTES:
         raise RuntimeError("索引响应过大")
     return data.decode("utf-8", errors="ignore")
 
 
-def _resolve_wheel(base_url: str, pkg: str) -> tuple[str, str]:
+def _fragment_sha256(fragment: str) -> str:
+    for item in (fragment or "").split("&"):
+        key, sep, value = item.partition("=")
+        if sep and key.strip().lower() == "sha256":
+            return value.strip().lower()
+    return ""
+
+
+def _resolve_wheel(base_url: str, pkg: str) -> tuple[str, str, str]:
     spec = _WHEEL_SPECS[pkg]
-    index_url = base_url.rstrip("/") + "/" + spec["project"] + "/"
+    index_url = _validate_download_url(base_url.rstrip("/") + "/" + spec["project"] + "/")
     text = _fetch_text(index_url, INDEX_TIMEOUT)
     hrefs = re.findall(r'href=["\']([^"\']+)["\']', text, flags=re.IGNORECASE)
-    mapping: dict[str, str] = {}
+    mapping: dict[str, tuple[str, str]] = {}
     for href in hrefs:
         href = html_lib.unescape(href).strip()
         if not href:
             continue
-        full = urllib.parse.urljoin(index_url, href).split("#", 1)[0]
-        filename = urllib.parse.unquote(urllib.parse.urlsplit(full).path.rsplit("/", 1)[-1])
-        if filename.lower().endswith(".whl") and filename not in mapping:
-            mapping[filename] = full
+        full = urllib.parse.urljoin(index_url, href)
+        url, _, fragment = full.partition("#")
+        filename = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
+        if (
+            not filename.lower().endswith(".whl")
+            or "/" in filename
+            or "\\" in filename
+            or filename in (".", "..")
+            or filename in mapping
+        ):
+            continue
+        mapping[filename] = (url, _fragment_sha256(fragment))
     selected = _select_wheel(pkg, list(mapping.keys()))
     if not selected:
         raise RuntimeError(f"索引中未找到 {pkg} 匹配当前 Python 的 wheel")
-    return selected, mapping[selected]
+    url, sha256 = mapping[selected]
+    _validate_download_url(url)
+    return selected, url, sha256
 
 
 def _remove_file_quietly(path: str) -> None:
@@ -570,16 +655,21 @@ def _download_file(
     *,
     timeout: float,
     cancel_event: threading.Event | None = None,
+    sha256: str = "",
 ) -> None:
+    checked_url = _validate_download_url(url)
+    expected = str(sha256 or "").strip().lower()
+    if expected and not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise RuntimeError("索引提供的 sha256 摘要格式非法")
     parent = os.path.dirname(dest)
     if parent:
         os.makedirs(parent, exist_ok=True)
     tmp = dest + ".part"
     deadline = time.monotonic() + max(1.0, float(timeout))
     size = 0
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+    digest = hashlib.sha256()
     try:
-        with urllib.request.urlopen(req, timeout=min(30, max(5, int(timeout)))) as resp:
+        with _open_download(checked_url, timeout=min(30, max(5, int(timeout)))) as resp:
             headers = getattr(resp, "headers", None)
             raw_length = headers.get("Content-Length") if headers is not None else None
             total = int(raw_length) if raw_length and str(raw_length).isdigit() else 0
@@ -594,11 +684,16 @@ def _download_file(
                     if not chunk:
                         break
                     handle.write(chunk)
+                    digest.update(chunk)
                     size += len(chunk)
                     if size > _MAX_WHEEL_BYTES:
                         raise RuntimeError("wheel 文件过大")
         if size < 1024:
             raise RuntimeError("下载内容过小，可能不是有效的 wheel 文件")
+        if expected and digest.hexdigest() != expected:
+            _remove_file_quietly(tmp)
+            _remove_file_quietly(dest)
+            raise RuntimeError("wheel sha256 校验失败")
         if not zipfile.is_zipfile(tmp):
             raise RuntimeError("下载内容不是有效的 wheel（zip）文件")
         os.replace(tmp, dest)
@@ -612,6 +707,7 @@ def _install_wheel(
     vendor_dir: str,
     tmp_dir: str,
     log: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """解压 wheel 到临时目录，再逐项覆盖进 vendor（旧的同名包目录整体替换）。"""
     os.makedirs(vendor_dir, exist_ok=True)
@@ -619,13 +715,18 @@ def _install_wheel(
     extract_root = tempfile.mkdtemp(prefix="wheel_", dir=tmp_dir)
     try:
         with zipfile.ZipFile(wheel_path) as archive:
-            for name in archive.namelist():
-                norm = name.replace("\\", "/")
+            infos = archive.infolist()
+            for info in infos:
+                _check_cancel(cancel_event)
+                norm = info.filename.replace("\\", "/")
                 parts = [part for part in norm.split("/") if part not in ("", ".")]
                 if norm.startswith("/") or ".." in parts or ":" in norm.split("/")[0]:
-                    raise RuntimeError(f"wheel 包含非法路径: {name}")
-            archive.extractall(extract_root)
+                    raise RuntimeError(f"wheel 包含非法路径: {info.filename}")
+            for info in infos:
+                _check_cancel(cancel_event)
+                archive.extract(info, extract_root)
         for entry in sorted(os.listdir(extract_root)):
+            _check_cancel(cancel_event)
             src = os.path.join(extract_root, entry)
             dst = os.path.join(vendor_dir, entry)
             if os.path.isdir(dst) and not os.path.islink(dst):
@@ -666,12 +767,18 @@ def _install_wheels(
         for label, base_url in indexes:
             _check_cancel(cancel_event)
             try:
-                filename, url = _resolve_wheel(base_url, pkg)
+                filename, url, sha256 = _resolve_wheel(base_url, pkg)
                 log(f"[{label}] 找到 {filename}，开始下载…")
                 dest = os.path.join(tmp_dir, filename)
-                _download_file(url, dest, timeout=WHEEL_TIMEOUT, cancel_event=cancel_event)
+                _download_file(
+                    url,
+                    dest,
+                    timeout=WHEEL_TIMEOUT,
+                    cancel_event=cancel_event,
+                    sha256=sha256,
+                )
                 _check_cancel(cancel_event)
-                _install_wheel(dest, vendor_dir, tmp_dir, log)
+                _install_wheel(dest, vendor_dir, tmp_dir, log, cancel_event)
                 _remove_file_quietly(dest)
                 log(f"[{label}] {filename} 已安装到 vendor")
                 ok = True
@@ -845,7 +952,9 @@ def _install_system_deps(
         log("非 Linux 系统，跳过 Chromium 系统依赖检查")
         return
     if shutil.which("apt-get") is None:
-        log("未检测到 apt-get，跳过系统依赖安装（如 Chromium 无法启动请手动安装 libnss3、libnspr4 等系统库）")
+        log(
+            "未检测到 apt-get，跳过系统依赖安装（如 Chromium 无法启动请手动安装 libnss3、libnspr4 等系统库）"
+        )
         return
     missing = _ldd_missing(chromium) if chromium else []
     if not missing:
@@ -864,10 +973,12 @@ def _install_system_deps(
         )
     except subprocess.TimeoutExpired:
         logger.warning("[推送中心][engine] 安装 Chromium 系统依赖超时，继续后续步骤")
-        log("系统依赖安装超时（继续后续验证；如失败请手动执行 playwright install-deps chromium）")
-        _clear_ldd_cache()
+        log(
+            "系统依赖安装超时（继续后续验证；如失败请手动执行 playwright install-deps chromium）"
+        )
+        invalidate_engine_cache()
         return
-    _clear_ldd_cache()
+    invalidate_engine_cache()
     if returncode != 0:
         tail = next((line for line in reversed(lines) if line.strip()), "")
         logger.warning(
@@ -975,21 +1086,48 @@ def _run_install(root: str, mirror: str, cancel_event: threading.Event) -> None:
 # ================= 安装入口 / 取消 =================
 
 
+def _lifecycle_generation(root: str) -> int:
+    with _STATE_LOCK:
+        return int(_LIFECYCLE_GEN.get(root, 0))
+
+
+def _bump_lifecycle_generation(root: str) -> int:
+    with _STATE_LOCK:
+        generation = int(_LIFECYCLE_GEN.get(root, 0)) + 1
+        _LIFECYCLE_GEN[root] = generation
+        return generation
+
+
+def mark_plugin_active(data_dir: Any) -> int:
+    """记录插件实例已激活（加载 / 热重载）：使此前启动的卸载清理线程失效。"""
+    invalidate_engine_cache()
+    root = _norm_root(data_dir)
+    if not root:
+        return 0
+    return _bump_lifecycle_generation(root)
+
+
 def start_install(data_dir: Any, mirror: str = "auto") -> bool:
     """启动后台安装线程；同一时刻只允许一个安装，成功启动返回 True。"""
-    global _ACTIVE_CANCEL, _ACTIVE_ROOT
+    global _ACTIVE_CANCEL
     root = _norm_root(data_dir)
     if not root:
         return False
     if not install_lock.acquire(blocking=False):
         return False
+    if _UNINSTALL_LOCK.locked():
+        # 卸载清理正在删除引擎文件：拒绝启动，避免边删边写
+        install_lock.release()
+        return False
     mirror_key = str(mirror or "auto").strip().lower()
     if mirror_key not in ("auto", "aliyun", "official"):
         mirror_key = "auto"
     cancel_event = threading.Event()
+    _bump_lifecycle_generation(root)
+    # 安装开始即失效旧的就绪缓存，避免安装过程中仍命中安装前的探测结果
+    invalidate_engine_cache()
     with _STATE_LOCK:
         _ACTIVE_CANCEL = cancel_event
-        _ACTIVE_ROOT = root
         _STATUS[root] = {
             "state": "installing",
             "progress": 0,
@@ -1001,7 +1139,7 @@ def start_install(data_dir: Any, mirror: str = "auto") -> bool:
         }
 
     def _worker() -> None:
-        global _ACTIVE_CANCEL, _ACTIVE_ROOT
+        global _ACTIVE_CANCEL
         try:
             _run_install(root, mirror_key, cancel_event)
         except Exception as exc:  # 兜底：_run_install 已处理常规异常
@@ -1012,7 +1150,8 @@ def start_install(data_dir: Any, mirror: str = "auto") -> bool:
             with _STATE_LOCK:
                 if _ACTIVE_CANCEL is cancel_event:
                     _ACTIVE_CANCEL = None
-                    _ACTIVE_ROOT = ""
+            # 安装结束（成功 / 失败 / 取消）后引擎文件已变化，失效就绪探测缓存
+            invalidate_engine_cache()
             try:
                 install_lock.release()
             except RuntimeError:
@@ -1026,7 +1165,6 @@ def start_install(data_dir: Any, mirror: str = "auto") -> bool:
     except Exception as exc:
         with _STATE_LOCK:
             _ACTIVE_CANCEL = None
-            _ACTIVE_ROOT = ""
             _STATUS.pop(root, None)
         install_lock.release()
         logger.warning(f"[推送中心][engine] 启动渲染引擎安装线程失败: {exc}")
@@ -1056,12 +1194,12 @@ def cancel_install(wait_seconds: float = 0.0) -> bool:
 # ================= 卸载清理 =================
 
 
-def uninstall_engine_files(data_dir: Any) -> dict:
-    """删除已下载的引擎文件（vendor / ms-playwright / 安装临时目录），不动业务数据。"""
-    root = _norm_root(data_dir)
+def _uninstall_engine_files_locked(root: str) -> dict:
+    """在持有 _UNINSTALL_LOCK 的前提下删除引擎文件（root 已归一化）。"""
     result: dict[str, Any] = {"ok": False, "removed": [], "errors": [], "freed_mb": 0.0}
-    if not root or root == os.path.abspath(os.sep):
-        result["errors"].append("无效的数据目录")
+    if install_lock.locked():
+        # 安装进行中：不删除正在写入的引擎目录
+        result["errors"].append("正在安装中，无法删除")
         return result
     targets = [
         os.path.join(root, "vendor"),
@@ -1087,10 +1225,25 @@ def uninstall_engine_files(data_dir: Any) -> dict:
     with _STATE_LOCK:
         _STATUS.pop(root, None)
     if result["removed"]:
+        invalidate_engine_cache()
         logger.info(
             f"[推送中心][engine] 已删除渲染引擎文件: {', '.join(result['removed'])}"
         )
     return result
+
+
+def uninstall_engine_files(data_dir: Any) -> dict:
+    """删除已下载的引擎文件（vendor / ms-playwright / 安装临时目录），不动业务数据。"""
+    root = _norm_root(data_dir)
+    if not root or root == os.path.abspath(os.sep):
+        return {
+            "ok": False,
+            "removed": [],
+            "errors": ["无效的数据目录"],
+            "freed_mb": 0.0,
+        }
+    with _UNINSTALL_LOCK:
+        return _uninstall_engine_files_locked(root)
 
 
 def cleanup_if_plugin_uninstalled(
@@ -1098,8 +1251,15 @@ def cleanup_if_plugin_uninstalled(
     data_dir: Any,
     wait_seconds: float = 8.0,
     poll_interval: float = 0.5,
+    install_wait_seconds: float = 40.0,
 ) -> dict:
-    """守护线程逻辑：等待插件目录消失后删除引擎文件；目录仍在（热重载/停用）则跳过。"""
+    """守护线程逻辑：等待插件目录消失后删除引擎文件；目录仍在（热重载/停用）则跳过。
+
+    竞态防护：
+      - 取消安装后等待安装线程收尾（覆盖一次 socket 读 ≤30 秒与解压），仍未结束则放弃清理；
+      - 删除前在 _UNINSTALL_LOCK 内二次确认插件目录仍不存在、无安装在进行、生命周期代次未变化
+        （重装 / 新插件实例激活 / 新安装启动都会推进代次，使旧清理失效）。
+    """
     target = _clean(plugin_dir)
     if not target:
         return {"ok": True, "skipped": True, "reason": "无效的插件目录"}
@@ -1111,6 +1271,12 @@ def cleanup_if_plugin_uninstalled(
         interval = max(0.05, float(poll_interval))
     except (TypeError, ValueError):
         interval = 0.5
+    try:
+        install_wait = max(0.0, float(install_wait_seconds))
+    except (TypeError, ValueError):
+        install_wait = 40.0
+    root = _norm_root(data_dir)
+    generation = _lifecycle_generation(root)
     deadline = time.monotonic() + wait
     while os.path.isdir(target) and time.monotonic() < deadline:
         remaining = deadline - time.monotonic()
@@ -1119,12 +1285,29 @@ def cleanup_if_plugin_uninstalled(
         logger.debug("[推送中心][engine] 插件目录仍存在，跳过卸载清理（热重载/停用）")
         return {"ok": True, "skipped": True, "reason": "plugin_dir_exists"}
 
-    # 插件目录已消失（AstrBot 卸载）：先取消安装线程，避免继续写文件
+    # 插件目录已消失（AstrBot 卸载）：先取消安装线程，等待其退出后再删除
     cancel_install()
-    lock_deadline = time.monotonic() + 3.0
+    lock_deadline = time.monotonic() + install_wait
     while install_lock.locked() and time.monotonic() < lock_deadline:
         time.sleep(0.05)
-    result = uninstall_engine_files(data_dir)
+    if install_lock.locked():
+        logger.warning(
+            "[推送中心][engine] 安装线程仍未结束，跳过卸载清理以避免误删正在写入的引擎文件"
+        )
+        return {"ok": False, "skipped": True, "reason": "install_active"}
+
+    if not root or root == os.path.abspath(os.sep):
+        return uninstall_engine_files(data_dir)
+    with _UNINSTALL_LOCK:
+        if os.path.isdir(target):
+            logger.debug("[推送中心][engine] 清理前插件目录重新出现，跳过卸载清理")
+            return {"ok": True, "skipped": True, "reason": "plugin_dir_exists"}
+        if install_lock.locked():
+            return {"ok": False, "skipped": True, "reason": "install_active"}
+        if _lifecycle_generation(root) != generation:
+            logger.info("[推送中心][engine] 清理前检测到重装 / 新实例激活，跳过卸载清理")
+            return {"ok": True, "skipped": True, "reason": "plugin_reactivated"}
+        result = _uninstall_engine_files_locked(root)
     logger.info(
         "[推送中心][engine] 检测到插件目录已移除，卸载清理渲染引擎文件："
         f"removed={result.get('removed')} errors={result.get('errors')}"
@@ -1139,6 +1322,7 @@ def spawn_uninstall_cleanup(
     poll_interval: float = 0.5,
 ) -> threading.Thread:
     """启动短时守护线程执行卸载清理判断（不阻塞 AstrBot 卸载 / 重启流程）。"""
+
     def _target() -> None:
         try:
             cleanup_if_plugin_uninstalled(

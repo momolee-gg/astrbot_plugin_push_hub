@@ -14,6 +14,7 @@ from astrbot_plugin_push_hub.hub.permissions import (
     PermissionGuard,
     check_can_subscribe,
     check_item_limit,
+    check_manage_item,
     check_manage_subscription,
     check_query_allowed,
     is_blocked,
@@ -166,6 +167,33 @@ class PermissionMatrixTest(unittest.TestCase):
         self.assertEqual(scope_from_umo("aiocqhttp:groupmessage:1"), "group")
         self.assertEqual(scope_from_umo("aiocqhttp:GROUPMESSAGE:1"), "group")
         self.assertEqual(scope_from_umo(""), "private")
+
+
+class CheckManageItemTest(unittest.TestCase):
+    def test_missing_actor_is_denied_with_role_none(self):
+        prefs = Prefs({})
+        subscription = SimpleNamespace(
+            scope="group", umo="g:GroupMessage:1", identity="g:GroupMessage:1"
+        )
+        item = SimpleNamespace(visibility="group", owner_sender_id=None)
+        decision = check_manage_item(None, subscription, item, prefs)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.role, ROLE_NONE)
+
+    def test_member_self_only_and_blocked_rules(self):
+        prefs = Prefs({"hub": {"group_member_subscribe": "allow"}})
+        subscription = SimpleNamespace(
+            scope="group", umo="g:GroupMessage:1", identity="g:GroupMessage:1"
+        )
+        item = SimpleNamespace(visibility="self_only", owner_sender_id="u1")
+        member = Actor(umo="g:GroupMessage:1", sender_id="u1", scope="group")
+        self.assertTrue(check_manage_item(member, subscription, item, prefs).allowed)
+        other = Actor(umo="g:GroupMessage:1", sender_id="u2", scope="group")
+        self.assertFalse(check_manage_item(other, subscription, item, prefs).allowed)
+        blocked = Prefs({"hub": {"blocked_targets": ["g:GroupMessage:1"]}})
+        denied = check_manage_item(member, subscription, item, blocked)
+        self.assertFalse(denied.allowed)
+        self.assertEqual(denied.role, ROLE_NONE)
 
 
 class QueryGateTest(unittest.TestCase):
@@ -327,9 +355,7 @@ def _lark_group_event(
     platform="lark",
     umo="lark:GroupMessage:oc_group",
 ):
-    event = AstrMessageEvent(
-        text="/订阅", umo=umo, sender_id=sender_id, platform=platform
-    )
+    event = AstrMessageEvent(text="/订阅", umo=umo, sender_id=sender_id, platform=platform)
     event.message_obj = SimpleNamespace(
         group=SimpleNamespace(group_owner=owner, group_admins=list(admins or []))
     )
@@ -357,6 +383,17 @@ class LarkGroupAdminProbeTest(unittest.IsolatedAsyncioTestCase):
             ),
             False,
         )
+
+    async def test_group_ids_from_dict_or_object(self):
+        probe = LarkGroupAdminProbe()
+        owner = SimpleNamespace(open_id="ou_owner")
+        admin_dict = {"open_id": "ou_admin"}
+        event = _lark_group_event("ou_admin", owner=owner, admins=[admin_dict])
+        self.assertIs(await probe.is_group_admin(event), True)
+        owner_event = _lark_group_event("ou_owner", owner=owner, admins=[admin_dict])
+        self.assertIs(await probe.is_group_admin(owner_event), True)
+        member_event = _lark_group_event("ou_member", owner=owner, admins=[admin_dict])
+        self.assertIs(await probe.is_group_admin(member_event), False)
 
     async def test_falls_back_to_event_get_group(self):
         # 按钮回调等事件不带群信息：应改用事件自带的 get_group() 按需查询
@@ -398,14 +435,10 @@ class LarkGroupAdminProbeTest(unittest.IsolatedAsyncioTestCase):
     async def test_empty_group_fields_returns_none(self):
         probe = LarkGroupAdminProbe()
         self.assertIsNone(
-            await probe.is_group_admin(
-                _lark_group_event("ou_owner", owner=None, admins=[])
-            )
+            await probe.is_group_admin(_lark_group_event("ou_owner", owner=None, admins=[]))
         )
         self.assertIsNone(
-            await probe.is_group_admin(
-                _lark_group_event("ou_owner", owner="", admins=None)
-            )
+            await probe.is_group_admin(_lark_group_event("ou_owner", owner="", admins=None))
         )
         # 仅群主字段有值 / 仅管理员列表有值时仍可判定
         self.assertIs(

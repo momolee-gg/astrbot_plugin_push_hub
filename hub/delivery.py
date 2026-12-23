@@ -45,31 +45,38 @@ def negotiate_form(form: str, target: Target) -> str:
 
 
 def split_text(text: str, limit: int) -> list[str]:
-    """按上限切分长文本：优先在换行 / 空格处断开，其次硬切；不丢内容。"""
+    """按上限切分长文本：优先在换行 / 空格处断开，其次硬切；不丢内容。
+
+    使用索引游标在原文上切片（rfind 直接带起止范围），避免循环内反复复制剩余字符串，
+    整体复杂度 O(n)；分段边界与旧实现（复制剩余串再取窗口）逐字符一致。
+    """
     text = str(text or "")
     if not text:
         return []
     if limit <= 0 or len(text) <= limit:
         return [text]
     chunks: list[str] = []
-    rest = text
+    total = len(text)
+    pos = 0
     min_soft = max(1, limit // 2)
-    while len(rest) > limit:
-        window = rest[:limit]
-        cut = window.rfind("\n")
-        if cut >= min_soft:
-            chunks.append(rest[: cut + 1])
-            rest = rest[cut + 1 :]
+    while total - pos > limit:
+        window_end = pos + limit
+        cut = text.rfind("\n", pos, window_end)
+        if cut >= 0 and cut - pos >= min_soft:
+            end = cut + 1
+            chunks.append(text[pos:end])
+            pos = end
             continue
-        cut = window.rfind(" ")
-        if cut >= min_soft:
-            chunks.append(rest[: cut + 1])
-            rest = rest[cut + 1 :]
+        cut = text.rfind(" ", pos, window_end)
+        if cut >= 0 and cut - pos >= min_soft:
+            end = cut + 1
+            chunks.append(text[pos:end])
+            pos = end
             continue
-        chunks.append(rest[:limit])
-        rest = rest[limit:]
-    if rest:
-        chunks.append(rest)
+        chunks.append(text[pos:window_end])
+        pos = window_end
+    if pos < total:
+        chunks.append(text[pos:])
     return chunks
 
 
@@ -86,13 +93,19 @@ class DeliveryService:
     ) -> None:
         self.transports = transports
         self.prefs = prefs
+        # db 仅保留构造参数兼容既有调用方（main / 测试统一传 db=...）；
+        # 投递层不直接读写数据库：delivery_log 由 Scheduler 统一写入，本模块只用 transport。
         self.db = db
         # 可选平台判定回调 (umo 平台前缀 -> 是否按钮能力平台)：用于平台实例 ID
         # 与适配器类型名不同的场景（如飞书实例 ID 为自定义名"猫饼"、适配器类型为 lark）
         self._platform_check = platform_check
 
     def plan(self, rendered: RenderedContent, target: Target) -> list[MessagePart]:
-        """form × target.caps → 实际发送的 MessagePart 序列（可能为空）。"""
+        """form × target.caps → 实际发送的 MessagePart 序列（可能为空）。
+
+        生产路径不直接调用（deliver / send_now → _dispatch 内部用 _plan）；
+        保留为公开方法供测试与调试断言协商结果。
+        """
         parts, _degraded = self._plan(rendered, target)
         return parts
 
@@ -128,6 +141,9 @@ class DeliveryService:
         degraded = bool(rendered.degraded)
         if form == FORM_TEXT_ONLY or rendered.degraded or not image:
             parts = list(text_part)
+            if form != FORM_TEXT_ONLY and not degraded:
+                # 需要图片的形态缺图（image_only / text_then_image 无图）→ 回退正文并记降级
+                degraded = True
         elif effective == FORM_TEXT_ONLY:
             # 目标无图片能力（如 feishu_webhook）：降级为文字，image_only 也回退正文
             parts = list(text_part)
@@ -158,28 +174,86 @@ class DeliveryService:
             return SendResult(result, "" if result else "发送失败")
         return SendResult(True)
 
+    @staticmethod
+    def _text_chunks(text: str, transport: Transport) -> list[str]:
+        """文本分片列表；空文本也返回一个空串单元（保持一次发送调用的原语义）。"""
+        return split_text(text, transport.max_text_len) or [""]
+
+    @staticmethod
+    def _merge_target(parts: list[MessagePart], index: int, transport: Transport) -> str:
+        """文本片段后紧跟可合并的图片 / 按钮片段时返回 "image" / "buttons"，否则 ""。"""
+        next_part = parts[index + 1] if index + 1 < len(parts) else None
+        if next_part is None:
+            return ""
+        if (
+            next_part.kind == "image"
+            and getattr(transport, "supports_image", False)
+            and callable(getattr(transport, "send_text_image", None))
+        ):
+            return "image"
+        if (
+            next_part.kind == "buttons"
+            and next_part.rows
+            and getattr(transport, "supports_buttons", False)
+            and callable(getattr(transport, "send_rich", None))
+        ):
+            return "buttons"
+        return ""
+
+    def _plan_units(
+        self, parts: list[MessagePart], transport: Transport
+    ) -> tuple[int, dict[int, list[str]]]:
+        """一次遍历同时算出计划发送单元总数与各文本片段的分片结果。
+
+        文本分片只在文本片段处计算一次，_send_parts 直接复用，避免同一逻辑重复分片；
+        单元计数口径与 _send_parts 的 sent 计数完全一致：
+        - 文本片段按分片计：每片 1 单元；
+        - 图文 / 文本+按钮合并为一条消息链发送：前置分片各 1 单元，合并消息同时交付
+          两个片段，计 2 单元（单分片合并时 total=2，与既有口径一致）；
+        - 图片 / 按钮片段各 1 单元（按钮被通道跳过时不计入 sent，但仍计入 total）。
+        """
+        total = 0
+        chunks_by_index: dict[int, list[str]] = {}
+        index = 0
+        while index < len(parts):
+            part = parts[index]
+            if part.kind == "text":
+                chunks = self._text_chunks(part.text, transport)
+                chunks_by_index[index] = chunks
+                if self._merge_target(parts, index, transport):
+                    total += len(chunks) - 1 + 2
+                    index += 2
+                    continue
+                total += len(chunks)
+            else:
+                total += 1
+            index += 1
+        return total, chunks_by_index
+
+    def _total_units(self, parts: list[MessagePart], transport: Transport) -> int:
+        """计划发送单元总数，与 _send_parts 的 sent 计数口径完全一致。"""
+        return self._plan_units(parts, transport)[0]
+
     async def _send_parts(
         self, target: Target, parts: list[MessagePart], transport: Transport
     ) -> SendResult:
-        total = len(parts)
+        total, text_chunks = self._plan_units(parts, transport)
         sent = 0
         degraded = False
         timeout = getattr(self.prefs, "button_action_timeout", None)
         index = 0
         while index < len(parts):
             part = parts[index]
-            next_part = parts[index + 1] if index + 1 < len(parts) else None
             if part.kind == "text":
-                send_text_image = getattr(transport, "send_text_image", None)
-                if (
-                    next_part is not None
-                    and next_part.kind == "image"
-                    and getattr(transport, "supports_image", False)
-                    and callable(send_text_image)
-                ):
-                    # 文字 + 图片合并为同一条消息链发送（UMO 通道），不拆成两条；
-                    # 超长文本先按分片发送前置片段，最后一段与图片同链
-                    chunks = split_text(part.text, transport.max_text_len) or [""]
+                chunks = text_chunks.get(index)
+                if chunks is None:
+                    chunks = self._text_chunks(part.text, transport)
+                merge = self._merge_target(parts, index, transport)
+                if merge:
+                    # 超长文本先按分片发送前置片段（每片计入 sent），最后一段与
+                    # 图片 / 按钮合并为同一条消息链：UMO 通道不拆两条；
+                    # Telegram 空文本按钮消息会失败、飞书会拆成两条气泡，合并后平台
+                    # 渲染为同一条消息（文本 + 图片 / 按钮 / 卡片）。
                     for chunk in chunks[:-1]:
                         result = await self._call(transport.send_text, target, chunk)
                         if not result.ok:
@@ -190,59 +264,34 @@ class DeliveryService:
                                 total_parts=total,
                                 permanent=result.permanent,
                             )
-                    result = await self._call(
-                        send_text_image,
-                        target,
-                        chunks[-1],
-                        next_part.image_path or "",
-                    )
+                        sent += 1
+                    next_part = parts[index + 1]
+                    if merge == "image":
+                        result = await self._call(
+                            transport.send_text_image,
+                            target,
+                            chunks[-1],
+                            next_part.image_path or "",
+                        )
+                    else:
+                        result = await self._call(
+                            transport.send_rich,
+                            target,
+                            chunks[-1],
+                            next_part.rows,
+                            timeout,
+                        )
                     if not result.ok:
                         return SendResult(
                             False,
                             result.error,
-                            sent_parts=sent + (1 if len(chunks) > 1 else 0),
+                            sent_parts=sent,
                             total_parts=total,
                             permanent=result.permanent,
                         )
                     sent += 2
                     index += 2
                     continue
-                send_rich = getattr(transport, "send_rich", None)
-                if (
-                    next_part is not None
-                    and next_part.kind == "buttons"
-                    and next_part.rows
-                    and getattr(transport, "supports_buttons", False)
-                    and callable(send_rich)
-                ):
-                    # 正文 + 按钮合并为同一条消息链：Telegram 空文本按钮消息会失败、
-                    # 飞书拆成两条气泡；合并后平台渲染为同一条消息（文本 + 按钮 / 卡片）
-                    chunks = split_text(part.text, transport.max_text_len) or [""]
-                    for chunk in chunks[:-1]:
-                        result = await self._call(transport.send_text, target, chunk)
-                        if not result.ok:
-                            return SendResult(
-                                False,
-                                result.error,
-                                sent_parts=sent,
-                                total_parts=total,
-                                permanent=result.permanent,
-                            )
-                    result = await self._call(
-                        send_rich, target, chunks[-1], next_part.rows, timeout
-                    )
-                    if not result.ok:
-                        return SendResult(
-                            False,
-                            result.error,
-                            sent_parts=sent + (1 if len(chunks) > 1 else 0),
-                            total_parts=total,
-                            permanent=result.permanent,
-                        )
-                    sent += 2
-                    index += 2
-                    continue
-                chunks = split_text(part.text, transport.max_text_len)
                 for chunk in chunks:
                     result = await self._call(transport.send_text, target, chunk)
                     if not result.ok:
@@ -253,7 +302,7 @@ class DeliveryService:
                             total_parts=total,
                             permanent=result.permanent,
                         )
-                sent += 1
+                    sent += 1
             elif part.kind == "image":
                 if not transport.supports_image:
                     return SendResult(
@@ -316,7 +365,20 @@ class DeliveryService:
             return SendResult(False, f"不支持的推送目标类型: {target.kind}", permanent=True)
         parts, degraded = self._plan(rendered, target)
         if not parts:
-            return SendResult(True, sent_parts=0, total_parts=0, degraded=degraded)
+            # 没有任何可发送片段（如 image_only 无图且正文为空）：不能当作成功，
+            # 否则调度器会记为 sent 而实际未发出任何消息。内容已定稿，重试无意义 → 永久失败。
+            logger.warning(
+                f"[推送中心][delivery]{context} 渲染结果为空，无可发送内容 "
+                f"target={mask_target(target)}"
+            )
+            return SendResult(
+                False,
+                "渲染结果为空，无可发送内容",
+                sent_parts=0,
+                total_parts=0,
+                degraded=degraded,
+                permanent=True,
+            )
         result = await self._send_parts(target, parts, transport)
         result.degraded = bool(result.degraded or degraded)
         if not result.ok:

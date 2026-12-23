@@ -9,16 +9,14 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from .config import HUB_FIELDS, Prefs
+from .config import _QUIET_RE, HUB_FIELDS, Prefs
 from .provider import ProviderRegistry
 
 SECRET_MASK = "********"
 
-_QUIET_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)-([01]?\d|2[0-3]):([0-5]\d)$")
 _CAPABILITY_KEYS = ("text", "image", "gen_prompt", "instant_query", "event_trigger")
 
 
@@ -343,9 +341,6 @@ def provider_health(provider: Any, config: Any = None) -> dict:
         return {"ready": False, "detail": f"健康检查失败: {exc}"}
 
 
-_provider_health = provider_health
-
-
 def _capabilities(provider: Any) -> dict:
     caps = getattr(provider, "capabilities", None)
     if is_dataclass(caps):
@@ -408,8 +403,10 @@ def apply_provider_update(
         meta = field_map.get(name)
         if meta is None:
             continue
+        # secret 留空 / 仅空白 / 掩码：保留原值（必须先 strip 再判空，避免空白串覆盖密钥）
         if meta.get("secret") and (
-            raw_value is None or raw_value == "" or raw_value == SECRET_MASK
+            raw_value is None
+            or (isinstance(raw_value, str) and raw_value.strip() in ("", SECRET_MASK))
         ):
             existing = raw_prev.get(name, meta.get("default", ""))
             merged[name] = "" if existing is None else existing

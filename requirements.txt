@@ -1,2 +1,3 @@
-# P1 订阅内核仅使用 Python 标准库（sqlite3 等），无需第三方依赖。
-# Pillow 等待 oil_price provider 迁入时再加入。
+# 订阅内核仅使用 Python 标准库（sqlite3 等）。
+# 油价内容源的海报 / 图表渲染依赖 Pillow（缺失时相关图片会降级为无图）。
+Pillow

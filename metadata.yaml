@@ -2,7 +2,7 @@ name: astrbot_plugin_push_hub
 display_name: 推送中心
 desc: 聚合推送平台：订阅制多内容源推送。群管理/个人在飞书、Telegram 等会话内通过按钮或编号菜单自助订阅、修改、退订；内核提供 Provider 契约、统一调度与投递、审计与权限管控，与 astrbot_plugin_oil_price 并行过渡。
 short_desc: 订阅制聚合推送平台：按钮/文本双模自助订阅，多内容源统一调度投递。
-version: 0.1.0
+version: 1.0.0
 author: momolee-gg
 repo: https://github.com/momolee-gg/astrbot_plugin_push_hub
 logo: logo.png

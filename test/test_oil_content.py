@@ -10,11 +10,14 @@ from astrbot_plugin_push_hub.providers.oil_price.content import (
     format_monthly_fallback_text,
     format_official_text,
     format_regular_text,
+    history_prices,
     make_forecast_key,
     make_monthly_key,
     make_official_key,
     make_regular_key,
     monthly_summary,
+    normalize_countdown,
+    normalize_history_series,
 )
 from astrbot_plugin_push_hub.providers.oil_price.forecast import Prediction
 from astrbot_plugin_push_hub.providers.oil_price.sources import (
@@ -63,6 +66,7 @@ class RegularTextTest(unittest.TestCase):
                     "92 号汽油：7.99 元/升",
                     "95 号汽油：8.49 元/升",
                     "0 号柴油：7.65 元/升",
+                    "⛽ 加油建议：按需加油即可",
                     "📅 距下次调价窗口（12 月 24 日 24 时）还有 6 天",
                 ]
             ),
@@ -167,6 +171,69 @@ class RegularTextTest(unittest.TestCase):
         self.assertIn("92 号汽油：7.99 元/升（公告 ↓降约 0.25）", text)
         self.assertIn("⚡ 官方公告：每吨下调 320 元（12月25日生效）", text)
 
+    def test_official_effective_day_outside_window_keeps_official_text(self):
+        # 生效当天 window_date = 生效日 - 1（昨天），in_window=False / days_to_window=-1
+        pred = Prediction(
+            tier="official",
+            source="official",
+            window_date=date(2026, 12, 23),
+            direction="down",
+            per_ton=-320.0,
+            per_liter={"92": -0.25},
+            in_window=False,
+            days_to_window=-1,
+        )
+        text = format_regular_text(
+            province="江苏",
+            today=date(2026, 12, 24),
+            fuels=["92"],
+            province_prices=make_prices(),
+            prediction=pred,
+            show_forecast=True,
+        )
+        lines = text.split("\n")
+        self.assertEqual(lines[0], "🛢️ 江苏油价（12-24）")
+        self.assertEqual(lines[1], "92 号汽油：7.99 元/升（公告 ↓降约 0.25）")
+        self.assertEqual(lines[2], "⚡ 官方公告：每吨下调 320 元（12月24日生效）")
+        self.assertIn("⛽ 加油建议：官方已下调，当前加油更划算", text)
+        self.assertNotIn("📅", text)
+        off = format_regular_text(
+            province="江苏",
+            today=date(2026, 12, 24),
+            fuels=["92"],
+            province_prices=make_prices(),
+            prediction=pred,
+            show_forecast=False,
+        )
+        self.assertNotIn("公告 ↓降", off)
+        self.assertNotIn("⚡", off)
+
+    def test_non_official_outside_window_hides_forecast(self):
+        for tier in ("range", "direction", "countdown"):
+            pred = Prediction(
+                tier=tier,
+                source="inst",
+                window_date=WINDOW,
+                direction="down" if tier != "countdown" else None,
+                per_ton=-320.0 if tier == "range" else None,
+                per_liter={"92": -0.25} if tier != "countdown" else {},
+                in_window=False,
+                days_to_window=4,
+            )
+            text = format_regular_text(
+                province="江苏",
+                today=date(2026, 12, 20),
+                fuels=["92"],
+                province_prices=make_prices(),
+                prediction=pred,
+                show_forecast=True,
+            )
+            self.assertEqual(text.split("\n")[1], "92 号汽油：7.99 元/升", tier)
+            self.assertNotIn("预测", text, tier)
+            self.assertNotIn("公告", text, tier)
+            self.assertNotIn("⚡", text, tier)
+            self.assertIn("⛽ 加油建议：按需加油即可", text, tier)
+
     def test_range_with_min_max(self):
         pred = Prediction(
             tier="range",
@@ -211,6 +278,36 @@ class RegularTextTest(unittest.TestCase):
         )
         self.assertIn("92 号汽油：7.99 元/升（预测 ↓降）", text)
         self.assertIn("⚡ 预计下调，幅度待定，以发改委公告为准", text)
+
+    def test_direction_tier_hides_stray_amplitude_fields(self):
+        pred = Prediction(
+            tier="direction",
+            source="inst",
+            window_date=WINDOW,
+            direction="down",
+            per_ton=-320.0,
+            per_ton_min=-330.0,
+            per_ton_max=-300.0,
+            per_liter={"92": -0.25, "95": -0.26},
+            in_window=True,
+            days_to_window=1,
+        )
+        text = format_regular_text(
+            province="江苏",
+            today=date(2026, 12, 23),
+            fuels=["92"],
+            province_prices=make_prices(),
+            prediction=pred,
+            show_forecast=True,
+        )
+        self.assertIn("92 号汽油：7.99 元/升（预测 ↓降）", text)
+        self.assertIn("⚡ 预计下调，幅度待定，以发改委公告为准", text)
+        self.assertNotIn("每吨下调约", text)
+        self.assertNotIn("0.25", text)
+        self.assertNotIn("约省", text)
+        window_text = build_window_query_text(pred, today=date(2026, 12, 23))
+        self.assertIn("预测：下调，幅度待定", window_text)
+        self.assertNotIn("每吨下调约", window_text)
 
     def test_countdown_and_no_prediction_have_no_forecast(self):
         for pred in (
@@ -337,9 +434,7 @@ class FuelAdviceTest(unittest.TestCase):
         self.assertEqual(advice["tags"], ["能等则等", "见底少加", "不盲目囤油"])
         self.assertEqual(advice["hint"], "12月24日24时后关注挂牌价")
         self.assertEqual(advice["window"], "12月24日24时")
-        self.assertEqual(
-            [item["fuel"] for item in advice["savings"]], ["92", "95", "0"]
-        )
+        self.assertEqual([item["fuel"] for item in advice["savings"]], ["92", "95", "0"])
         self.assertEqual(advice["savings"][0]["label"], "92 号汽油")
         self.assertEqual(advice["savings"][0]["text"], "92号约省 12.5 元/箱")
         self.assertEqual(advice["savings"][1]["text"], "95号约省 12 元/箱")
@@ -350,12 +445,8 @@ class FuelAdviceTest(unittest.TestCase):
         )
 
     def test_down_single_value_saving_summary(self):
-        advice = build_fuel_advice(
-            self._pred(per_liter={"92": -0.25, "95": -0.25})
-        )
-        self.assertEqual(
-            advice["saving_summary"], "按 50 升油箱估算，加满一箱约省 12.5 元"
-        )
+        advice = build_fuel_advice(self._pred(per_liter={"92": -0.25, "95": -0.25}))
+        self.assertEqual(advice["saving_summary"], "按 50 升油箱估算，加满一箱约省 12.5 元")
 
     def test_custom_fuels_and_labels(self):
         advice = build_fuel_advice(
@@ -363,9 +454,7 @@ class FuelAdviceTest(unittest.TestCase):
             fuels=["0", "95"],
             labels={"95": "95号汽油", "0": "0号柴油"},
         )
-        self.assertEqual(
-            [item["fuel"] for item in advice["savings"]], ["0", "95"]
-        )
+        self.assertEqual([item["fuel"] for item in advice["savings"]], ["0", "95"])
         self.assertEqual(advice["savings"][0]["label"], "0号柴油")
         self.assertEqual(advice["savings"][0]["text"], "0号柴油约省 10 元/箱")
         self.assertEqual(advice["savings"][1]["text"], "95号约省 15 元/箱")
@@ -389,9 +478,7 @@ class FuelAdviceTest(unittest.TestCase):
         self.assertEqual(advice["kind"], "up")
         self.assertEqual(advice["headline"], "建议提前加油更划算")
         self.assertIn("可在 12月24日24时 调价前加油", advice["body"])
-        self.assertEqual(
-            advice["tags"], ["提前加更划算", "按需补油", "不必囤油"]
-        )
+        self.assertEqual(advice["tags"], ["提前加更划算", "按需补油", "不必囤油"])
         self.assertEqual(advice["hint"], "12月24日24时前加更划算")
 
     def test_flat_advice(self):
@@ -412,9 +499,7 @@ class FuelAdviceTest(unittest.TestCase):
         self.assertEqual(down["kind"], "official")
         self.assertEqual(down["headline"], "官方已下调，当前加油更划算")
         self.assertIn("调价已生效（12月25日）", down["body"])
-        up = build_fuel_advice(
-            self._pred(tier="official", direction="up", per_liter={})
-        )
+        up = build_fuel_advice(self._pred(tier="official", direction="up", per_liter={}))
         self.assertEqual(up["headline"], "官方已上调，已生效，按需加油即可")
         self.assertIn("调价已生效（12月25日）", up["body"])
         flat = build_fuel_advice(
@@ -430,9 +515,7 @@ class FuelAdviceTest(unittest.TestCase):
     def test_no_prediction_info_returns_none(self):
         self.assertIsNone(build_fuel_advice(None))
         self.assertIsNone(build_fuel_advice({}))
-        self.assertIsNone(
-            build_fuel_advice(self._pred(tier="countdown", direction=None))
-        )
+        self.assertIsNone(build_fuel_advice(self._pred(tier="countdown", direction=None)))
         self.assertIsNone(build_fuel_advice(self._pred(direction=None)))
         self.assertIsNone(build_fuel_advice(self._pred(in_window=False)))
 
@@ -514,7 +597,7 @@ class FuelAdviceTextIntegrationTest(unittest.TestCase):
         self.assertLess(official.index("⚡ "), official.index("⛽ 加油建议"))
         self.assertLess(official.index("⛽ 加油建议"), official.index("📅 "))
 
-    def test_regular_text_hides_advice_when_no_prediction_or_forecast_off(self):
+    def test_regular_text_always_includes_advice(self):
         off = format_regular_text(
             province="江苏",
             today=date(2026, 12, 21),
@@ -523,7 +606,7 @@ class FuelAdviceTextIntegrationTest(unittest.TestCase):
             prediction=self._pred(),
             show_forecast=False,
         )
-        self.assertNotIn("⛽ 加油建议", off)
+        self.assertIn("⛽ 加油建议：按需加油即可", off)
         none = format_regular_text(
             province="江苏",
             today=date(2026, 12, 21),
@@ -532,7 +615,7 @@ class FuelAdviceTextIntegrationTest(unittest.TestCase):
             prediction=None,
             show_forecast=True,
         )
-        self.assertNotIn("⛽ 加油建议", none)
+        self.assertIn("⛽ 加油建议：按需加油即可", none)
         outside = format_regular_text(
             province="江苏",
             today=date(2026, 12, 20),
@@ -541,7 +624,7 @@ class FuelAdviceTextIntegrationTest(unittest.TestCase):
             prediction=self._pred(in_window=False),
             show_forecast=True,
         )
-        self.assertNotIn("⛽ 加油建议", outside)
+        self.assertIn("⛽ 加油建议：按需加油即可", outside)
 
     def test_query_text_without_prices_includes_advice_line(self):
         text = build_price_query_text(
@@ -562,7 +645,7 @@ class FuelAdviceTextIntegrationTest(unittest.TestCase):
             prediction=self._pred(),
             show_forecast=False,
         )
-        self.assertNotIn("⛽ 加油建议", off)
+        self.assertIn("⛽ 加油建议：按需加油即可", off)
 
 
 class OfficialTextTest(unittest.TestCase):
@@ -578,6 +661,40 @@ class OfficialTextTest(unittest.TestCase):
                 [
                     "📢 油价调整公告",
                     "自 12月25日 零时起，汽油每吨下调 320 元，柴油每吨下调 310 元。",
+                    "以国家发改委公告为准。",
+                ]
+            ),
+        )
+
+    def test_official_with_current_prices(self):
+        prices = {
+            "fuels": {
+                "92": {"price": 7.99},
+                "95": {"price": 8.49},
+                "98": {"price": 10.56},
+                "0": {"price": 7.65},
+            }
+        }
+        text = format_official_text(
+            effective_date=date(2026, 12, 24),
+            gas_per_ton=-315,
+            diesel_per_ton=-305,
+            province="江苏",
+            province_prices=prices,
+            fuels=["92", "95", "98", "0"],
+            today=date(2026, 12, 25),
+        )
+        self.assertEqual(
+            text,
+            "\n".join(
+                [
+                    "📢 油价调整公告",
+                    "自 12月24日 零时起，汽油每吨下调 315 元，柴油每吨下调 305 元。",
+                    "🛢️ 江苏油价（12-25）",
+                    "92 号汽油：7.99 元/升",
+                    "95 号汽油：8.49 元/升",
+                    "98 号汽油：10.56 元/升",
+                    "0 号柴油：7.65 元/升",
                     "以国家发改委公告为准。",
                 ]
             ),
@@ -745,6 +862,34 @@ class QueryTextTest(unittest.TestCase):
             text.index("📅 距下次调价窗口"),
         )
 
+    def test_price_query_official_effective_day_shows_official_summary(self):
+        pred = Prediction(
+            tier="official",
+            source="official",
+            window_date=date(2026, 12, 23),
+            direction="down",
+            per_ton=-320.0,
+            per_liter={"92": -0.25},
+            in_window=False,
+            days_to_window=-1,
+        )
+        text = build_price_query_text(
+            province="江苏",
+            today=date(2026, 12, 24),
+            province_prices=make_prices(),
+            prediction=pred,
+        )
+        self.assertIn("92 号汽油：7.99 元/升（公告 ↓降约 0.25）", text)
+        self.assertIn("⚡ 官方公告：每吨下调 320 元（12月24日生效）", text)
+        no_prices = build_price_query_text(
+            province="江苏",
+            today=date(2026, 12, 24),
+            province_prices=None,
+            prediction=pred,
+        )
+        self.assertIn("暂无油价数据", no_prices)
+        self.assertIn("⚡ 官方公告：每吨下调 320 元（12月24日生效）", no_prices)
+
     def test_price_query_without_prices_outside_window_has_no_forecast(self):
         text = build_price_query_text(
             province="江苏",
@@ -868,6 +1013,57 @@ class ContentKeyAndHelpersTest(unittest.TestCase):
         self.assertEqual(coerce_date(date(2026, 12, 24)), date(2026, 12, 24))
         self.assertIsNone(coerce_date("bad"))
         self.assertIsNone(coerce_date(None))
+
+
+class SharedHistoryAndCountdownTest(unittest.TestCase):
+    def test_normalize_countdown_defaults_and_days(self):
+        self.assertEqual(
+            normalize_countdown(
+                {"countdown": {"text_main": "", "text_sub": "天", "days": None}}
+            ),
+            ("下次调价窗口待定", "", None),
+        )
+        self.assertEqual(
+            normalize_countdown(
+                {"countdown": {"text_main": "距窗口还有", "text_sub": "天", "days": "3"}}
+            ),
+            ("距窗口还有", "天", "3"),
+        )
+        self.assertEqual(
+            normalize_countdown(
+                {"countdown": {"text_main": "距窗口还有", "text_sub": "天", "days": 2.0}}
+            ),
+            ("距窗口还有", "天", "2"),
+        )
+        self.assertEqual(normalize_countdown({}), ("下次调价窗口待定", "", None))
+
+    def test_history_prices_sorted_dedup_and_scalar(self):
+        records = [
+            {"date": "2026-12-02", "fuels": {"92": {"price": 7.9}}},
+            {"date": "bad", "fuels": {"92": {"price": 1.0}}},
+            {
+                "date": "2026-12-01",
+                "fuels": {"92": {"price": 7.8}, "95": 8.3},
+            },
+            {"date": "2026-12-02", "fuels": {"92": {"price": 7.95}}},
+            {"date": "2026-12-01", "fuels": {"95": {"price": 8.3}}},
+            {"date": "2026-12-03", "fuels": {"92": {"price": "bad"}}},
+        ]
+        points = history_prices(records, "92")
+        self.assertEqual(points, [(date(2026, 12, 1), 7.8), (date(2026, 12, 2), 7.95)])
+        self.assertEqual(history_prices(records, "95"), [(date(2026, 12, 1), 8.3)])
+        self.assertEqual(history_prices(records, "92", month="2026-12"), points)
+        self.assertEqual(history_prices(records, "92", month="2026-11"), [])
+        series = normalize_history_series(
+            [
+                {"date": "d1", "price": 7.7},
+                {"date": "d2", "price": None},
+                {"date": "d3", "price": 7.9},
+                {"date": "d4", "price": True},
+            ],
+            limit=1,
+        )
+        self.assertEqual(series, [("d3", 7.9)])
 
 
 if __name__ == "__main__":

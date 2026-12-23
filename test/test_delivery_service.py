@@ -91,6 +91,20 @@ class ButtonTransport(RecordingTransport):
         return SendResult(True)
 
 
+class RichButtonTransport(ButtonTransport):
+    """支持 send_rich（文本 + 按钮合并发送）的按钮通道。"""
+
+    def __init__(self, max_text_len=4000, fail_rich=False):
+        super().__init__(max_text_len=max_text_len)
+        self.fail_rich = fail_rich
+
+    async def send_rich(self, target, text, rows, timeout=None):
+        self.calls.append(("rich", text, rows, timeout))
+        if self.fail_rich:
+            return SendResult(False, "rich failed")
+        return SendResult(True)
+
+
 def make_umo(caps=("text", "image")):
     return Target(kind="umo", identity="u", umo="u", caps=set(caps))
 
@@ -303,8 +317,9 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
         )
         result = await service.send_now(target=make_umo(), rendered=rendered)
         self.assertTrue(result.ok)
-        self.assertEqual(result.sent_parts, 2)
-        self.assertEqual(result.total_parts, 2)
+        # 发送单元口径：2 个前置文本分片各 1 + 合并链（文本 + 图片）2 = 4，total 同为 4
+        self.assertEqual(result.sent_parts, 4)
+        self.assertEqual(result.total_parts, 4)
         self.assertEqual(
             transport.calls,
             [
@@ -372,8 +387,9 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
         result = await service.send_now(target=make_umo(), rendered=rendered)
         self.assertTrue(result.ok)
         self.assertEqual([call[1] for call in transport.calls], ["abcde", "fghij", "kl"])
-        self.assertEqual(result.sent_parts, 1)
-        self.assertEqual(result.total_parts, 1)
+        # 文本按分片计发送单元：3 片 → sent_parts = total_parts = 3
+        self.assertEqual(result.sent_parts, 3)
+        self.assertEqual(result.total_parts, 3)
 
     async def test_unknown_target_kind(self):
         service = DeliveryService(TransportRegistry())
@@ -448,6 +464,68 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.total_parts, 2)
         self.assertFalse(result.retryable)
         self.assertEqual(len(transport.button_calls), 1)
+
+    async def test_split_text_failure_mid_chunks_counts_sent_prefix(self):
+        transport = RecordingTransport(
+            max_text_len=5, fail_on=lambda kind, text: text == "fghij"
+        )
+        service = DeliveryService(registry_with(transport))
+        rendered = RenderedContent(text="abcdefghijkl", form="text_only")
+        result = await service.send_now(target=make_umo(), rendered=rendered)
+        self.assertFalse(result.ok)
+        # 第 1 片已发出：前缀分片计入 sent_parts，故不可整条重试（避免重复发送）
+        self.assertEqual(result.sent_parts, 1)
+        self.assertEqual(result.total_parts, 3)
+        self.assertFalse(result.retryable)
+
+    async def test_merged_image_failure_counts_prefix_chunks(self):
+        transport = RecordingTransport(
+            max_text_len=5, fail_on=lambda kind, arg: kind == "text_image"
+        )
+        service = DeliveryService(registry_with(transport))
+        rendered = RenderedContent(
+            text="abcdefghijkl", image_path="/tmp/a.png", form="text_then_image"
+        )
+        result = await service.send_now(target=make_umo(), rendered=rendered)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.sent_parts, 2)
+        self.assertEqual(result.total_parts, 4)
+        self.assertFalse(result.retryable)
+
+    async def test_merged_text_buttons_long_text_counts_prefix_chunks(self):
+        transport = RichButtonTransport(max_text_len=5)
+        service = DeliveryService(registry_with(transport), prefs=make_prefs(timeout=45))
+        rendered = RenderedContent(text="abcdefghij", form="text_only", buttons=BUTTON_ROWS)
+        result = await service.send_now(target=make_platform_umo(), rendered=rendered)
+        self.assertTrue(result.ok)
+        # 前置文本分片 1 + 合并链（文本 + 按钮）2 = 3
+        self.assertEqual(result.sent_parts, 3)
+        self.assertEqual(result.total_parts, 3)
+        self.assertEqual(
+            transport.calls,
+            [("text", "abcde"), ("rich", "fghij", BUTTON_ROWS, 45)],
+        )
+
+    async def test_image_only_without_text_or_image_is_permanent_failure(self):
+        transport = RecordingTransport()
+        service = DeliveryService(registry_with(transport))
+        rendered = RenderedContent(text="", image_path=None, form="image_only")
+        result = await service.send_now(target=make_umo(), rendered=rendered)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.permanent)
+        self.assertFalse(result.retryable)
+        self.assertEqual(result.sent_parts, 0)
+        self.assertIn("无可发送内容", result.error)
+        self.assertEqual(transport.calls, [])
+
+    async def test_image_only_missing_image_with_text_marks_degraded(self):
+        transport = RecordingTransport()
+        service = DeliveryService(registry_with(transport))
+        rendered = RenderedContent(text="正文", form="image_only")
+        result = await service.send_now(target=make_umo(), rendered=rendered)
+        self.assertTrue(result.ok)
+        self.assertTrue(result.degraded)
+        self.assertEqual(transport.calls, [("text", "正文")])
 
     async def test_send_buttons_exception_returns_failed(self):
         transport = ButtonTransport(exc_buttons=True)

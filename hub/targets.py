@@ -95,7 +95,10 @@ def resolve_target(raw: str, group: bool = True) -> tuple[Target | None, str]:
         if not f or f.get("kind") != "webhook":
             return None, err or "webhook 仅支持飞书官方自定义机器人地址"
         return _pack(TARGET_FEISHU_WEBHOOK, t, webhook=f), ""
-    # 2) 完整 UMO：含冒号的非 URL 串原样通过（必须先于飞书 ID 形态判断）
+    # 2) 显式 URL（任意 scheme://）：仅 http(s) 已在上面处理，其余一律拒绝
+    if "://" in t:
+        return None, "无法识别的地址协议（仅支持 http/https 链接或完整 UMO）"
+    # 3) 完整 UMO：含冒号的非 URL 串原样通过（必须先于飞书 ID 形态判断）
     if ":" in t:
         return _pack(TARGET_UMO, t, umo=t), ""
     # 3) 飞书 ID 形态（ou_/oc_/on_/手机号/邮箱）：不再是目标，提示改用完整 UMO

@@ -245,9 +245,36 @@ class OilPollEventsTest(unittest.IsolatedAsyncioTestCase):
             events = await provider.poll_events(ctx)
         self.assertEqual(len(events), 1)
         track = state.get("oil_price", "track:2026-12-23")
-        self.assertEqual(track["abs_residual"], 0.0)
+        # 无预测时不再写 0.0（避免残差守卫误判为「无残差」），写 None
+        self.assertIsNone(track["abs_residual"])
         self.assertEqual(track["actual"], 120.0)
         self.assertIsNone(track["predicted"])
+
+    async def test_landed_with_direction_only_prediction_records_null_residual(self):
+        provider = OilPriceProvider()
+        state = FakeState()
+        state.set(
+            "oil_price",
+            "predict:2026-12-23",
+            {
+                "window_date": "2026-12-23",
+                "tier": "direction",
+                "direction": "down",
+                "per_ton": None,
+                "per_ton_min": None,
+                "per_ton_max": None,
+            },
+        )
+        ctx = make_ctx(date="2026-12-23", state=state)
+        records = [OfficialAdjustment(date(2026, 12, 24), 120.0, 115.0)]
+        with mock.patch.object(sources, "fetch_official_adjustments", return_value=records):
+            events = await provider.poll_events(ctx)
+        self.assertEqual(len(events), 1)
+        track = state.get("oil_price", "track:2026-12-23")
+        # 方向档无法给出具体预测值时，残差写 None 而不是 0.0
+        self.assertIsNone(track["abs_residual"])
+        self.assertIsNone(track["predicted"])
+        self.assertEqual(track["actual"], 120.0)
 
 
 class OilOfficialBuildTest(unittest.IsolatedAsyncioTestCase):

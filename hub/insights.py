@@ -13,12 +13,21 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from . import i18n
+from .db import DELIVERY_CONTENT_TEXT_MAX_LEN
 from .models import FREQUENCIES
-from .permissions import scope_from_umo
+from .permissions import is_blocked, scope_from_umo
+from .planner import parse_variant_params, provider_for
 from .subscription import format_params, format_schedule
 
-_STATUS_LABELS = {"sent": "成功", "failed": "失败", "pending": "投递中"}
-_CONTENT_TEXT_MAX_LEN = 2000
+# 文案经 hub.i18n.t(key, 默认中文) 输出（当前仅中文占位；后续接入多语言只需替换 i18n 实现）
+_STATUS_LABELS = {
+    "sent": i18n.t("insights.status.sent", "成功"),
+    "failed": i18n.t("insights.status.failed", "失败"),
+    "pending": i18n.t("insights.status.pending", "投递中"),
+}
+# 日志页内容展示截断上限与快照入库上限同源（db 常量）
+_CONTENT_TEXT_MAX_LEN = DELIVERY_CONTENT_TEXT_MAX_LEN
 _CONTENT_PREVIEW_MAX_LEN = 80
 _IMAGE_PREVIEW_TEXT = "🖼 图片消息"
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -75,20 +84,13 @@ def _delivery_content_fields(row: Any) -> dict:
     }
 
 
-def _get_provider(registry: Any, provider_id: str) -> Any:
-    if registry is None:
-        return None
-    getter = getattr(registry, "get", None)
-    if not callable(getter):
-        return None
-    try:
-        return getter(provider_id)
-    except Exception:
-        return None
+def _escape_like(text: str) -> str:
+    """转义 SQLite LIKE 通配符（配合 ESCAPE '\\' 使用）。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _provider_name(registry: Any, provider_id: str) -> str:
-    provider = _get_provider(registry, provider_id)
+    provider = provider_for(registry, provider_id)
     name = getattr(provider, "name", None) if provider is not None else None
     return str(name or provider_id)
 
@@ -121,13 +123,8 @@ def _registry_providers(registry: Any) -> list[dict]:
 
 
 def _parse_params(raw: Any) -> dict:
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except (TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    """JSON 对象参数解析（复用 planner.parse_variant_params，非法返回空 dict）。"""
+    return parse_variant_params(raw) or {}
 
 
 def _parse_weekdays(raw: Any) -> list[int]:
@@ -152,8 +149,27 @@ def _parse_weekdays(raw: Any) -> list[int]:
     return out
 
 
-def _is_blocked_umo(umo: str, blocked_targets: set[str]) -> bool:
-    return bool(umo) and umo in blocked_targets
+def _is_blocked_subject(umo: str, prefs: Any) -> bool:
+    """订阅主体会话是否命中黑名单（判定复用 permissions.is_blocked；prefs 缺失视为未拉黑）。"""
+    return prefs is not None and is_blocked(umo, prefs)
+
+
+def _subject_status_label(status: str, blocked: bool) -> str:
+    """订阅主体状态标签（黑名单优先）：订阅管理列表与统计页共用同一判定。"""
+    if blocked:
+        return i18n.t("insights.subject.blocked", "黑名单")
+    if status == "active":
+        return i18n.t("insights.subject.active", "生效中")
+    return i18n.t("insights.subject.paused", "已暂停")
+
+
+def _item_status_label(cancelled: bool, paused: bool) -> str:
+    """订阅项状态标签：退订 / 已暂停 / 有效。"""
+    if cancelled:
+        return i18n.t("insights.item.cancelled", "退订")
+    if paused:
+        return i18n.t("insights.item.paused", "已暂停")
+    return i18n.t("insights.item.active", "有效")
 
 
 def _visibility_label(visibility: str, scope: str = "") -> str:
@@ -167,11 +183,9 @@ def _visibility_label(visibility: str, scope: str = "") -> str:
     return visibility
 
 
-def _build_item(
-    row: Any, registry: Any, last_delivery: dict, scope: str = ""
-) -> dict:
+def _build_item(row: Any, registry: Any, last_delivery: dict, scope: str = "") -> dict:
     provider_id = str(row["provider_id"] or "")
-    provider = _get_provider(registry, provider_id)
+    provider = provider_for(registry, provider_id)
     provider_name = _provider_name(registry, provider_id)
     params = _parse_params(row["params_json"])
     frequency = str(row["frequency"] or "daily")
@@ -181,12 +195,7 @@ def _build_item(
     cancelled_at = row["cancelled_at"]
     cancelled = bool(cancelled_at)
     paused = (not cancelled) and ((not enabled) or frequency == "off")
-    if cancelled:
-        status_label = "退订"
-    elif paused:
-        status_label = "已暂停"
-    else:
-        status_label = "有效"
+    status_label = _item_status_label(cancelled, paused)
     visibility = str(row["visibility"] or "group")
     visibility_label = _visibility_label(visibility, scope)
     params_text = format_params(provider, params)
@@ -389,7 +398,6 @@ def build_subscription_payload(
     subscription: Any, item: Any = None, prefs: Any = None
 ) -> dict:
     """订阅项所属订阅主体信息：scope / status 中文标签与黑名单状态。"""
-    blocked_targets = set(getattr(prefs, "blocked_targets", None) or [])
     if subscription is not None:
         sid = getattr(subscription, "id", None)
         umo = str(
@@ -412,13 +420,7 @@ def build_subscription_payload(
         scope = "group"
         display_name = None
         status = "paused"
-    blocked = _is_blocked_umo(umo, blocked_targets)
-    if blocked:
-        status_label = "黑名单"
-    elif status == "active":
-        status_label = "生效中"
-    else:
-        status_label = "已暂停"
+    blocked = _is_blocked_subject(umo, prefs)
     return {
         "id": sid,
         "umo": umo,
@@ -427,7 +429,7 @@ def build_subscription_payload(
         "scope_label": "群聊" if scope == "group" else "私聊",
         "display_name": display_name,
         "status": status,
-        "status_label": status_label,
+        "status_label": _subject_status_label(status, blocked),
         "blocked": blocked,
     }
 
@@ -484,12 +486,14 @@ def overview_subscriptions(
     status: str = "all",
     page: Any = 1,
     page_size: Any = 10,
+    session_names: dict[str, dict] | None = None,
 ) -> dict:
     """订阅总览：主体 + 订阅项 + 汇总 + 过滤（summary 始终基于未过滤全量）+ 主体分页。
 
     订阅项按 id 倒序（新项在前）；分页作用于过滤后的订阅主体，顶层平铺 items 仅包含当前页主体。
+    session_names 由调用方采集（sessions.resolve_session_names）：非空时补充 session_name 等展示字段，
+    默认 None 时与历史行为一致（display_name 原样输出，不改变其语义）。
     """
-    blocked_targets = set(getattr(prefs, "blocked_targets", None) or [])
     search_text = str(search or "").strip().lower()
     provider_filter = str(provider_id or "").strip()
     status_filter = str(status or "all").strip().lower() or "all"
@@ -497,74 +501,90 @@ def overview_subscriptions(
         status_filter = "all"
 
     sub_rows = db.query("SELECT * FROM subscriptions ORDER BY id")
-    item_rows = db.query("SELECT * FROM subscription_items ORDER BY id DESC")
-
-    last_delivery: dict[Any, dict] = {}
-    log_rows = db.query(
-        "SELECT item_id, status, scheduled_date, sent_at FROM delivery_log "
-        "ORDER BY scheduled_date DESC, id DESC"
-    )
-    for log_row in log_rows:
-        last_delivery.setdefault(
-            log_row["item_id"],
-            {
-                "status": log_row["status"],
-                "scheduled_date": log_row["scheduled_date"],
-                "sent_at": log_row["sent_at"],
-            },
-        )
-
     sub_by_id = {row["id"]: row for row in sub_rows}
+
+    # 黑名单主体 id 集合（is_blocked 基于 prefs；订阅主体表规模小，先算出集合供 summary 排除）
+    blocked_ids: set[Any] = set()
+    for sub_row in sub_rows:
+        umo = str(sub_row["umo"] or sub_row["identity"] or "")
+        if _is_blocked_subject(umo, prefs):
+            blocked_ids.add(sub_row["id"])
 
     # summary（基于未过滤的全量数据；paused + active + cancelled == items）
     total_subs = len(sub_rows)
-    total_items = len(item_rows)
-    active_items = 0
-    cancelled_items = 0
-    blocked_subs = 0
-    for sub_row in sub_rows:
-        umo = sub_row["umo"] or sub_row["identity"] or ""
-        if _is_blocked_umo(str(umo), blocked_targets):
-            blocked_subs += 1
-    for row in item_rows:
-        if row["cancelled_at"]:
-            cancelled_items += 1
-            continue
-        sub_row = sub_by_id.get(row["subscription_id"])
-        if sub_row is None:
-            continue
-        umo = str(sub_row["umo"] or sub_row["identity"] or "")
-        if _is_blocked_umo(umo, blocked_targets):
-            continue
-        if sub_row["status"] != "active":
-            continue
-        if not bool(row["enabled"]):
-            continue
-        if str(row["frequency"] or "") == "off":
-            continue
-        active_items += 1
+    count_row = db.query(
+        "SELECT COUNT(*) AS items, "
+        "COALESCE(SUM(CASE WHEN cancelled_at IS NOT NULL AND cancelled_at <> '' "
+        "THEN 1 ELSE 0 END), 0) AS cancelled "
+        "FROM subscription_items"
+    )[0]
+    total_items = int(count_row["items"] or 0)
+    cancelled_items = int(count_row["cancelled"] or 0)
+    active_sql = (
+        "SELECT COUNT(*) AS cnt FROM subscription_items i "
+        "JOIN subscriptions s ON s.id = i.subscription_id "
+        "WHERE s.status = 'active' AND i.enabled <> 0 "
+        "AND COALESCE(i.frequency, '') <> 'off' "
+        "AND (i.cancelled_at IS NULL OR i.cancelled_at = '')"
+    )
+    active_args: list[Any] = []
+    if blocked_ids:
+        placeholders = ",".join("?" for _ in blocked_ids)
+        active_sql += f" AND s.id NOT IN ({placeholders})"
+        active_args = list(blocked_ids)
+    active_row = db.query(active_sql, tuple(active_args))
+    active_items = int(active_row[0]["cnt"] or 0) if active_row else 0
     summary = {
         "subscriptions": total_subs,
         "items": total_items,
         "active_items": active_items,
         "paused_items": total_items - cancelled_items - active_items,
         "cancelled_items": cancelled_items,
-        "blocked": blocked_subs,
+        "blocked": len(blocked_ids),
     }
 
+    # 订阅项查询尽量下推：provider_id 过滤入库；状态为 blocked/active 时主体已可先筛出
+    item_where: list[str] = []
+    item_args: list[Any] = []
+    skip_items = False
+    if status_filter in ("blocked", "active"):
+        if status_filter == "blocked":
+            candidate_ids = [sid for sid in sub_by_id if sid in blocked_ids]
+        else:
+            candidate_ids = [
+                sid
+                for sid, sub_row in sub_by_id.items()
+                if sid not in blocked_ids and str(sub_row["status"] or "paused") == "active"
+            ]
+        if candidate_ids:
+            placeholders = ",".join("?" for _ in candidate_ids)
+            item_where.append(f"subscription_id IN ({placeholders})")
+            item_args.extend(candidate_ids)
+        else:
+            skip_items = True
+    if provider_filter:
+        item_where.append("provider_id = ?")
+        item_args.append(provider_filter)
+    item_rows: list[Any] = []
+    if not skip_items:
+        item_sql = "SELECT * FROM subscription_items"
+        if item_where:
+            item_sql += " WHERE " + " AND ".join(item_where)
+        item_sql += " ORDER BY id DESC"
+        item_rows = db.query(item_sql, tuple(item_args))
+
+    # 先构建不含 last_delivery 的订阅项（last_delivery 仅对当前页订阅项查询）
     items_by_sub: dict[Any, list[dict]] = {}
     for row in item_rows:
-        if row["subscription_id"] not in sub_by_id:
-            continue
         sub_row_for_scope = sub_by_id.get(row["subscription_id"])
-        item_scope = ""
-        if sub_row_for_scope is not None:
-            item_scope = str(sub_row_for_scope["scope"] or "")
-            if not item_scope:
-                item_scope = scope_from_umo(
-                    str(sub_row_for_scope["umo"] or sub_row_for_scope["identity"] or "")
-                )
-        payload = _build_item(row, registry, last_delivery, item_scope)
+        if sub_row_for_scope is None:
+            continue
+        item_scope = str(sub_row_for_scope["scope"] or "")
+        if not item_scope:
+            item_scope = scope_from_umo(
+                str(sub_row_for_scope["umo"] or sub_row_for_scope["identity"] or "")
+            )
+        payload = _build_item(row, registry, {}, item_scope)
         items_by_sub.setdefault(row["subscription_id"], []).append(payload)
 
     filtered_subscriptions: list[dict] = []
@@ -573,14 +593,32 @@ def overview_subscriptions(
         umo = str(sub_row["umo"] or sub_row["identity"] or "")
         identity = str(sub_row["identity"] or sub_row["umo"] or "")
         scope = str(sub_row["scope"] or "") or scope_from_umo(umo)
-        blocked = _is_blocked_umo(umo, blocked_targets)
+        blocked = _is_blocked_subject(umo, prefs)
         sub_status = str(sub_row["status"] or "paused")
-        if blocked:
-            status_label = "黑名单"
-        elif sub_status == "active":
-            status_label = "生效中"
+        status_label = _subject_status_label(sub_status, blocked)
+        display_name = sub_row["display_name"]
+
+        name_info = session_names.get(umo) if isinstance(session_names, dict) else None
+        if not isinstance(name_info, dict):
+            name_info = {}
+        raw_members = name_info.get("members")
+        session_members = (
+            [str(member) for member in raw_members if str(member).strip()]
+            if isinstance(raw_members, (list, tuple))
+            else []
+        )
+        try:
+            session_member_count = int(name_info.get("member_count") or 0)
+        except (TypeError, ValueError):
+            session_member_count = 0
+        if session_member_count < len(session_members):
+            session_member_count = len(session_members)
+        if display_name:
+            session_name = str(display_name)
+            session_name_source = "display"
         else:
-            status_label = "已暂停"
+            session_name = str(name_info.get("name") or "")
+            session_name_source = str(name_info.get("source") or "") if session_name else ""
 
         items = list(items_by_sub.get(sid, []))
         if provider_filter:
@@ -601,7 +639,9 @@ def overview_subscriptions(
             candidates: list[Any] = [
                 umo,
                 identity,
-                sub_row["display_name"] or "",
+                display_name or "",
+                session_name,
+                *session_members,
             ]
             for it in items:
                 candidates.extend(
@@ -627,7 +667,6 @@ def overview_subscriptions(
             if len(items) - cancelled_count <= 0:
                 continue
 
-        display_name = sub_row["display_name"]
         filtered_subscriptions.append(
             {
                 "id": sid,
@@ -636,6 +675,10 @@ def overview_subscriptions(
                 "scope": scope,
                 "scope_label": "群聊" if scope == "group" else "私聊",
                 "display_name": display_name,
+                "session_name": session_name,
+                "session_name_source": session_name_source,
+                "session_members": session_members,
+                "session_member_count": session_member_count,
                 "status": sub_status,
                 "status_label": status_label,
                 "blocked": blocked,
@@ -654,16 +697,53 @@ def overview_subscriptions(
     start = (page - 1) * page_size
     subscriptions = filtered_subscriptions[start : start + page_size]
 
+    # 当前页订阅项的最近一次投递：每条 item_id 取 scheduled_date DESC, id DESC 的第一条。
+    # 两段式利用 (item_id, scheduled_date) 索引：先 MAX(scheduled_date)，再取该日最大 id。
+    page_item_ids: list[Any] = []
+    for sub in subscriptions:
+        for it in sub["items"]:
+            page_item_ids.append(it["id"])
+    if page_item_ids:
+        placeholders = ",".join("?" for _ in page_item_ids)
+        delivery_rows = db.query(
+            "SELECT dl.item_id AS item_id, dl.status AS status, "
+            "dl.scheduled_date AS scheduled_date, dl.sent_at AS sent_at "
+            "FROM delivery_log dl JOIN ("
+            "SELECT item_id, MAX(scheduled_date) AS max_date FROM delivery_log "
+            f"WHERE item_id IN ({placeholders}) GROUP BY item_id"
+            ") latest ON latest.item_id = dl.item_id "
+            "AND latest.max_date = dl.scheduled_date "
+            "WHERE dl.id = ("
+            "SELECT d2.id FROM delivery_log d2 "
+            "WHERE d2.item_id = dl.item_id "
+            "AND d2.scheduled_date = dl.scheduled_date "
+            "ORDER BY d2.id DESC LIMIT 1"
+            ")",
+            tuple(page_item_ids),
+        )
+        page_last_delivery: dict[Any, dict] = {}
+        for delivery_row in delivery_rows:
+            page_last_delivery[delivery_row["item_id"]] = {
+                "status": delivery_row["status"],
+                "scheduled_date": delivery_row["scheduled_date"],
+                "sent_at": delivery_row["sent_at"],
+            }
+        for sub in subscriptions:
+            for it in sub["items"]:
+                it["last_delivery"] = page_last_delivery.get(it["id"])
+
     flat_items: list[dict] = []
     for sub in subscriptions:
         sid = sub["id"]
         umo = sub["umo"]
         display_name = sub["display_name"]
+        session_name = sub["session_name"]
         for it in sub["items"]:
             flat = dict(it)
             flat["subscription_id"] = sid
             flat["umo"] = umo
             flat["display_name"] = display_name
+            flat["session_name"] = session_name
             flat_items.append(flat)
 
     return {
@@ -678,6 +758,55 @@ def overview_subscriptions(
     }
 
 
+def _build_log_entry(row: Any, registry: Any) -> dict:
+    """由日志行（含 sub_umo/sub_identity/item_params_json/cache_payload_json）构建日志条目。"""
+    pid = str(row["provider_id"] or "")
+    provider = provider_for(registry, pid)
+    provider_name = _provider_name(registry, pid)
+    umo = row["sub_umo"] if row["sub_umo"] is not None else row["sub_identity"]
+    parsed_params = parse_variant_params(row["item_params_json"])
+    params_text = format_params(provider, parsed_params) if parsed_params else ""
+    raw_status = str(row["status"] or "")
+    return {
+        "id": row["id"],
+        "item_id": row["item_id"],
+        "provider_id": pid,
+        "provider_name": provider_name,
+        "target_identity": row["target_identity"],
+        "content_key": row["content_key"],
+        "scheduled_date": row["scheduled_date"],
+        "status": raw_status,
+        "status_label": _STATUS_LABELS.get(raw_status, raw_status),
+        "attempts": int(row["attempts"] or 0),
+        "next_retry_at": row["next_retry_at"],
+        "error": row["error"],
+        "sent_at": row["sent_at"],
+        "umo": umo,
+        "params_text": params_text,
+        **_delivery_content_fields(row),
+    }
+
+
+def _fetch_log_rows_by_ids(db: Any, ids: list[Any]) -> list[Any]:
+    """按 id 集合取当前页日志行（content_cache 仅对当前页行 JOIN），保持日志排序。"""
+    if not ids:
+        return []
+    placeholders = ",".join("?" for _ in ids)
+    sql = (
+        "SELECT dl.*, "
+        "s.umo AS sub_umo, s.identity AS sub_identity, "
+        "i.params_json AS item_params_json, "
+        "cc.payload_json AS cache_payload_json "
+        "FROM delivery_log dl "
+        "LEFT JOIN subscription_items i ON i.id = dl.item_id "
+        "LEFT JOIN subscriptions s ON s.id = i.subscription_id "
+        "LEFT JOIN content_cache cc ON cc.content_key = dl.content_key "
+        f"WHERE dl.id IN ({placeholders}) "
+        "ORDER BY dl.scheduled_date DESC, dl.id DESC"
+    )
+    return db.query(sql, tuple(ids))
+
+
 def query_delivery_logs(
     db: Any,
     registry: Any,
@@ -690,7 +819,12 @@ def query_delivery_logs(
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
-    """投递日志：条件过滤 + 分页 + 状态汇总（summary 基于过滤后不分页）。"""
+    """投递日志：条件过滤 + 分页 + 状态汇总（summary 基于过滤后不分页）。
+
+    无搜索关键字时过滤 / 排序 / 分页 / 计数 / 状态汇总全部在 SQL 完成，content_cache
+    仅对当前页行 JOIN；有关键字时先用 SQL 预过滤（LIKE ... ESCAPE + registry 匹配的
+    provider_id IN），再保留 Python 过滤做最终判定，保证搜索结果与旧实现完全一致。
+    """
     where: list[str] = []
     args: list[Any] = []
     date_from_text = str(date_from or "").strip()
@@ -710,83 +844,106 @@ def query_delivery_logs(
         where.append("dl.status = ?")
         args.append(status_text)
 
-    sql = (
-        "SELECT dl.*, "
-        "s.umo AS sub_umo, s.identity AS sub_identity, "
-        "i.params_json AS item_params_json, "
-        "cc.payload_json AS cache_payload_json "
-        "FROM delivery_log dl "
-        "LEFT JOIN subscription_items i ON i.id = dl.item_id "
-        "LEFT JOIN subscriptions s ON s.id = i.subscription_id "
-        "LEFT JOIN content_cache cc ON cc.content_key = dl.content_key"
-    )
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY dl.scheduled_date DESC, dl.id DESC"
-    rows = db.query(sql, tuple(args))
-
     search_text = str(search or "").strip().lower()
-    logs: list[dict] = []
-    for row in rows:
-        pid = str(row["provider_id"] or "")
-        provider = _get_provider(registry, pid)
-        provider_name = _provider_name(registry, pid)
-        umo = row["sub_umo"] if row["sub_umo"] is not None else row["sub_identity"]
-        params_json = row["item_params_json"]
-        params_text = ""
-        if params_json is not None:
-            try:
-                parsed_params = json.loads(params_json or "{}")
-            except (TypeError, ValueError):
-                parsed_params = None
-            if isinstance(parsed_params, dict):
-                params_text = format_params(provider, parsed_params)
-        raw_status = str(row["status"] or "")
-        log = {
-            "id": row["id"],
-            "item_id": row["item_id"],
-            "provider_id": pid,
-            "provider_name": provider_name,
-            "target_identity": row["target_identity"],
-            "content_key": row["content_key"],
-            "scheduled_date": row["scheduled_date"],
-            "status": raw_status,
-            "status_label": _STATUS_LABELS.get(raw_status, raw_status),
-            "attempts": int(row["attempts"] or 0),
-            "next_retry_at": row["next_retry_at"],
-            "error": row["error"],
-            "sent_at": row["sent_at"],
-            "umo": umo,
-            "params_text": params_text,
-            **_delivery_content_fields(row),
-        }
-        if search_text:
+    page_int, size_int, _ = paginate(0, page, page_size, default_size=20)
+    offset = (page_int - 1) * size_int
+    status_counts = {"sent": 0, "failed": 0, "pending": 0}
+
+    if not search_text:
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        total = 0
+        count_rows = db.query(
+            "SELECT dl.status AS status, COUNT(*) AS cnt FROM delivery_log dl"
+            + where_sql
+            + " GROUP BY dl.status",
+            tuple(args),
+        )
+        for count_row in count_rows:
+            count = int(count_row["cnt"] or 0)
+            total += count
+            status = str(count_row["status"] or "")
+            if status in status_counts:
+                status_counts[status] = count
+        id_rows = db.query(
+            "SELECT dl.id AS id FROM delivery_log dl"
+            + where_sql
+            + " ORDER BY dl.scheduled_date DESC, dl.id DESC LIMIT ? OFFSET ?",
+            tuple(args) + (size_int, offset),
+        )
+        page_ids = [row["id"] for row in id_rows]
+        logs = [
+            _build_log_entry(row, registry) for row in _fetch_log_rows_by_ids(db, page_ids)
+        ]
+    else:
+        like_pattern = "%" + _escape_like(search_text) + "%"
+        search_clauses = [
+            "py_lower(dl.target_identity) LIKE ? ESCAPE '\\'",
+            "py_lower(COALESCE(s.umo, s.identity)) LIKE ? ESCAPE '\\'",
+            "py_lower(dl.content_key) LIKE ? ESCAPE '\\'",
+            "py_lower(dl.error) LIKE ? ESCAPE '\\'",
+            "py_lower(dl.provider_id) LIKE ? ESCAPE '\\'",
+        ]
+        search_args: list[Any] = [like_pattern] * 5
+        # provider_name 来自 registry（不是数据库字段）：算出 name 匹配的 provider_id 集合并
+        # 以 provider_id IN (...) 加入 OR；provider_name 回退为 provider_id 的情况已由
+        # provider_id LIKE 覆盖。
+        matched_provider_ids = [
+            entry["id"]
+            for entry in _registry_providers(registry)
+            if search_text in entry["name"].lower()
+        ]
+        if matched_provider_ids:
+            placeholders = ",".join("?" for _ in matched_provider_ids)
+            search_clauses.append(f"dl.provider_id IN ({placeholders})")
+            search_args.extend(matched_provider_ids)
+        search_sql = " OR ".join(search_clauses)
+        if where:
+            candidate_where = " AND ".join(where) + " AND (" + search_sql + ")"
+        else:
+            candidate_where = "(" + search_sql + ")"
+        candidate_rows = db.query(
+            "SELECT dl.*, s.umo AS sub_umo, s.identity AS sub_identity, "
+            "i.params_json AS item_params_json "
+            "FROM delivery_log dl "
+            "LEFT JOIN subscription_items i ON i.id = dl.item_id "
+            "LEFT JOIN subscriptions s ON s.id = i.subscription_id "
+            "WHERE " + candidate_where + " "
+            "ORDER BY dl.scheduled_date DESC, dl.id DESC",
+            tuple(args) + tuple(search_args),
+        )
+        total = 0
+        page_ids: list[Any] = []
+        for row in candidate_rows:
+            pid = str(row["provider_id"] or "")
+            provider_name = _provider_name(registry, pid)
+            umo = row["sub_umo"] if row["sub_umo"] is not None else row["sub_identity"]
+            raw_status = str(row["status"] or "")
             candidates = [
-                log["target_identity"],
+                row["target_identity"],
                 umo,
-                log["content_key"],
-                log["error"],
+                row["content_key"],
+                row["error"],
                 pid,
                 provider_name,
             ]
             if not any(search_text in str(value or "").lower() for value in candidates):
                 continue
-        logs.append(log)
+            if raw_status in status_counts:
+                status_counts[raw_status] += 1
+            if offset <= total < offset + size_int:
+                page_ids.append(row["id"])
+            total += 1
+        logs = [
+            _build_log_entry(row, registry) for row in _fetch_log_rows_by_ids(db, page_ids)
+        ]
 
-    total = len(logs)
-    summary = {
-        "total": total,
-        "sent": sum(1 for entry in logs if entry["status"] == "sent"),
-        "failed": sum(1 for entry in logs if entry["status"] == "failed"),
-        "pending": sum(1 for entry in logs if entry["status"] == "pending"),
-    }
-    page_int, size_int, pages = paginate(total, page, page_size, default_size=20)
-    start = (page_int - 1) * size_int
+    summary = {"total": total, **status_counts}
+    page_final, size_final, pages = paginate(total, page_int, size_int, default_size=20)
     return {
-        "logs": logs[start : start + size_int],
+        "logs": logs,
         "total": total,
-        "page": page_int,
-        "page_size": size_int,
+        "page": page_final,
+        "page_size": size_final,
         "pages": pages,
         "summary": summary,
         "providers": _registry_providers(registry),
@@ -825,7 +982,9 @@ def overview_stats(
 
     active_items 口径与 overview_subscriptions 一致：订阅主体 active、项未退订
     （cancelled_at IS NULL）、enabled=1、frequency != 'off'，且会话未被 blocked_targets 拉黑；
-    subscriptions/items 为当前（未退订）口径，cancelled_items 为已退订项总数。
+    subscriptions 为全部订阅主体数（与 overview_subscriptions.summary.subscriptions
+    同口径，含仅剩已退订项 / 无项的历史主体）；
+    items 为当前（未退订）项数口径，cancelled_items 为已退订项总数。
     """
     try:
         days_int = int(days)
@@ -846,13 +1005,29 @@ def overview_stats(
         today_date = date.today()
     today_iso = today_date.isoformat()
 
-    deliveries, counts = _status_counts(db)
-    sent = counts["sent"]
-    failed = counts["failed"]
-    pending = counts["pending"]
-    today_total, today_counts = _status_counts(
-        db, " WHERE scheduled_date = ?", (today_iso,)
+    # 总量与今日按状态计数合并为一次扫描（覆盖索引 idx_delivery_status_date）
+    status_counts: dict[str, int] = {"sent": 0, "failed": 0, "pending": 0}
+    today_counts: dict[str, int] = {"sent": 0, "failed": 0, "pending": 0}
+    deliveries = 0
+    today_total = 0
+    status_rows = db.query(
+        "SELECT status, COUNT(*) AS cnt, "
+        "SUM(CASE WHEN scheduled_date = ? THEN 1 ELSE 0 END) AS today_cnt "
+        "FROM delivery_log GROUP BY status",
+        (today_iso,),
     )
+    for row in status_rows:
+        count = int(row["cnt"] or 0)
+        today_count = int(row["today_cnt"] or 0)
+        deliveries += count
+        today_total += today_count
+        status = str(row["status"] or "")
+        if status in status_counts:
+            status_counts[status] = count
+            today_counts[status] = today_count
+    sent = status_counts["sent"]
+    failed = status_counts["failed"]
+    pending = status_counts["pending"]
     totals = {
         "deliveries": deliveries,
         "sent": sent,
@@ -864,10 +1039,8 @@ def overview_stats(
         "today_failed": today_counts["failed"],
     }
 
-    sub_rows = db.query(
-        "SELECT COUNT(DISTINCT subscription_id) AS cnt FROM subscription_items "
-        "WHERE cancelled_at IS NULL"
-    )
+    # 订阅主体数与 overview_subscriptions.summary.subscriptions 同口径：全部主体
+    sub_rows = db.query("SELECT COUNT(*) AS cnt FROM subscriptions")
     sub_count = int(sub_rows[0]["cnt"] or 0) if sub_rows else 0
     item_rows = db.query(
         "SELECT COUNT(*) AS cnt FROM subscription_items WHERE cancelled_at IS NULL"
@@ -877,19 +1050,20 @@ def overview_stats(
         "SELECT COUNT(*) AS cnt FROM subscription_items WHERE cancelled_at IS NOT NULL"
     )
     cancelled_count = int(cancelled_rows[0]["cnt"] or 0) if cancelled_rows else 0
-    blocked_targets = set(getattr(prefs, "blocked_targets", None) or [])
     active_rows = db.query(
-        "SELECT s.umo AS umo, s.identity AS identity FROM subscription_items i "
+        "SELECT s.umo AS umo, s.identity AS identity, COUNT(*) AS cnt "
+        "FROM subscription_items i "
         "JOIN subscriptions s ON s.id = i.subscription_id "
         "WHERE s.status = 'active' AND i.enabled = 1 AND i.frequency <> 'off' "
-        "AND i.cancelled_at IS NULL"
+        "AND i.cancelled_at IS NULL "
+        "GROUP BY s.id, s.umo, s.identity"
     )
     active_items = 0
     for row in active_rows:
         umo = str(row["umo"] or row["identity"] or "")
-        if _is_blocked_umo(umo, blocked_targets):
+        if _is_blocked_subject(umo, prefs):
             continue
-        active_items += 1
+        active_items += int(row["cnt"] or 0)
     subscriptions = {
         "subscriptions": sub_count,
         "items": item_count,
@@ -904,7 +1078,7 @@ def overview_stats(
         "SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed, "
         "SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending, "
         "MAX(CASE WHEN status = 'sent' THEN sent_at END) AS last_sent_at "
-        "FROM delivery_log GROUP BY provider_id "
+        "FROM delivery_log NOT INDEXED GROUP BY provider_id "
         "ORDER BY total DESC, provider_id ASC"
     )
     providers: list[dict] = []

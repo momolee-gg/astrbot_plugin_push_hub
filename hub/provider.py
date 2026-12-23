@@ -57,6 +57,8 @@ class BuildContext:
     event: Event | None = None
     # 预测窗口期内由调度器强制每日触发（非当日常规计划）时为 True
     forced: bool = False
+    # 调度器注入的取数共享缓存（跨 tick 复用的 FetchShareCache；None 表示不缓存）
+    fetch_share: Any = None
 
 
 @dataclass
@@ -83,6 +85,20 @@ class Health:
 
 @runtime_checkable
 class Provider(Protocol):
+    """内容源契约（必选成员如下）。
+
+    以下可选契约通过 getattr(provider, "name", None) 探测，未实现时内核回退通用行为
+    （不设为 Protocol 必选方法，以免破坏只实现基础方法的 provider）：
+      - params[].options 的选项 dict 可带 "trigger" 元数据：
+        "schedule"（默认，定时触发）或 "event"（事件触发）。
+        任一带 trigger 元数据的参数存在时，交互向导频率只提供每天 / 每周；
+        所选值全部为 "event" 时视为仅事件触发（跳过频率 / 周几 / 时间步骤）。
+      - variant_summary(params, frequency, weekdays, time_hhmm) -> str | None：
+        确认页单个订阅项摘要；返回 None 时回退内核通用摘要。
+      - option_input_forms(text: str) -> list[str]：
+        返回该文本的额外可匹配形式（如简称），内核与原文一起和选项 label/value 比对。
+    """
+
     id: str
     name: str
     capabilities: Capabilities
@@ -101,8 +117,20 @@ class Provider(Protocol):
 
     async def poll_events(self, ctx: Any = None) -> list[Event]: ...
 
-    # 可选：窗口期/特殊时点强制触发判断；未实现视为 False
-    async def force_due(self, item: Any, date: str) -> bool: ...
+    # 可选：窗口期/特殊时点强制触发判断；未实现视为 False。
+    # 调度器在调用 force_due 前会按「属性已存在才注入」约定写入以下两个上下文属性
+    # （见 Scheduler._inject_force_context）：
+    #   force_state: ProviderState  —— provider_state 存取器（force_due 读缓存/追踪用）
+    #   force_config: dict          —— 该内容源合并默认值后的配置
+    #   force_fetch_share: Any      —— 调度器实例级取数共享缓存（跨 tick 复用）
+    # 声明为可选契约：不定义这些属性的 provider 仍可正常工作（调度器跳过注入）。
+    # force_due 可声明可选参数 fetch_share（调度器按签名探测后传入同一份共享缓存；
+    # 仅接受 (item, date) 两参的既有 provider 仍按两参调用）。
+    force_state: Any
+    force_config: dict
+    force_fetch_share: Any
+
+    async def force_due(self, item: Any, date: str, fetch_share: Any = None) -> bool: ...
 
     def commands(self) -> list[CommandSpec]: ...
 

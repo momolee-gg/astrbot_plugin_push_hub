@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -335,6 +336,20 @@ class GenerateImageTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await imagegen.generate_image(context, "海报提示词"))
 
 
+class _PendingAwaitable:
+    """模拟异步 probe 返回的可等待对象：记录是否被 close（同步探测应关闭它）。"""
+
+    def __init__(self):
+        self.closed = False
+
+    def __await__(self):
+        if False:  # pragma: no cover - 使其成为生成器函数，满足 isawaitable
+            yield None
+
+    def close(self):
+        self.closed = True
+
+
 class ImageAvailableTest(unittest.TestCase):
     def test_probe_and_legacy_probe(self):
         service = FakeService()
@@ -346,9 +361,6 @@ class ImageAvailableTest(unittest.TestCase):
         unavailable = SimpleNamespace(service=FakeRegistry(service=None, available=False))
         self.assertFalse(imagegen.image_available(unavailable))
 
-        registry = SimpleNamespace(require=mock.MagicMock())
-        self.assertTrue(imagegen.image_available(SimpleNamespace(service=registry)))
-
         meta = SimpleNamespace(
             activated=True,
             star_cls=SimpleNamespace(get_service=lambda api_version=1: service),
@@ -357,6 +369,97 @@ class ImageAvailableTest(unittest.TestCase):
             get_registered_star=lambda name: meta, get_all_stars=lambda: []
         )
         self.assertTrue(imagegen.image_available(legacy))
+
+    def test_registry_without_probe_is_not_reported_available(self):
+        # 旧行为「require 可调用即返回 True」是误报：require 为异步且失败才抛错，
+        # 同步无法判定 → 无 probe 且无旧插件元数据时按不可用处理
+        registry = SimpleNamespace(require=mock.MagicMock())
+        self.assertFalse(imagegen.image_available(SimpleNamespace(service=registry)))
+
+    def test_registry_without_probe_falls_back_to_legacy_meta(self):
+        service = FakeService()
+        meta = SimpleNamespace(
+            activated=True,
+            star_cls=SimpleNamespace(get_service=lambda api_version=1: service),
+        )
+        context = SimpleNamespace(
+            service=SimpleNamespace(require=mock.MagicMock()),
+            get_registered_star=lambda name: meta,
+            get_all_stars=lambda: [],
+        )
+        self.assertTrue(imagegen.image_available(context))
+
+    def test_async_probe_is_not_reported_available(self):
+        pending = _PendingAwaitable()
+        probed = []
+
+        def probe(provider, service_id):
+            probed.append((provider, service_id))
+            return pending
+
+        context = SimpleNamespace(
+            service=SimpleNamespace(probe=probe, require=mock.MagicMock())
+        )
+        self.assertFalse(imagegen.image_available(context))
+        self.assertEqual(len(probed), 1)
+        # 异步 probe 结果被关闭（不留下未 await 的协程告警），且不误报可用
+        self.assertTrue(pending.closed)
+
+    def test_async_probe_first_candidate_continues_to_next(self):
+        pending = _PendingAwaitable()
+        probed = []
+
+        def probe(provider, service_id):
+            probed.append((provider, service_id))
+            if service_id == "custom-service":
+                return pending
+            return True
+
+        context = SimpleNamespace(
+            service=SimpleNamespace(probe=probe, require=mock.MagicMock())
+        )
+        self.assertTrue(imagegen.image_available(context, service_hint="custom-service"))
+        self.assertEqual(
+            probed,
+            [
+                (imagegen.SERVICE_PROVIDER, "custom-service"),
+                (imagegen.SERVICE_PROVIDER, imagegen.SERVICE_ID),
+            ],
+        )
+        self.assertTrue(pending.closed)
+
+
+class PosterCleanupTest(unittest.TestCase):
+    def test_old_posters_are_pruned_on_new_generation(self):
+        out_dir = os.path.join(tempfile.gettempdir(), imagegen.POSTER_DIR_NAME)
+        os.makedirs(out_dir, exist_ok=True)
+        old_png = os.path.join(out_dir, "poster-old-test.png")
+        old_tmp = os.path.join(out_dir, "poster-old-test.png.tmp")
+        other_file = os.path.join(out_dir, "keep-me.txt")
+        for path in (old_png, old_tmp, other_file):
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+            stale = time.time() - imagegen.POSTER_MAX_AGE_SECONDS - 60
+            os.utime(path, (stale, stale))
+        self.addCleanup(
+            lambda: [
+                os.remove(path)
+                for path in (old_png, old_tmp, other_file)
+                if os.path.isfile(path)
+            ]
+        )
+        imagegen._prune_old_posters(out_dir)
+        self.assertFalse(os.path.exists(old_png))
+        self.assertFalse(os.path.exists(old_tmp))
+        self.assertTrue(os.path.exists(other_file))
+
+        # 新生成的海报不受清理影响
+        fresh = imagegen._poster_target_path()
+        self.addCleanup(lambda: os.path.isfile(fresh) and os.remove(fresh))
+        with open(fresh, "wb") as handle:
+            handle.write(b"new")
+        imagegen._prune_old_posters(out_dir)
+        self.assertTrue(os.path.isfile(fresh))
 
 
 if __name__ == "__main__":

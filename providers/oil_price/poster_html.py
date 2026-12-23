@@ -1,7 +1,8 @@
 """油价 HTML/CSS 模板海报渲染（Chromium 截图，失败回退 Pillow）。
 
-- 5 套独立自包含模板：poster_templates/<palette_key>.html（各自内联完整
-  <style>、装饰 SVG 与版式，不再共用 base.html / themes CSS）；
+- 10 套独立自包含模板：旧 5 套 3:4 与新 5 套 9:16，均位于
+  poster_templates/<palette_key>.html（各自内联完整 <style>、装饰 SVG 与版式，
+  不再共用 base.html / themes CSS）；
 - 纯函数 build_poster_html 负责数据 → 完整 HTML（可在无 Playwright/Pillow 环境单测）；
 - render_poster_html 负责落盘缓存与调用 hub.htmlshot.render_html_to_png 截图；
 - 缺 Playwright / Chromium、启动或截图失败/超时一律返回 None，由调用方回退 Pillow。
@@ -22,13 +23,12 @@ from astrbot.api import logger
 
 from ...hub import htmlshot
 from . import content, poster
+from .params import POSTER_HISTORY_LIMIT
 
 CANVAS_W = 1080
 CANVAS_H = 1440
 
-_TEMPLATE_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "poster_templates"
-)
+_TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "poster_templates")
 
 _TEMPLATE_FILES: dict[str, str] = {
     "red_promo": "red_promo.html",
@@ -82,7 +82,17 @@ _FUEL_DESCRIPTIONS: dict[str, str] = {
 _FLAVOR_ARROWS: dict[str, str] = {"down": "↓", "up": "↑", "flat": "→"}
 
 _CN_DIGITS: tuple[str, ...] = (
-    "零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+    "零",
+    "一",
+    "二",
+    "三",
+    "四",
+    "五",
+    "六",
+    "七",
+    "八",
+    "九",
+    "十",
 )
 
 _BADGE_KINDS: tuple[str, ...] = ("down", "up", "flat", "official", "neutral")
@@ -103,12 +113,13 @@ _TREND_ARROWS: dict[str, str] = {
     "neutral": "·",
 }
 
-_DEFAULT_FORECAST_TEXT = "当前非调价窗口期，暂无调价预测"
-_EMPTY_ROWS_TEXT = "暂无油价数据"
+_DEFAULT_FORECAST_TEXT = content.DEFAULT_FORECAST_TEXT
+_EMPTY_ROWS_TEXT = content.EMPTY_ROWS_TEXT
 _TITLE_TEXT = "调价提醒"
-_MAX_HISTORY_POINTS = 14
+_MAX_HISTORY_POINTS = POSTER_HISTORY_LIMIT
 
-# 倒计时进度条：调价周期按 10 个工作日 ≈ 14 自然日估算；
+# 倒计时进度条：调价周期近似 10 个工作日（params.CYCLE_WORKDAYS）≈ 14 个自然日；
+# 仅按周一至周五估算、不扣法定节假日与调休，属已知近似口径（不改行为）。
 # 最小宽度避免天数接近/超过周期时进度条看起来是空的。
 CD_BAR_CYCLE_DAYS = 14
 CD_BAR_MIN_PCT = 8
@@ -297,24 +308,12 @@ def _background_data_uri(background_path: str) -> str:
 
 
 def normalize_history(data: dict[str, Any] | None) -> list[tuple[str, float]]:
-    """规范化 data['history'] 为 [(date, price), ...]（最近最多 14 个有效点）。"""
+    """规范化 data['history'] 为 [(date, price), ...]（最近最多 14 个有效点）。
+
+    解析规则复用 content.normalize_history_series（单一实现）。
+    """
     raw = (data or {}).get("history") if isinstance(data, dict) else None
-    if not isinstance(raw, (list, tuple)):
-        return []
-    points: list[tuple[str, float]] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        price = item.get("price")
-        if price is None or isinstance(price, bool):
-            continue
-        try:
-            price_val = float(price)
-        except (TypeError, ValueError):
-            continue
-        date_text = str(item.get("date") or "").strip()
-        points.append((date_text, price_val))
-    return points[-_MAX_HISTORY_POINTS:]
+    return content.normalize_history_series(raw, _MAX_HISTORY_POINTS)
 
 
 def resolve_trend(rows: list[dict[str, Any]], show_forecast: bool) -> tuple[str, str, str]:
@@ -377,9 +376,7 @@ def _trend_svg_history(history: list[tuple[str, float]]) -> str:
 
 
 def _trend_svg_decor(trend_kind: str) -> str:
-    common = (
-        '<svg class="trend-svg" viewBox="0 0 300 90" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
-    )
+    common = '<svg class="trend-svg" viewBox="0 0 300 90" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
     if trend_kind == "up":
         body = (
             '<path d="M14 70 C 62 72, 100 60, 144 48 S 226 24, 258 20" fill="none" '
@@ -448,9 +445,7 @@ def _build_rows_html(rows: list[dict[str, Any]], show_forecast: bool) -> str:
             kind = str(row.get("badge_kind") or "neutral").strip().lower()
             if kind not in _BADGE_KINDS:
                 kind = "neutral"
-            badge_html = (
-                f'<div class="badge badge-{kind}">{_escape(badge_text)}</div>'
-            )
+            badge_html = f'<div class="badge badge-{kind}">{_escape(badge_text)}</div>'
         parts.append(
             f'<div class="row" data-fuel="{_escape(fuel)}">'
             f'<div class="fuel-label fuel-{fuel_class}">{label}</div>'
@@ -466,26 +461,8 @@ def _build_rows_html(rows: list[dict[str, Any]], show_forecast: bool) -> str:
 
 
 def _countdown_fields(data: dict[str, Any]) -> tuple[str, str, str | None]:
-    """规范化倒计时字段，与 poster.render_poster 规则保持一致。"""
-    countdown = data.get("countdown") if isinstance(data.get("countdown"), dict) else {}
-    cd_main = str(countdown.get("text_main") or "").strip() if countdown else ""
-    cd_sub = str(countdown.get("text_sub") or "").strip() if countdown else ""
-    raw_days = countdown.get("days") if countdown else None
-    cd_days: str | None = None
-    if raw_days is not None and not isinstance(raw_days, bool):
-        if isinstance(raw_days, (int, float)):
-            cd_days = str(int(raw_days))
-        else:
-            text_days = str(raw_days).strip()
-            if text_days:
-                cd_days = text_days
-    if not cd_main:
-        cd_main = "下次调价窗口待定"
-        cd_days = None
-        cd_sub = ""
-    if cd_days is None:
-        cd_sub = cd_sub if cd_main != "下次调价窗口待定" else ""
-    return cd_main, cd_sub, cd_days
+    """规范化倒计时字段：直接复用 content.normalize_countdown（与 Pillow 海报同口径）。"""
+    return content.normalize_countdown(data)
 
 
 def resolve_countdown(data: dict[str, Any]) -> dict[str, str]:
@@ -646,9 +623,7 @@ def _row_chip_models(
                 except (TypeError, ValueError):
                     delta = ""
             if not delta:
-                match = re.search(
-                    r"\d+(?:\.\d+)?(?:\s*[~～–-]\s*\d+(?:\.\d+)?)?", badge
-                )
+                match = re.search(r"\d+(?:\.\d+)?(?:\s*[~～–-]\s*\d+(?:\.\d+)?)?", badge)
                 if match:
                     delta = (
                         re.sub(r"\s+", "", match.group(0))
@@ -795,9 +770,19 @@ def _advice_choices(
         return ("无需赶点", "按日常需求加油即可。", "油表偏低", "就近适量补油即可。")
     if kind == "official":
         if flavor == "down":
-            return ("已下调", "当前加油更划算，按需加满即可。", "油量偏低", "就近适量补油即可。")
+            return (
+                "已下调",
+                "当前加油更划算，按需加满即可。",
+                "油量偏低",
+                "就近适量补油即可。",
+            )
         if flavor == "up":
-            return ("已上调", "按日常需求加油即可，无需囤油。", "油量充足", "不必特意赶点加油。")
+            return (
+                "已上调",
+                "按日常需求加油即可，无需囤油。",
+                "油量充足",
+                "不必特意赶点加油。",
+            )
         return ("本次不调整", "按日常需求加油即可。", "油表偏低", "就近适量补油即可。")
     return ("暂无调价预测", "按日常需求加油即可。", "油表偏低", "就近适量补油即可。")
 
@@ -899,9 +884,7 @@ def _extended_replacements(
 
     fuel_order = [str(r.get("fuel")) for r in rows if str(r.get("fuel") or "")]
     labels_map = {
-        str(r.get("fuel")): str(r.get("label"))
-        for r in rows
-        if str(r.get("fuel") or "")
+        str(r.get("fuel")): str(r.get("label")) for r in rows if str(r.get("fuel") or "")
     }
     advice: dict[str, Any] | None = None
     if has_pred:
@@ -989,7 +972,6 @@ def _extended_replacements(
     win_short = window_texts["window_short"]
     win_suffix = f"，窗口在 {win_short}" if window else "，调价窗口待定"
     win_ref = win_short if window else "本轮"
-    days_plain_esc = _escape(days_plain)
     days_num_esc = _escape(days_num)
 
     # ---------- 06 手账种草风 ----------
@@ -1026,7 +1008,7 @@ def _extended_replacements(
             word = "下调" if flavor == "down" else "上调"
             planner_note = f"官方公告：本轮{word}，幅度以公告为准"
     else:
-        planner_note = "当前非调价窗口期，暂无调价预测"
+        planner_note = _DEFAULT_FORECAST_TEXT
     out["planner_title_html"] = planner_title
     out["planner_note"] = _escape(planner_note)
 
@@ -1086,9 +1068,8 @@ def _extended_replacements(
         )
     else:
         magazine_metric2_html = f"待定<br><span>{win_short}</span>"
-    magazine_advice_html = (
-        f"<b>{_escape(advice_headline)}：</b>{advice_body_esc}"
-        + (f" <b>{saving_summary_esc}</b>。" if advice_saving_summary_text else "")
+    magazine_advice_html = f"<b>{_escape(advice_headline)}：</b>{advice_body_esc}" + (
+        f" <b>{saving_summary_esc}</b>。" if advice_saving_summary_text else ""
     )
     out["magazine_issue_label"] = _escape(magazine_issue_label)
     out["magazine_kicker"] = _escape(magazine_kicker)
@@ -1152,14 +1133,10 @@ def _extended_replacements(
     out["livelihood_h1_main"] = livelihood_h1_main
     out["livelihood_h1_sub"] = _escape(livelihood_h1_sub)
     out["livelihood_now_sub"] = _escape(livelihood_now_sub)
-    out["livelihood_future_sub"] = _escape(
-        f"还有{days_plain}" if days_num else "窗口待定"
-    )
+    out["livelihood_future_sub"] = _escape(f"还有{days_plain}" if days_num else "窗口待定")
     out["livelihood_forecast_lab"] = _escape(livelihood_forecast_lab)
     out["livelihood_forecast_num_html"] = livelihood_forecast_num_html
-    out["livelihood_badge_text"] = _escape(
-        f"{livelihood_arrow} {livelihood_badge_word}"
-    )
+    out["livelihood_badge_text"] = _escape(f"{livelihood_arrow} {livelihood_badge_word}")
     out["livelihood_hour_label"] = "24时窗口" if window else "窗口待定"
 
     # ---------- 09 通勤插画风格 ----------
@@ -1194,7 +1171,7 @@ def _extended_replacements(
                 else f"官方公告：每吨{word}，幅度以公告为准。"
             )
     else:
-        commute_sub = "当前非调价窗口期，暂无调价预测。"
+        commute_sub = _DEFAULT_FORECAST_TEXT + "。"
     out["commute_title_html"] = commute_title
     out["commute_sub"] = _escape(commute_sub)
     out["commute_window_text"] = window_texts["window_dot"]
@@ -1218,9 +1195,7 @@ def _extended_replacements(
             "flat": '本轮油价<span class="amber">搁浅</span>',
             "neutral": '油价走势<span class="muted">待定</span>',
         }[copy_kind]
-    ink_days_clause = (
-        f"距调价窗口尚有 {days_num} 日" if days_num else "调价窗口待定"
-    )
+    ink_days_clause = f"距调价窗口尚有 {days_num} 日" if days_num else "调价窗口待定"
     if copy_kind in ("down", "up"):
         word = "下调" if copy_kind == "down" else "上调"
         ink_sub = (
@@ -1241,7 +1216,7 @@ def _extended_replacements(
                 else f"官方公告：每吨{word}，幅度以公告为准"
             )
     else:
-        ink_sub = "当前非调价窗口期，暂无调价预测"
+        ink_sub = _DEFAULT_FORECAST_TEXT
     out["ink_brand"] = f"{province_display}油价观察"
     out["ink_kicker"] = _escape(f"{date_texts['date_cn']} · {ink_kicker_word}")
     out["ink_h1_html"] = ink_h1_html
@@ -1480,9 +1455,7 @@ def _poster_html_filename(
         tuple(size) if size else TEMPLATE_SIZES.get(style_key, (CANVAS_W, CANVAS_H))
     )
     tpl_digest = (
-        template_digest
-        if template_digest is not None
-        else _template_digest(style_key)
+        template_digest if template_digest is not None else _template_digest(style_key)
     )
     payload = {
         "data": data,
@@ -1534,9 +1507,7 @@ async def render_poster_html(
             template_text = _read_custom_template(template_path)
             if template_text:
                 use_custom = True
-                style_key = (
-                    str(custom_style.get("key") or "").strip() or "custom_template"
-                )
+                style_key = str(custom_style.get("key") or "").strip() or "custom_template"
                 width = int(custom_style.get("width") or CANVAS_W)
                 height = int(custom_style.get("height") or CANVAS_H)
                 template_digest = _file_digest(template_path)
@@ -1553,9 +1524,7 @@ async def render_poster_html(
             width, height = TEMPLATE_SIZES.get(style_key, (CANVAS_W, CANVAS_H))
             template_digest = _template_digest(style_key)
             bg_path = str(background_path or "").strip()
-            if bg_path and (
-                not os.path.isfile(bg_path) or os.path.getsize(bg_path) <= 0
-            ):
+            if bg_path and (not os.path.isfile(bg_path) or os.path.getsize(bg_path) <= 0):
                 bg_path = ""
 
         target_dir = str(out_dir or "").strip() or tempfile.gettempdir()
@@ -1571,6 +1540,7 @@ async def render_poster_html(
         )
         path = os.path.join(target_dir, filename)
         if os.path.isfile(path) and os.path.getsize(path) > 0:
+            poster.cleanup_poster_cache(target_dir)
             return path
         if use_custom:
             html_text = build_custom_poster_html(
@@ -1596,6 +1566,7 @@ async def render_poster_html(
             data_dir=data_dir,
         )
         if ok and os.path.isfile(path) and os.path.getsize(path) > 0:
+            poster.cleanup_poster_cache(target_dir)
             return path
         return None
     except Exception as exc:

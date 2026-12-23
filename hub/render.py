@@ -27,21 +27,24 @@ from .models import (
     RenderedContent,
 )
 
+# 按钮样式白名单与按钮行规范化是全仓库唯一实现：render（渲染期）与 transports（发送期）
+# 共同使用，避免两套校验规则分叉。
 BUTTON_STYLES = ("default", "primary", "success", "danger")
+# 公共生图默认参数与 imagegen.DEFAULT_* 同源
 DEFAULT_IMAGE_SETTINGS: dict[str, Any] = {
     "enable": True,
     "service": "",
-    "aspect_ratio": "3:4",
-    "timeout": 120,
+    "aspect_ratio": imagegen.DEFAULT_ASPECT_RATIO,
+    "timeout": imagegen.DEFAULT_TIMEOUT,
 }
 
 
 def normalize_button_rows(raw: Any) -> list[list[dict]]:
-    """规范化按钮行：丢弃非法按钮与空行。
+    """规范化按钮行：丢弃非法按钮与空行（render / transports 共用）。
 
     每条按钮输出 {id, label, data, style}：
       - label 必须为非空字符串；data 必须为 dict 且可 JSON 序列化（allow_nan=False）；
-      - id 非字符串时留空字符串；style 仅允许 default / primary / success / danger。
+      - id 非字符串时留空字符串（发送期再补默认 id）；style 仅允许 BUTTON_STYLES。
     """
     if not isinstance(raw, list):
         return []
@@ -191,8 +194,10 @@ class Renderer:
             path = await imagegen.generate_image(
                 self._context,
                 prompt,
-                aspect_ratio=str(self.image_settings.get("aspect_ratio") or "3:4"),
-                timeout=int(self.image_settings.get("timeout") or 120),
+                aspect_ratio=str(
+                    self.image_settings.get("aspect_ratio") or imagegen.DEFAULT_ASPECT_RATIO
+                ),
+                timeout=int(self.image_settings.get("timeout") or imagegen.DEFAULT_TIMEOUT),
                 service_hint=hint,
             )
         except Exception as exc:

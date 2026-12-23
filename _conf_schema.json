@@ -17,7 +17,7 @@
         "description": "🌙 静默时段",
         "type": "string",
         "default": "23:00-07:00",
-        "hint": "HH:MM-HH:MM（可跨零点）；填 off 表示不启用（投递层使用，P1 仅预留）"
+        "hint": "HH:MM-HH:MM（可跨零点）；填 off 表示不启用（静默时段内不投递，到期项延迟到静默结束后补投）"
       },
       "max_items_per_target": {
         "description": "📦 每会话订阅项上限",
@@ -29,7 +29,7 @@
         "description": "📨 每日投递上限",
         "type": "int",
         "default": 20,
-        "hint": "同一会话每日最多投递条数，0 表示不限制（投递层使用，P1 仅预留）"
+        "hint": "同一会话每日最多投递条数，0 表示不限制"
       },
       "group_member_subscribe": {
         "description": "👥 群内个人订阅策略",
@@ -45,13 +45,13 @@
         "description": "🔁 投递失败最大重试次数",
         "type": "int",
         "default": 3,
-        "hint": "投递层使用，P1 仅预留"
+        "hint": "投递失败后自动重试的最大次数（0 表示不重试）"
       },
       "catch_up_minutes": {
         "description": "⏱️ 补投窗口（分钟）",
         "type": "int",
         "default": 120,
-        "hint": "错过时刻后在窗口内补投；调度层使用，P1 仅预留"
+        "hint": "错过订阅时刻后在该时间窗内补投（0 表示不补投）"
       },
       "window_force_enable": {
         "description": "📅 窗口期强制推送",
@@ -130,6 +130,12 @@
         "type": "int",
         "default": 120,
         "hint": "单张图片生成的最长等待秒数（30-600）"
+      },
+      "retention_days": {
+        "description": "🗂️ 历史数据保留天数",
+        "type": "int",
+        "default": 90,
+        "hint": "投递日志与审计日志超过该天数后自动清理；0 表示不清理"
       }
     }
   },

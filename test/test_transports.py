@@ -14,14 +14,16 @@ from astrbot_plugin_push_hub.hub.transports import (
 
 
 class FakeContext:
-    def __init__(self, exc=None):
+    def __init__(self, exc=None, result=None):
         self.calls = []
         self.exc = exc
+        self.result = result
 
     async def send_message(self, umo, mc):
         if self.exc:
             raise self.exc
         self.calls.append((umo, mc))
+        return self.result
 
 
 class UmoTransportTest(unittest.IsolatedAsyncioTestCase):
@@ -89,6 +91,51 @@ class UmoTransportTest(unittest.IsolatedAsyncioTestCase):
         res = await transport.send_text(target, "x")
         self.assertFalse(res.ok)
         self.assertIn("boom", res.error)
+
+    async def test_sender_returning_false_is_failure(self):
+        ctx = FakeContext(result=False)
+        transport = UmoTransport(ctx)
+        target = Target(kind="umo", identity="u", umo="u")
+        res = await transport.send_text(target, "x")
+        self.assertFalse(res.ok)
+        self.assertFalse(res.permanent)
+        self.assertEqual(res.sent_parts, 0)
+        # 与异常路径一致的失败语义：未发出任何片段且非永久错误 → 可重试
+        self.assertTrue(res.retryable)
+        self.assertIn("平台返回未成功", res.error)
+        res2 = await transport.send_text_image(target, "x", "/tmp/a.png")
+        self.assertFalse(res2.ok)
+        self.assertIn("平台返回未成功", res2.error)
+        res3 = await transport.send_buttons(target, [[{"label": "A", "data": {}}]])
+        self.assertFalse(res3.ok)
+        self.assertIn("平台返回未成功", res3.error)
+
+    async def test_sender_none_result_treated_as_success(self):
+        ctx = FakeContext(result=None)
+        transport = UmoTransport(ctx)
+        target = Target(kind="umo", identity="u", umo="u")
+        res = await transport.send_text(target, "x")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(ctx.calls), 1)
+
+    async def test_send_buttons_uses_shared_normalization(self):
+        # 按钮校验统一走 render.normalize_button_rows：不可 JSON 序列化的 data 被丢弃，
+        # 默认 id 仍为 hub_b_<行号>_<按钮下标>
+        ctx = FakeContext()
+        transport = UmoTransport(ctx)
+        target = Target(kind="umo", identity="u", umo="u")
+        rows = [
+            [
+                {"label": "坏", "data": {"bad": object()}},
+                {"label": "好", "data": {"ok": 1}, "style": "weird"},
+            ]
+        ]
+        res = await transport.send_buttons(target, rows)
+        self.assertTrue(res.ok)
+        buttons = ctx.calls[0][1].chain[0].buttons
+        self.assertEqual([b.label for b in buttons], ["好"])
+        self.assertEqual(buttons[0].id, "hub_b_1_0")
+        self.assertEqual(buttons[0].style, Button.Style.DEFAULT)
 
     async def test_send_buttons_builds_action_rows_and_buttons(self):
         ctx = FakeContext()

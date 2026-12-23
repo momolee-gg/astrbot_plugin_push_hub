@@ -35,9 +35,7 @@ except ImportError:  # pragma: no cover
 
 from ...hub import htmlshot, imagegen
 from ...hub.commands import CommandReply
-from ...hub.models import Capabilities, ConfigField, ParamSpec
-from ...hub.state import ensure_provider_data_dir
-from ...hub.subscription import active_items_for_actor
+from ...hub.models import Capabilities, ConfigField, ParamSpec, normalize_time_hhmm
 from ...hub.provider import (
     BuildContext,
     CommandSpec,
@@ -47,9 +45,18 @@ from ...hub.provider import (
     ProviderError,
     Schedule,
 )
+from ...hub.state import ensure_provider_data_dir
+from ...hub.subscription import active_items_for_actor, format_schedule
 from . import charts, poster, poster_html, sources
+from .config_utils import normalize_window_days
+from .config_utils import to_bool as _to_bool
+from .config_utils import to_int as _to_int
 from .content import (
+    DEFAULT_COUNTDOWN_TEXT,
+    DEFAULT_FORECAST_TEXT,
     DEFAULT_PROVINCE,
+    EMPTY_ROWS_TEXT,
+    FORECAST_OFF_TEXT,
     _forecast_summary_line,
     _fuel_forecast_suffix,
     _fuel_price,
@@ -61,25 +68,37 @@ from .content import (
     format_monthly_fallback_text,
     format_official_text,
     format_regular_text,
+    history_prices,
     make_forecast_key,
     make_monthly_key,
     make_official_key,
     make_regular_key,
 )
 from .forecast import (
+    DEFAULT_INST_SOURCES,
     INST_SOURCE_VALUES,
     _approx_cycle,
     normalize_inst_sources,
     run_forecast,
+    update_price_history,
 )
 from .params import (
     DEFAULT_GEN_STYLES,
     DEFAULT_WINDOW_DAYS,
     EVENT_OFFICIAL,
+    EVENT_POLL_SECONDS_DEFAULT,
+    EVENT_POLL_SECONDS_MAX,
+    EVENT_POLL_SECONDS_MIN,
     FUEL_LABELS,
     FUELS,
-    PROVINCES,
+    POSTER_HISTORY_LIMIT,
     PROVINCE_GROUPS,
+    PROVINCES,
+    QUERY_DAILY_LIMIT_DEFAULT,
+    QUERY_DAILY_LIMIT_MAX,
+    QUERY_DAILY_LIMIT_MIN,
+    WINDOW_DAYS_MAX,
+    WINDOW_DAYS_MIN,
 )
 
 GEN_STYLE_MODES = ("rotate", "fixed")
@@ -87,6 +106,7 @@ INST_SOURCE_LABELS = {
     "bendibao": "本地宝（默认最高）",
     "sci99": "卓创资讯官网",
     "jlc": "金联创官网",
+    "longzhong": "隆众资讯价格中心",
 }
 INST_SOURCES = [
     {"label": INST_SOURCE_LABELS[value], "value": value} for value in INST_SOURCE_VALUES
@@ -94,36 +114,27 @@ INST_SOURCES = [
 
 _KINDS = (
     {"label": "油价播报", "value": "regular"},
-    {"label": "调价公告", "value": "official"},
+    {"label": "调价公告", "value": "official", "trigger": "event"},
     {"label": "月度走势", "value": "monthly"},
 )
 _KIND_VALUES = tuple(item["value"] for item in _KINDS)
+# 向导输入匹配时允许剥离的省级行政区划后缀
+_ADMIN_SUFFIXES = (
+    "特别行政区",
+    "维吾尔自治区",
+    "壮族自治区",
+    "回族自治区",
+    "自治区",
+    "省",
+    "市",
+)
 
 
-def _to_bool(value: Any, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    if isinstance(value, str):
-        text = value.strip().lower()
-        if text in ("1", "true", "yes", "on", "y"):
-            return True
-        if text in ("0", "false", "no", "off", "n", ""):
-            return False
-    return bool(value)
-
-
-def _to_int(value: Any, default: int) -> tuple[bool, int]:
-    if isinstance(value, bool):
-        return False, default
-    if isinstance(value, int):
-        return True, value
-    if isinstance(value, str):
-        text = value.strip()
-        if text and (text.isdigit() or (text[0] in "+-" and text[1:].isdigit())):
-            return True, int(text)
-    return False, default
+def _previous_month_key(day: date) -> str:
+    """返回 day 的上一个自然月（YYYY-MM）；1 月跨年取上年 12 月。"""
+    if day.month <= 1:
+        return f"{day.year - 1:04d}-12"
+    return f"{day.year:04d}-{day.month - 1:02d}"
 
 
 class OilPriceProvider:
@@ -205,7 +216,7 @@ class OilPriceProvider:
             name="inst_sources",
             label="调价预测来源",
             type="list",
-            default=list(INST_SOURCE_VALUES),
+            default=list(DEFAULT_INST_SOURCES),
             options=[dict(item) for item in INST_SOURCES],
             section="数据源",
             hint=(
@@ -213,6 +224,7 @@ class OilPriceProvider:
                 "默认 本地宝 → 卓创 → 金联创）；前面的来源失败会自动降级到后面的，"
                 "全部移除时回退默认顺序。"
                 "本地宝会按天自动发现当轮文章地址并缓存，无需填写 URL；"
+                "可选隆众资讯价格中心（接口自动抓取，无需登录）；"
                 "开启『校验调价来源』时会用官网交叉校验与兜底，"
                 "本地宝与官网数值不一致时采用官网值。"
             ),
@@ -242,8 +254,8 @@ class OilPriceProvider:
             label="预测窗口期（天）",
             type="int",
             default=DEFAULT_WINDOW_DAYS,
-            minimum=1,
-            maximum=15,
+            minimum=WINDOW_DAYS_MIN,
+            maximum=WINDOW_DAYS_MAX,
             section="预测",
             hint=(
                 "含调价窗口日当天共 N 天，默认 4 = 调价日前 3 天起至调价窗口日；"
@@ -255,11 +267,27 @@ class OilPriceProvider:
             name="query_daily_limit",
             label="每日查询上限",
             type="int",
-            default=10,
-            minimum=0,
-            maximum=1000,
+            default=QUERY_DAILY_LIMIT_DEFAULT,
+            minimum=QUERY_DAILY_LIMIT_MIN,
+            maximum=QUERY_DAILY_LIMIT_MAX,
             section="数据源",
-            hint="即时查询每天允许的最大调用次数（0-1000）",
+            hint=(
+                "即时查询（/油价、/调价窗口）每天允许的最大调用次数（0-1000）；"
+                "0 表示不限制；查询成功后才计入次数，失败不消耗"
+            ),
+        ),
+        ConfigField(
+            name="event_poll_seconds",
+            label="事件轮询间隔（秒）",
+            type="int",
+            default=EVENT_POLL_SECONDS_DEFAULT,
+            minimum=EVENT_POLL_SECONDS_MIN,
+            maximum=EVENT_POLL_SECONDS_MAX,
+            section="数据源",
+            hint=(
+                "调度器轮询调价公告等事件的间隔秒数（60-3600，默认 600）；"
+                "由调度器读取 providers.oil_price.event_poll_seconds 生效"
+            ),
         ),
         ConfigField(
             name="gen_styles",
@@ -281,6 +309,18 @@ class OilPriceProvider:
             section="海报",
             hint="rotate 轮换启用的风格 / fixed 固定使用第一个启用的风格",
         ),
+        ConfigField(
+            name="ai_background_enable",
+            label="模型生成海报背景",
+            type="bool",
+            default=True,
+            section="海报",
+            hint=(
+                "开启后海报会调用生图模型生成 AI 背景（需平台开启图片生成）；"
+                "关闭后海报只走模板生成（内置 HTML / Pillow 模板与自带装饰背景），"
+                "不调用生图模型"
+            ),
+        ),
     ]
 
     def __init__(self, context: Any = None) -> None:
@@ -290,6 +330,8 @@ class OilPriceProvider:
         self.force_state: Any = None
         # 调度器调用 force_due 前注入的 provider 配置（用于 window_days 等）
         self.force_config: Any = None
+        # 调度器调用 force_due 前注入的实例级取数共享缓存（跨 tick 复用）
+        self.force_fetch_share: Any = None
         # 最近一次 build / poll_events 传入的 ProviderState（重试 / 缓存命中路径兜底）
         self._render_state: Any = None
         # 最近一次 build_prompt 选中的海报风格名
@@ -299,92 +341,60 @@ class OilPriceProvider:
 
     @staticmethod
     def _window_days(config: Any) -> int:
-        """预测窗口期天数：缺失或非法回退默认 4，数值夹在 1..15。"""
+        """预测窗口期天数：委托 config_utils.normalize_window_days（1..15，默认 4）。"""
         raw = config.get("window_days") if isinstance(config, dict) else None
-        if isinstance(raw, bool) or raw is None:
-            return DEFAULT_WINDOW_DAYS
-        if isinstance(raw, int):
-            value = raw
-        elif isinstance(raw, float) and raw.is_integer():
-            value = int(raw)
-        elif isinstance(raw, str) and raw.strip().lstrip("+-").isdigit():
-            value = int(raw.strip())
-        else:
-            return DEFAULT_WINDOW_DAYS
-        return max(1, min(15, value))
+        return normalize_window_days(raw)
+
+    def _config_section(self, data: Any) -> dict:
+        """从单个配置字典取出本 provider 的覆盖键值（配置读取单一口径）。
+
+        优先级：`providers.<id>` 段优先；否则把含任一配置字段的扁平字典视为
+        本 provider 配置；均不匹配返回空字典。
+        """
+        if not isinstance(data, dict):
+            return {}
+        providers = data.get("providers")
+        if isinstance(providers, dict):
+            section = providers.get(self.id)
+            if isinstance(section, dict):
+                return section
+        field_names = {field.name for field in self.config_fields}
+        if any(key in data for key in field_names):
+            return data
+        return {}
+
+    def _merge_defaults(self, *layers: Any) -> dict:
+        """字段默认值 + 依次覆盖各配置层（后面的层优先）。"""
+        values = {field.name: field.default for field in self.config_fields}
+        for layer in layers:
+            section = self._config_section(layer)
+            for key in values:
+                if key in section:
+                    values[key] = section[key]
+        return values
 
     def _config_values(self) -> dict:
-        """当前配置值（读取 context 中的 provider 配置，缺失回退字段默认）。"""
-        values = {field.name: field.default for field in self.config_fields}
-        raw: dict = {}
+        """当前配置值（context / context.config 两层合并，缺失回退字段默认）。"""
         context = self.context
-        candidates: list[dict] = []
+        layers: list[Any] = []
         if isinstance(context, dict):
-            candidates.append(context)
+            layers.append(context)
         ctx_config = getattr(context, "config", None) if context is not None else None
         if isinstance(ctx_config, dict):
-            candidates.append(ctx_config)
-        for data in candidates:
-            providers = data.get("providers")
-            if isinstance(providers, dict):
-                section = providers.get(self.id)
-                if isinstance(section, dict):
-                    raw = section
-                    break
-            if "app_key" in data or "inst_sources" in data or "window_days" in data:
-                raw = data
-                break
-        if isinstance(raw, dict):
-            for key in values:
-                if key in raw:
-                    values[key] = raw[key]
-        return values
+            layers.append(ctx_config)
+        return self._merge_defaults(*layers)
 
     def _effective_config(self, ctx: BuildContext) -> dict:
         """单次构建配置：ctx.config 优先，缺失回退 context 配置与字段默认。"""
-        values = self._config_values()
-        ctx_config = ctx.config if isinstance(ctx.config, dict) else {}
-        raw: dict = {}
-        providers = ctx_config.get("providers")
-        if isinstance(providers, dict) and isinstance(providers.get(self.id), dict):
-            raw = providers[self.id]
-        elif any(
-            key in ctx_config
-            for key in (
-                "app_key",
-                "inst_sources",
-                "inst_verify",
-                "forecast_enable",
-                "window_days",
-            )
-        ):
-            raw = ctx_config
-        for key in values:
-            if key in raw:
-                values[key] = raw[key]
-        return values
+        return self._config_for(ctx)
 
     def health(self, config: Any = None) -> Health:
         values = self._config_values()
         if isinstance(config, dict):
-            raw: dict = {}
-            providers = config.get("providers")
-            if isinstance(providers, dict) and isinstance(providers.get(self.id), dict):
-                raw = providers[self.id]
-            elif any(
-                key in config
-                for key in (
-                    "app_key",
-                    "inst_sources",
-                    "inst_verify",
-                    "forecast_enable",
-                    "window_days",
-                )
-            ):
-                raw = config
+            section = self._config_section(config)
             for key in values:
-                if key in raw:
-                    values[key] = raw[key]
+                if key in section:
+                    values[key] = section[key]
         app_key = str(values.get("app_key") or "").strip()
         missing: list[str] = []
         if not app_key:
@@ -403,7 +413,7 @@ class OilPriceProvider:
         # app_key 必填但允许留空保存（兼容首次未配置，仅 health 提示不可用）
         clean["app_key"] = str(raw.get("app_key", "") or "")
 
-        raw_sources = raw.get("inst_sources", list(INST_SOURCE_VALUES))
+        raw_sources = raw.get("inst_sources", list(DEFAULT_INST_SOURCES))
         if raw_sources is None:
             raw_sources = []
         if isinstance(raw_sources, str):
@@ -415,20 +425,40 @@ class OilPriceProvider:
 
         clean["inst_verify"] = _to_bool(raw.get("inst_verify", True), True)
         clean["forecast_enable"] = _to_bool(raw.get("forecast_enable", True), True)
+        # 内容源级生图背景开关：缺省 True；False 时海报只走模板，不调用生图模型
+        clean["ai_background_enable"] = _to_bool(
+            raw.get("ai_background_enable", True), True
+        )
 
         window_ok, window_days = _to_int(
             raw.get("window_days", DEFAULT_WINDOW_DAYS), DEFAULT_WINDOW_DAYS
         )
-        if not window_ok or window_days < 1 or window_days > 15:
+        if not window_ok or window_days < WINDOW_DAYS_MIN or window_days > WINDOW_DAYS_MAX:
             errors.append("预测窗口期：应为 1-15 的整数")
             window_days = DEFAULT_WINDOW_DAYS
         clean["window_days"] = window_days
 
-        limit_ok, limit = _to_int(raw.get("query_daily_limit", 10), 10)
-        if not limit_ok or limit < 0 or limit > 1000:
+        limit_ok, limit = _to_int(
+            raw.get("query_daily_limit", QUERY_DAILY_LIMIT_DEFAULT),
+            QUERY_DAILY_LIMIT_DEFAULT,
+        )
+        if not limit_ok or limit < QUERY_DAILY_LIMIT_MIN or limit > QUERY_DAILY_LIMIT_MAX:
             errors.append("每日查询上限：应为 0-1000 的整数")
-            limit = 10
+            limit = QUERY_DAILY_LIMIT_DEFAULT
         clean["query_daily_limit"] = limit
+
+        poll_ok, poll_seconds = _to_int(
+            raw.get("event_poll_seconds", EVENT_POLL_SECONDS_DEFAULT),
+            EVENT_POLL_SECONDS_DEFAULT,
+        )
+        if (
+            not poll_ok
+            or poll_seconds < EVENT_POLL_SECONDS_MIN
+            or poll_seconds > EVENT_POLL_SECONDS_MAX
+        ):
+            errors.append("事件轮询间隔：应为 60-3600 的整数")
+            poll_seconds = EVENT_POLL_SECONDS_DEFAULT
+        clean["event_poll_seconds"] = poll_seconds
 
         raw_styles = raw.get("gen_styles", [])
         if raw_styles is None:
@@ -507,6 +537,55 @@ class OilPriceProvider:
                 variants.append(variant)
         return variants
 
+    @staticmethod
+    def _kind_label(kind: str) -> str:
+        for item in _KINDS:
+            if item["value"] == kind:
+                return str(item.get("label") or kind)
+        return kind
+
+    def variant_summary(
+        self,
+        params: dict,
+        frequency: str,
+        weekdays: list[int] | None = None,
+        time_hhmm: str = "",
+    ) -> str | None:
+        """确认页单条订阅项摘要（迁移前由内核生成的文案，保持逐字一致）。"""
+        data = params if isinstance(params, dict) else {}
+        kinds = self._as_values(data.get("kind"))
+        if not kinds:
+            return None
+        kind = kinds[0]
+        parts = [self._kind_label(kind)]
+        provinces = self._as_values(data.get("province"))
+        if kind != "official" and provinces:
+            parts.append(provinces[0])
+        if kind == "official":
+            schedule_text = "事件触发（公告发布时推送）"
+        elif kind == "monthly" and str(frequency or "").strip().lower() == "daily":
+            time_text = normalize_time_hhmm(time_hhmm) or str(time_hhmm or "")
+            schedule_text = f"每月 1 日 {time_text}".strip()
+        else:
+            schedule_text = format_schedule(frequency, list(weekdays or []), time_hhmm)
+        parts.append(schedule_text)
+        return "· " + "｜".join(parts)
+
+    @classmethod
+    def option_input_forms(cls, text: str) -> list[str]:
+        """向导输入匹配的额外形式：原文 + 去掉省级行政区划后缀后的简称。"""
+        raw = str(text or "").strip()
+        if not raw:
+            return []
+        forms = [raw]
+        for suffix in _ADMIN_SUFFIXES:
+            if len(raw) > len(suffix) and raw.endswith(suffix):
+                short = raw[: -len(suffix)]
+                if short and short != raw:
+                    forms.append(short)
+                break
+        return forms
+
     def variant_schedule(
         self,
         variant_params: dict,
@@ -552,13 +631,26 @@ class OilPriceProvider:
         }
 
     @staticmethod
-    def _fetch_showapi_prices(config: dict, province: str) -> tuple[Any, str]:
-        """ShowAPI 取价；失败返回 (None, 错误说明)。"""
+    async def _fetch_showapi_prices(
+        config: dict,
+        province: str,
+        *,
+        date_obj: date | None = None,
+        fetch_share: Any = None,
+    ) -> tuple[Any, str]:
+        """ShowAPI 取价（工作线程执行，可经本轮共享缓存复用）；失败返回 (None, 错误说明)。"""
         app_key = str(config.get("app_key") or "").strip()
         if not app_key:
             return None, "缺少行情接口密钥"
         try:
-            prices = sources.fetch_showapi_province(app_key, province)
+            prices = await sources.fetch_shared(
+                fetch_share,
+                sources.showapi_share_key(date_obj or date.today(), province, app_key),
+                sources.fetch_showapi_province,
+                app_key,
+                province,
+                wait_timeout=float(sources.FETCH_TOTAL_TIMEOUT_SECONDS),
+            )
         except Exception as exc:
             message = str(exc).strip() or exc.__class__.__name__
             return None, f"ShowAPI 油价获取失败: {message}"
@@ -566,57 +658,132 @@ class OilPriceProvider:
 
     # ======================== 强制触发（窗口期） ========================
 
-    async def _window_date_for(self, today: date, province: str) -> date | None:
-        """解析调价窗口日：优先 state 缓存 window_cache:{date}，其次 ShowAPI / 官方记录。"""
+    async def _window_date_for(
+        self, today: date, province: str, *, fetch_share: Any = None
+    ) -> date | None:
+        """解析调价窗口日：按省缓存优先，其次 ShowAPI / 官方记录。
+
+        fetch_share 非 None 时经同轮共享缓存取数（键与常规预测路径一致：ShowAPI
+        按省 + app_key 指纹，官方记录按天），使常规路径与强制路径共享同一份结果；
+        fetch_share 为 None 时等价于直接 run_fetch（不缓存）。
+
+        - 缓存键按天 + 按省：`window_cache:{date}:{province}`，一省失败不影响其它省；
+        - 读取 `providers.oil_price` 配置时使用 `_config_for(force_config)`，与
+          `force_due` 的 window_days 同源（尊重调度器注入的 force_config）；
+        - 失败不短路：本次取数失败返回 None（下次调用 / 下一个省份仍会重试）；
+          兼容读取旧版按天键 `window_cache:{date}`（含旧版写入的 None）；
+          成功时同步镜像写旧键，便于旧版本缓存/测试平滑过渡。
+        """
         state = getattr(self, "force_state", None)
-        cache_key = f"window_cache:{today.isoformat()}"
+        cache_key = f"window_cache:{today.isoformat()}:{province}"
+        legacy_key = f"window_cache:{today.isoformat()}"
+        marker_key = f"window_cache_meta:{today.isoformat()}"
+        skip_legacy = False
         if state is not None:
             try:
                 cached = state.get(self.id, cache_key)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 读取窗口日缓存失败 {cache_key}: {exc}"
+                )
                 cached = None
             if isinstance(cached, dict) and "window_date" in cached:
-                return coerce_date(cached.get("window_date"))
-        config = self._config_values()
+                value = coerce_date(cached.get("window_date"))
+                if value is not None:
+                    return value
+                # 按省键存在但为 None：上次失败标记，忽略旧键以便重试取数
+                skip_legacy = True
+            if not skip_legacy:
+                try:
+                    marker = state.get(self.id, marker_key)
+                except Exception as exc:
+                    logger.warning(
+                        f"[推送中心][oil_price] 读取窗口日缓存标记失败 {marker_key}: {exc}"
+                    )
+                    marker = None
+                # 该日期已有新版按省缓存（其它省写入）：旧键只是兼容镜像，
+                # 不能当作本省结果，否则一省成功会阻断其它省取数。
+                if isinstance(marker, dict) and marker.get("per_province"):
+                    skip_legacy = True
+            if not skip_legacy:
+                try:
+                    legacy = state.get(self.id, legacy_key)
+                except Exception as exc:
+                    logger.warning(
+                        f"[推送中心][oil_price] 读取旧版窗口日缓存失败 {legacy_key}: {exc}"
+                    )
+                    legacy = None
+                if isinstance(legacy, dict) and "window_date" in legacy:
+                    return coerce_date(legacy.get("window_date"))
+        config = self._config_for(getattr(self, "force_config", None))
         window_date: date | None = None
         app_key = str(config.get("app_key") or "").strip()
         if app_key:
             try:
-                prices = sources.fetch_showapi_province(app_key, province)
+                prices = await sources.fetch_shared(
+                    fetch_share,
+                    sources.showapi_share_key(today, province, app_key),
+                    sources.fetch_showapi_province,
+                    app_key,
+                    province,
+                )
                 window_date = prices.window_date()
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] ShowAPI 获取窗口日失败（{province}）: {exc}"
+                )
                 window_date = None
         if window_date is None:
             try:
-                records = sources.fetch_official_adjustments()
+                records = await sources.fetch_shared(
+                    fetch_share,
+                    sources.share_key("official", today),
+                    sources.fetch_official_adjustments,
+                )
                 approx, _ = _approx_cycle(records, today)
                 window_date = approx
-            except Exception:
+            except Exception as exc:
+                logger.warning(f"[推送中心][oil_price] 官方记录推算窗口日失败: {exc}")
                 window_date = None
         if state is not None:
+            payload = {"window_date": window_date.isoformat() if window_date else None}
             try:
-                state.set(
-                    self.id,
-                    cache_key,
-                    {"window_date": window_date.isoformat() if window_date else None},
+                state.set(self.id, cache_key, payload)
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 写入窗口日缓存失败 {cache_key}: {exc}"
                 )
-            except Exception:
-                pass
+            try:
+                # 标记该日期已启用按省缓存（区分旧版仅按天缓存）
+                state.set(self.id, marker_key, {"per_province": True})
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 写入窗口日缓存标记失败 {marker_key}: {exc}"
+                )
+            try:
+                # 兼容旧版按天键：保留镜像写入，旧键值语义不变
+                state.set(self.id, legacy_key, payload)
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 写入旧版窗口日缓存失败 {legacy_key}: {exc}"
+                )
         return window_date
 
-    async def force_due(self, item: Any, date: str) -> bool:
-        """窗口期（D-(N-1) ~ D，N=配置 window_days，默认 4）且展示预测时强制每日触发常规播报。
+    async def force_due(self, item: Any, date: str, fetch_share: Any = None) -> bool:
+        """窗口期（D-(N-1) ~ D，N=配置 window_days，默认 4）内强制每日触发常规播报。
 
         兼容多值订阅项：kind / province 可为标量或列表；要求 kind 含 regular，
-        且所选省份中至少一个处于预测窗口内。
+        且所选省份中至少一个处于预测窗口内（不因 show_forecast=False 跳过）。fetch_share 为调度器同轮/跨 tick 共享
+        取数缓存（可选，默认 None 行为与未接入共享缓存时一致；未显式传入时回退
+        调度器注入的 force_fetch_share）。
         """
+        if fetch_share is None:
+            fetch_share = getattr(self, "force_fetch_share", None)
         params = getattr(item, "params", None)
         if not isinstance(params, dict):
             params = {}
         kinds = self._as_values(params.get("kind")) or ["regular"]
         if "regular" not in kinds:
-            return False
-        if not _to_bool(params.get("show_forecast", True), True):
             return False
         today = coerce_date(date)
         if today is None:
@@ -630,7 +797,12 @@ class OilPriceProvider:
             self._config_for(getattr(self, "force_config", None))
         )
         for province in provinces:
-            window_date = await self._window_date_for(today, province)
+            if fetch_share is None:
+                window_date = await self._window_date_for(today, province)
+            else:
+                window_date = await self._window_date_for(
+                    today, province, fetch_share=fetch_share
+                )
             if window_date is None:
                 continue
             days = (window_date - today).days
@@ -649,25 +821,20 @@ class OilPriceProvider:
         return getattr(ctx, name, default)
 
     def _config_for(self, ctx: Any) -> dict:
-        """配置读取：ctx.config（或 dict ctx）优先，缺失回退 context 配置与字段默认。"""
+        """配置读取：ctx.config（或扁平 dict ctx）优先，缺失回退 context 与默认。
+
+        与 `_config_values` / `_merge_defaults` 共用 `_config_section` 的解析口径。
+        """
         config = self._config_values()
         raw: Any = None
         if isinstance(ctx, dict):
-            if isinstance(ctx.get("config"), dict):
-                raw = ctx["config"]
-            elif any(key in ctx for key in ("app_key", "inst_sources", "window_days")):
-                raw = ctx
+            raw = ctx.get("config") if isinstance(ctx.get("config"), dict) else ctx
         elif ctx is not None:
             raw = getattr(ctx, "config", None)
-        if isinstance(raw, dict):
-            providers = raw.get("providers")
-            section: Any = raw
-            if isinstance(providers, dict) and isinstance(providers.get(self.id), dict):
-                section = providers[self.id]
-            if isinstance(section, dict):
-                for key in config:
-                    if key in section:
-                        config[key] = section[key]
+        section = self._config_section(raw)
+        for key in config:
+            if key in section:
+                config[key] = section[key]
         return config
 
     def _state_for(self, ctx: Any) -> Any:
@@ -735,7 +902,7 @@ class OilPriceProvider:
         prediction = meta.get("prediction")
         forecast_text = ""
         if meta.get("show_forecast") is False:
-            forecast_text = "未开启预测展示"
+            forecast_text = FORECAST_OFF_TEXT
         elif isinstance(prediction, dict):
             summary = _forecast_summary_line(prediction)
             forecast_text = summary.replace("⚡", "", 1).strip()
@@ -752,7 +919,7 @@ class OilPriceProvider:
             countdown_text = _window_line(window_date, date_obj)
         countdown_text = countdown_text.replace("📅", "", 1).strip()
         if not countdown_text:
-            countdown_text = "暂无调价倒计时"
+            countdown_text = DEFAULT_COUNTDOWN_TEXT
 
         return {
             "date": date_text,
@@ -760,7 +927,7 @@ class OilPriceProvider:
             "province": province,
             "title": title,
             "content": str(getattr(content, "text", "") or ""),
-            "price_rows": "；".join(price_rows) or "暂无油价数据",
+            "price_rows": "；".join(price_rows) or EMPTY_ROWS_TEXT,
             "change_rows": "；".join(change_rows) or "暂无涨跌信息",
             "forecast": forecast_text,
             "countdown": countdown_text,
@@ -791,7 +958,10 @@ class OilPriceProvider:
         }
         try:
             state.set(self.id, f"predict:{window_date.isoformat()}", payload)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                f"[推送中心][oil_price] 保存预测快照失败 {window_date.isoformat()}: {exc}"
+            )
             return
 
     def _predicted_per_ton(self, saved: dict) -> float | None:
@@ -820,7 +990,10 @@ class OilPriceProvider:
         saved: Any = None
         try:
             saved = state.get(self.id, f"predict:{window_date.isoformat()}", None)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                f"[推送中心][oil_price] 读取预测快照失败 {window_date.isoformat()}: {exc}"
+            )
             saved = None
         predicted = self._predicted_per_ton(saved) if isinstance(saved, dict) else None
         actual = self._as_float(actual_gas)
@@ -831,11 +1004,13 @@ class OilPriceProvider:
             "window_date": window_date.isoformat(),
             "actual": actual,
             "predicted": predicted,
-            "abs_residual": abs(residual) if residual is not None else 0.0,
+            # 方向档 / 缺失预测时不写 0.0（避免被残差守卫误判为「无残差」），写 None
+            "abs_residual": abs(residual) if residual is not None else None,
         }
         try:
             state.set(self.id, key, payload)
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 写入调价追踪记录失败 {key}: {exc}")
             return
 
     @classmethod
@@ -852,37 +1027,51 @@ class OilPriceProvider:
         if getattr(ctx, "state", None) is not None:
             self._render_state = ctx.state
         if kind == "official":
-            return self._build_official(ctx)
-        province = self._scalar_value(params.get("province"), DEFAULT_PROVINCE) or DEFAULT_PROVINCE
+            return await self._build_official(ctx)
+        province = (
+            self._scalar_value(params.get("province"), DEFAULT_PROVINCE) or DEFAULT_PROVINCE
+        )
         fuels = self._parse_fuels(params)
         show_forecast = _to_bool(params.get("show_forecast", True), True)
+        # 调度器在每轮 tick 开始时创建的取数共享缓存（动态附加在 ctx 上）；缺省 None 行为不变
+        fetch_share = getattr(ctx, "fetch_share", None)
         if kind == "monthly":
-            return self._build_monthly(
-                ctx, params, province=province, fuels=fuels, show_forecast=show_forecast
+            return await self._build_monthly(
+                ctx,
+                params,
+                province=province,
+                fuels=fuels,
+                show_forecast=show_forecast,
+                fetch_share=fetch_share,
             )
         if kind != "regular":
             return None
         config = self._effective_config(ctx)
+        date_obj = coerce_date(ctx.date) or date.today()
+        now = datetime.combine(date_obj, datetime.now().time())
         try:
             prediction, province_prices = await run_forecast(
                 config=config,
                 province=province,
                 state=ctx.state,
                 provider_id=self.id,
+                now=now,
                 allow_network=bool(getattr(ctx, "allow_network", True)),
                 window_days=self._window_days(config),
+                fetch_share=fetch_share,
             )
         except Exception as exc:
             self._last_error = str(exc)
             raise ProviderError(f"油价内容生成失败: {exc}") from exc
         if province_prices is None:
-            province_prices, fetch_error = self._fetch_showapi_prices(config, province)
+            province_prices, fetch_error = await self._fetch_showapi_prices(
+                config, province, date_obj=date_obj, fetch_share=fetch_share
+            )
             if province_prices is None:
                 self._last_error = fetch_error
                 return None
         self._last_error = None
         self._remember_prediction(ctx.state, prediction)
-        date_obj = coerce_date(ctx.date) or date.today()
         forced = bool(getattr(ctx, "forced", False))
         in_window = forced or bool(prediction.in_window)
         text = format_regular_text(
@@ -899,7 +1088,12 @@ class OilPriceProvider:
         else:
             content_key = make_regular_key(ctx.date, province, fuels, show_forecast)
         image_enable = _to_bool(params.get("image", True), True)
-        form = "text_then_image" if (image_enable and in_window) else "text_only"
+        prediction_tier = str(getattr(prediction, "tier", "") or "")
+        form = (
+            "text_then_image"
+            if (image_enable and (in_window or prediction_tier == "official"))
+            else "text_only"
+        )
         meta: dict[str, Any] = {
             "form": form,
             "kind": kind,
@@ -920,7 +1114,7 @@ class OilPriceProvider:
             meta=meta,
         )
 
-    def _build_official(self, ctx: BuildContext) -> Content | None:
+    async def _build_official(self, ctx: BuildContext) -> Content | None:
         event = self._ctx_attr(ctx, "event", None)
         if event is None:
             return None
@@ -942,12 +1136,35 @@ class OilPriceProvider:
             self._render_state = state
             if window_date is not None:
                 self._record_track(state, window_date, payload.get("gas_per_ton"))
+        params = ctx.params if isinstance(ctx.params, dict) else {}
+        province = (
+            self._scalar_value(params.get("province"), DEFAULT_PROVINCE) or DEFAULT_PROVINCE
+        )
+        fuels = self._parse_fuels(params)
+        date_obj = coerce_date(ctx.date) or date.today()
+        province_prices = None
+        if bool(getattr(ctx, "allow_network", True)):
+            config = self._effective_config(ctx)
+            if str(config.get("app_key") or "").strip():
+                try:
+                    province_prices, _err = await self._fetch_showapi_prices(
+                        config,
+                        province,
+                        date_obj=date_obj,
+                        fetch_share=getattr(ctx, "fetch_share", None),
+                    )
+                except Exception as exc:
+                    logger.warning(f"[推送中心][oil_price] 调价公告获取当前油价失败: {exc}")
         text = format_official_text(
             effective_date=effective
             if effective is not None
             else payload.get("effective_date"),
             gas_per_ton=payload.get("gas_per_ton"),
             diesel_per_ton=payload.get("diesel_per_ton"),
+            province=province,
+            province_prices=province_prices,
+            fuels=fuels,
+            today=date_obj,
         )
         raw_key = (
             event.get("content_key")
@@ -975,7 +1192,33 @@ class OilPriceProvider:
             meta=meta,
         )
 
-    def _build_monthly(
+    async def _refresh_monthly_history(
+        self,
+        ctx: BuildContext,
+        province: str,
+        date_obj: date,
+        *,
+        fetch_share: Any = None,
+    ) -> None:
+        """月度路径自行拉取并刷新 history，不依赖常规播报是否订阅。"""
+        state = getattr(ctx, "state", None)
+        if state is None or not bool(getattr(ctx, "allow_network", True)):
+            return
+        config = self._effective_config(ctx)
+        if not str(config.get("app_key") or "").strip():
+            return
+        prices, _error = await self._fetch_showapi_prices(
+            config, province, date_obj=date_obj, fetch_share=fetch_share
+        )
+        if prices is None:
+            return
+        try:
+            update_price_history(state, self.id, province, date_obj, prices)
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 刷新历史价格失败 {province}: {exc}")
+            return
+
+    async def _build_monthly(
         self,
         ctx: BuildContext,
         params: dict,
@@ -983,18 +1226,26 @@ class OilPriceProvider:
         province: str,
         fuels: list[str],
         show_forecast: bool,
+        fetch_share: Any = None,
     ) -> Content | None:
         date_obj = coerce_date(ctx.date) or date.today()
+        # 月订阅按天调度：每次进入都刷新当日历史，月初统计上月时数据才完整
+        await self._refresh_monthly_history(
+            ctx, province, date_obj, fetch_share=fetch_share
+        )
         if date_obj.day != 1:
             return None
-        year_month = f"{date_obj.year:04d}-{date_obj.month:02d}"
+        year_month = _previous_month_key(date_obj)
         fuel = fuels[0] if fuels else "92"
         history: Any = []
         state = getattr(ctx, "state", None)
         if state is not None:
             try:
                 history = state.get(self.id, f"history:{province}", []) or []
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 读取月度历史失败 history:{province}: {exc}"
+                )
                 history = []
         text = format_monthly_fallback_text(history, province, year_month, fuel=fuel)
         out_dir = str(getattr(ctx, "data_dir", "") or "")
@@ -1092,8 +1343,11 @@ class OilPriceProvider:
             in_window = bool(prediction_dict.get("in_window", False))
         else:
             in_window = _to_bool(in_window_raw, False)
+        prediction_tier = str(prediction_dict.get("tier") or "")
         forecast_visible = (
-            bool(show_forecast) and in_window and bool(prediction_dict)
+            bool(show_forecast)
+            and (in_window or prediction_tier == "official")
+            and bool(prediction_dict)
         )
 
         raw_fuels = meta_dict.get("fuels")
@@ -1126,20 +1380,22 @@ class OilPriceProvider:
             )
 
         if not show_forecast:
-            forecast_text = "未开启预测展示"
+            forecast_text = FORECAST_OFF_TEXT
         else:
             summary = ""
             if forecast_visible:
-                summary = str(
-                    _forecast_summary_line(prediction_dict) or ""
-                ).replace("⚡", "", 1).strip()
-            forecast_text = summary or "当前非调价窗口期，暂无调价预测"
+                summary = (
+                    str(_forecast_summary_line(prediction_dict) or "")
+                    .replace("⚡", "", 1)
+                    .strip()
+                )
+            forecast_text = summary or DEFAULT_FORECAST_TEXT
 
         window_date = _resolve_window_date(
             prediction_dict, meta_dict.get("province_prices")
         )
         countdown: dict[str, Any] = {
-            "text_main": "下次调价窗口待定",
+            "text_main": DEFAULT_COUNTDOWN_TEXT,
             "text_sub": "",
             "days": None,
         }
@@ -1155,9 +1411,7 @@ class OilPriceProvider:
                     "days": days_int,
                 }
         raw_per_liter = prediction_dict.get("per_liter")
-        per_liter_out = (
-            dict(raw_per_liter) if isinstance(raw_per_liter, dict) else {}
-        )
+        per_liter_out = dict(raw_per_liter) if isinstance(raw_per_liter, dict) else {}
         pred_window_date = coerce_date(prediction_dict.get("window_date"))
         days_to_window = prediction_dict.get("days_to_window")
         if days_to_window is None and pred_window_date is not None:
@@ -1174,7 +1428,10 @@ class OilPriceProvider:
                 if pred_window_date is not None
                 else prediction_dict.get("window_date")
             ),
-            "in_window": bool(prediction_dict.get("in_window", in_window)),
+            # 与 forecast_visible / 正文 / Pillow 海报口径一致：以 meta 计算出的
+            # in_window 为准，避免强制推送（meta.in_window=True 而 prediction_dict
+            # 恒含 False）导致 HTML 海报 has_pred=False 却仍显示每行徽章。
+            "in_window": bool(in_window),
             "days_to_window": days_to_window,
         }
         return {
@@ -1187,22 +1444,23 @@ class OilPriceProvider:
             "prediction": prediction_out,
         }
 
-    _POSTER_HISTORY_LIMIT = 14
-
     @classmethod
     def _poster_history_points(
         cls, state: Any, province: str, data: dict[str, Any]
     ) -> list[dict[str, Any]]:
         """从 state 的 history:<province> 提取最近最多 14 个价格点。
 
-        油号优先 92，其次 data['fuels'] 的第一个油号；任何读取/解析失败返回 []，
-        不影响海报渲染。
+        解析规则复用 content.history_prices（单一实现）；油号优先 92，其次
+        data['fuels'] 的第一个油号；任何读取/解析失败返回 []，不影响海报渲染。
         """
         if state is None or not province:
             return []
         try:
             records = state.get(cls.id, f"history:{province}", []) or []
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                f"[推送中心][oil_price] 读取历史价格失败 history:{province}: {exc}"
+            )
             return []
         if not isinstance(records, list):
             return []
@@ -1223,27 +1481,12 @@ class OilPriceProvider:
         if not candidates:
             candidates = ["92"]
         for fuel_key in candidates:
-            points: list[dict[str, Any]] = []
-            for record in records:
-                if not isinstance(record, dict):
-                    continue
-                fuel_map = record.get("fuels")
-                if not isinstance(fuel_map, dict):
-                    continue
-                quote = fuel_map.get(fuel_key)
-                price = quote.get("price") if isinstance(quote, dict) else quote
-                if price is None or isinstance(price, bool):
-                    continue
-                try:
-                    price_val = float(price)
-                except (TypeError, ValueError):
-                    continue
-                day_text = str(record.get("date") or "").strip()
-                if not day_text:
-                    continue
-                points.append({"date": day_text, "price": round(price_val, 3)})
+            points = [
+                {"date": day.isoformat(), "price": round(price, 3)}
+                for day, price in history_prices(records, fuel_key)
+            ]
             if points:
-                return points[-cls._POSTER_HISTORY_LIMIT :]
+                return points[-POSTER_HISTORY_LIMIT:]
         return []
 
     @staticmethod
@@ -1264,7 +1507,8 @@ class OilPriceProvider:
             try:
                 os.makedirs(fallback, exist_ok=True)
                 return fallback
-            except Exception:
+            except Exception as exc:
+                logger.warning(f"[推送中心][oil_price] 创建兜底海报目录失败: {exc}")
                 return ""
 
     async def _render_oil_poster(
@@ -1297,7 +1541,8 @@ class OilPriceProvider:
             if state is not None:
                 try:
                     last_style = str(state.get(self.id, "last_style", "") or "").strip()
-                except Exception:
+                except Exception as exc:
+                    logger.warning(f"[推送中心][oil_price] 读取上次海报风格失败: {exc}")
                     last_style = ""
             existing_style = str(meta_dict.get("poster_style") or "").strip()
             write_back = True
@@ -1319,8 +1564,8 @@ class OilPriceProvider:
             if write_back and state is not None and style_name:
                 try:
                     state.set(self.id, "last_style", style_name)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(f"[推送中心][oil_price] 记录上次海报风格失败: {exc}")
             palette = poster.resolve_palette(style_name)
             palette_key = str(palette.get("key") or "red_promo")
             custom_style = None
@@ -1330,7 +1575,10 @@ class OilPriceProvider:
                         custom_style = poster_html.resolve_custom_style(
                             style_name, data_dir
                         )
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        f"[推送中心][oil_price] 读取自定义模板失败 {style_name}: {exc}"
+                    )
                     custom_style = None
             if custom_style is not None:
                 palette_key = str(custom_style.get("key") or palette_key)
@@ -1341,15 +1589,22 @@ class OilPriceProvider:
                 return None
 
             # c. AI 背景按天缓存：posters/bg_<palette_key>_<YYYY-MM-DD>.png
+            #    内容源 ai_background_enable=False 时直接走模板自带背景：
+            #    不检查生图服务可用性、不调用模型、不生成也不复用背景缓存。
+            ai_background_enable = _to_bool(
+                config_dict.get("ai_background_enable", True), True
+            )
             bg_name = f"bg_{palette_key}_{day_text}.png"
             bg_path = os.path.join(posters_dir, bg_name)
             background_path: str | None = None
-            supports_ai_background = poster.style_supports_ai_background(style_name)
+            supports_ai_background = (
+                ai_background_enable and poster.style_supports_ai_background(style_name)
+            )
             if custom_style is not None:
                 # 自定义 HTML 模板自带样式：跳过背景缓存查找与 AI 生成
                 supports_ai_background = False
             if not supports_ai_background:
-                # 新 5 套/自定义模板为自带背景 HTML 模板：跳过背景缓存查找与 AI 生成
+                # 新 5 套/自定义模板/关闭模型背景：跳过背景缓存查找与 AI 生成
                 background_path = None
             elif os.path.isfile(bg_path) and os.path.getsize(bg_path) > 0:
                 background_path = bg_path
@@ -1358,7 +1613,11 @@ class OilPriceProvider:
                     ctx_for_settings, config_dict
                 )
                 service_hint = str(image_settings.get("service") or "")
-                if ai_allowed is None:
+                # 平台关闭图片生成（enable=False）时一律不走 AI 背景，
+                # 避免只检查 service/timeout 仍调用模型（命令路径同样先查 enable）
+                if not image_settings.get("enable", True):
+                    available = False
+                elif ai_allowed is None:
                     available = imagegen.image_available(self.context, service_hint)
                 else:
                     available = bool(ai_allowed)
@@ -1399,9 +1658,7 @@ class OilPriceProvider:
                             os.replace(tmp_bg, bg_path)
                             background_path = bg_path
                         except Exception as exc:
-                            logger.warning(
-                                f"[推送中心][oil_price] 写入背景缓存失败: {exc}"
-                            )
+                            logger.warning(f"[推送中心][oil_price] 写入背景缓存失败: {exc}")
                             background_path = None
                     elif generated:
                         logger.warning(
@@ -1439,9 +1696,7 @@ class OilPriceProvider:
                 )
             if html_path and os.path.isfile(str(html_path)):
                 return str(html_path)
-            logger.debug(
-                "[推送中心][oil_price] HTML 海报不可用，回退 Pillow 模板渲染"
-            )
+            logger.debug("[推送中心][oil_price] HTML 海报不可用，回退 Pillow 模板渲染")
             path = poster.render_poster(
                 data,
                 background_path=background_path,
@@ -1519,18 +1774,21 @@ class OilPriceProvider:
             )
         return restored
 
-    def _load_official_records(self, state: Any, today: date) -> list[Any]:
+    async def _load_official_records(self, state: Any, today: date) -> list[Any]:
         cache_key = f"official_cache:{today.isoformat()}"
         if state is not None:
             try:
                 cached = state.get(self.id, cache_key)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 读取官方记录缓存失败 {cache_key}: {exc}"
+                )
                 cached = None
             restored = self._restore_official_records(cached)
             if restored is not None:
                 return restored
         try:
-            records = list(sources.fetch_official_adjustments())
+            records = list(await sources.run_fetch(sources.fetch_official_adjustments))
         except Exception as exc:
             logger.warning(f"[推送中心][oil_price] 拉取官方调价记录失败: {exc}")
             return []
@@ -1545,8 +1803,10 @@ class OilPriceProvider:
             ]
             try:
                 state.set(self.id, cache_key, payload)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    f"[推送中心][oil_price] 写入官方记录缓存失败 {cache_key}: {exc}"
+                )
         return records
 
     async def poll_events(self, ctx: Any = None) -> list[Event]:
@@ -1554,12 +1814,14 @@ class OilPriceProvider:
         if state is not None:
             self._render_state = state
         today = coerce_date(self._ctx_attr(ctx, "date", None)) or date.today()
-        records = self._load_official_records(state, today)
+        records = await self._load_official_records(state, today)
         if not records:
             return []
-        tomorrow = today + timedelta(days=1)
+        # 调价公告：调价窗口日（生效日前一天）发改委公布正式幅度后立即触发；
+        # 官方调价记录只有在公布幅度后才会带有效值（待定/空行在解析阶段已跳过）。
+        window_day = today + timedelta(days=1)
         hit = next(
-            (record for record in records if record.effective_date == tomorrow),
+            (record for record in records if record.effective_date == window_day),
             None,
         )
         if hit is None:
@@ -1583,43 +1845,31 @@ class OilPriceProvider:
     # ======================== 指令（真实实现 + 配额） ========================
 
     def _command_settings(self, cctx: Any, event: Any = None) -> tuple[dict, Any, date]:
-        config = self._config_values()
-        state: Any = None
-        today = date.today()
-        if cctx is None:
-            return config, state, today
-        raw_config = (
-            cctx.get("config") if isinstance(cctx, dict) else getattr(cctx, "config", None)
-        )
-        if isinstance(raw_config, dict):
-            config.update(raw_config)
-        state = (
-            cctx.get("state") if isinstance(cctx, dict) else getattr(cctx, "state", None)
-        )
-        raw_today = (
-            cctx.get("today") if isinstance(cctx, dict) else getattr(cctx, "today", None)
-        )
-        today = coerce_date(raw_today) or today
+        """指令配置统一读取：委托 _config_for（与构建/force_due 同优先级口径）。"""
+        config = self._config_for(cctx)
+        state = self._ctx_attr(cctx, "state", None)
+        today = coerce_date(self._ctx_attr(cctx, "today", None)) or date.today()
         return config, state, today
 
     @staticmethod
     def _query_limit(config: dict) -> int:
-        raw = config.get("query_daily_limit", 10)
+        """即时查询每日上限：0 表示不限制；缺失/非法回退默认 10。"""
+        raw = config.get("query_daily_limit", QUERY_DAILY_LIMIT_DEFAULT)
         if isinstance(raw, bool):
-            return 10
+            return QUERY_DAILY_LIMIT_DEFAULT
         if isinstance(raw, (int, float)):
             limit = int(raw)
         elif isinstance(raw, str) and raw.strip().lstrip("+-").isdigit():
             limit = int(raw.strip())
         else:
-            return 10
-        return 10 if limit < 0 else limit
+            return QUERY_DAILY_LIMIT_DEFAULT
+        if limit < 0:
+            return 0
+        return min(limit, QUERY_DAILY_LIMIT_MAX)
 
-    def _quota_exhausted(self, config: dict, state: Any, event: Any, today: date) -> bool:
-        """即时查询配额：按 {umo}|{sender} 每日计数，状态键 quota:{YYYY-MM-DD}。"""
-        limit = self._query_limit(config)
-        if limit <= 0 or state is None:
-            return False
+    @staticmethod
+    def _quota_actor(event: Any) -> str:
+        """配额主体：{umo}|{sender}。"""
         umo = ""
         sender = ""
         if event is not None:
@@ -1630,30 +1880,56 @@ class OilPriceProvider:
             if callable(getter):
                 try:
                     sender = str(getter() or "")
-                except Exception:
+                except Exception as exc:
+                    logger.warning(f"[推送中心][oil_price] 读取发送者 id 失败: {exc}")
                     sender = ""
             if not sender:
                 sender = str(getattr(event, "sender_id", "") or "")
-        actor = f"{umo}|{sender}"
+        return f"{umo}|{sender}"
+
+    def _query_quota_bucket(self, state: Any, today: date) -> tuple[str, dict]:
         key = f"quota:{today.isoformat()}"
         try:
             bucket = state.get(self.id, key, {})
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 读取查询配额失败 {key}: {exc}")
             bucket = {}
         if not isinstance(bucket, dict):
             bucket = {}
+        return key, bucket
+
+    def _quota_exhausted(self, config: dict, state: Any, event: Any, today: date) -> bool:
+        """只读检查即时查询配额是否已用完（按 {umo}|{sender} 每日计数）。
+
+        只检查不扣减：查询成功后由 `_consume_quota` 计入，失败不消耗配额。
+        """
+        limit = self._query_limit(config)
+        if limit <= 0 or state is None:
+            return False
+        actor = self._quota_actor(event)
+        _key, bucket = self._query_quota_bucket(state, today)
         try:
             used = int(bucket.get(actor, 0) or 0)
         except (TypeError, ValueError):
             used = 0
-        if used >= limit:
-            return True
+        return used >= limit
+
+    def _consume_quota(self, config: dict, state: Any, event: Any, today: date) -> None:
+        """查询成功后扣减一次配额（limit<=0 表示不限制，不计数）。"""
+        limit = self._query_limit(config)
+        if limit <= 0 or state is None:
+            return
+        actor = self._quota_actor(event)
+        key, bucket = self._query_quota_bucket(state, today)
+        try:
+            used = int(bucket.get(actor, 0) or 0)
+        except (TypeError, ValueError):
+            used = 0
         bucket[actor] = used + 1
         try:
             state.set(self.id, key, bucket)
-        except Exception:
-            pass
-        return False
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 写入查询配额失败 {key}: {exc}")
 
     @staticmethod
     def _province_arg(args: Any) -> str | None:
@@ -1726,9 +2002,7 @@ class OilPriceProvider:
                     item
                     for item in items
                     if requested_province
-                    in self._param_provinces(
-                        (item.get("params") or {}).get("province")
-                    )
+                    in self._param_provinces((item.get("params") or {}).get("province"))
                 ]
             if not matched:
                 matched = list(items)
@@ -1749,13 +2023,9 @@ class OilPriceProvider:
         else:
             fuels = list(self._DEFAULT_QUERY_FUELS)
         show_forecast = (
-            _to_bool(primary_params.get("show_forecast", True), True)
-            if matched
-            else True
+            _to_bool(primary_params.get("show_forecast", True), True) if matched else True
         )
-        image = (
-            _to_bool(primary_params.get("image", True), True) if matched else True
-        )
+        image = _to_bool(primary_params.get("image", True), True) if matched else True
         return {
             "province": default_province,
             "fuels": fuels,
@@ -1783,7 +2053,8 @@ class OilPriceProvider:
             if callable(getter):
                 try:
                     raw = getter()
-                except Exception:
+                except Exception as exc:
+                    logger.warning(f"[推送中心][oil_price] 读取平台生图设置失败: {exc}")
                     raw = None
             if not isinstance(raw, dict):
                 raw = {
@@ -1820,52 +2091,6 @@ class OilPriceProvider:
         settings["timeout"] = timeout if timeout_ok and timeout > 0 else 120
         return settings
 
-    def _build_query_poster_prompt(
-        self,
-        *,
-        province: str,
-        today: date,
-        province_prices: Any,
-        prediction: Any,
-        text: str,
-        cctx: Any,
-        fuels: list[str] | None = None,
-        show_forecast: bool = True,
-    ) -> str | None:
-        """主动查询海报提示词：复用 build_prompt 同款风格与占位符构造。"""
-        fuel_list = [str(fuel) for fuel in (fuels or []) if str(fuel)]
-        if not fuel_list:
-            fuel_map = getattr(province_prices, "fuels", None)
-            if isinstance(fuel_map, dict) and fuel_map:
-                fuel_list = [fuel for fuel in FUELS if fuel in fuel_map]
-            if not fuel_list:
-                fuel_list = ["92"]
-        if isinstance(prediction, dict):
-            prediction_meta = dict(prediction)
-        else:
-            to_dict = getattr(prediction, "to_dict", None)
-            prediction_meta = dict(to_dict()) if callable(to_dict) else {}
-        meta: dict[str, Any] = {
-            "kind": "regular",
-            "province": province,
-            "fuels": fuel_list,
-            "show_forecast": bool(show_forecast),
-            "prediction": prediction_meta,
-            "province_prices": (
-                self._province_prices_meta(province_prices)
-                if province_prices is not None
-                else {}
-            ),
-        }
-        content = Content(
-            provider_id=self.id,
-            content_key=f"oil:command:{today.isoformat()}:{province}",
-            date=today.isoformat(),
-            text=text,
-            meta=meta,
-        )
-        return self.build_prompt(content, cctx)
-
     async def _cmd_oil_price(
         self, event: Any = None, args: str = "", cctx: Any = None
     ) -> str | CommandReply:
@@ -1894,6 +2119,7 @@ class OilPriceProvider:
             self._last_error = str(exc)
             return f"❌ 油价查询失败：{exc}"
         self._remember_prediction(state, prediction)
+        self._consume_quota(config, state, event, today)
         text = build_price_query_text(
             province=province,
             today=today,
@@ -2000,6 +2226,7 @@ class OilPriceProvider:
             self._last_error = str(exc)
             return f"❌ 调价窗口查询失败：{exc}"
         self._remember_prediction(state, prediction)
+        self._consume_quota(config, state, event, today)
         return build_window_query_text(prediction, today=today)
 
     def commands(self) -> list[CommandSpec]:

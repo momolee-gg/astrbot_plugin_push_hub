@@ -10,9 +10,21 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any, Sequence
 
-from .params import FUEL_LABELS, FUELS, LITER_COEFFICIENTS
+from .params import (
+    DEFAULT_PROVINCE,  # noqa: F401  # 兼容从 content 再导出默认省份
+    FUEL_LABELS,
+    FUELS,
+    FULL_TANK_LITERS,
+    LITER_COEFFICIENTS,
+    POSTER_HISTORY_LIMIT,
+)
 
-DEFAULT_PROVINCE = "江苏"
+# 海报 / 文案默认文案（Pillow 海报、HTML 海报、provider 数据构造共用一份）
+DEFAULT_FORECAST_TEXT = "当前非调价窗口期，暂无调价预测"
+FORECAST_OFF_TEXT = "未开启预测展示"
+EMPTY_ROWS_TEXT = "暂无油价数据"
+DEFAULT_COUNTDOWN_TEXT = "下次调价窗口待定"
+
 TIER_LABELS: dict[str, str] = {
     "official": "官方公告",
     "range": "区间预测",
@@ -47,6 +59,105 @@ def coerce_date(value: Any) -> date | None:
         return date.fromisoformat(text[:10])
     except ValueError:
         return None
+
+
+def normalize_history_series(
+    history: Any, limit: int = POSTER_HISTORY_LIMIT
+) -> list[tuple[str, float]]:
+    """解析海报 data['history']（[{'date','price'}]）为 [(date_text, price)]。
+
+    保留原顺序，跳过非法价格；limit > 0 时只取最后 limit 个点。
+    """
+    items = history if isinstance(history, (list, tuple)) else []
+    points: list[tuple[str, float]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        price = item.get("price")
+        if price is None or isinstance(price, bool):
+            continue
+        try:
+            value = float(price)
+        except (TypeError, ValueError):
+            continue
+        date_text = str(item.get("date") or "").strip()
+        points.append((date_text, value))
+    if limit and limit > 0:
+        points = points[-limit:]
+    return points
+
+
+def history_prices(
+    history: Any, fuel: str | None = None, *, month: str = ""
+) -> list[tuple[date, float]]:
+    """统一解析 state 中 history:<province> 记录为按日期升序的 [(date, price)]。
+
+    - 记录形如 {"date": "YYYY-MM-DD", "fuels": {fuel: {"price": x}}}；
+      fuel 为 None 时读取顶层 {"date", "price"} 形态；
+    - 非法日期 / 非字典记录 / 缺失或非数值价格一律跳过，同日重复取最后一条；
+    - month 非空时仅保留 YYYY-MM 前缀匹配的日期。
+    """
+    records = history if isinstance(history, (list, tuple)) else []
+    prefix = str(month or "").strip()
+    by_day: dict[date, float] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        day = coerce_date(record.get("date"))
+        if day is None:
+            continue
+        if prefix and not day.isoformat().startswith(prefix):
+            continue
+        raw: Any = None
+        if fuel is None:
+            raw = record.get("price")
+        else:
+            fuels = record.get("fuels")
+            if isinstance(fuels, dict):
+                node = fuels.get(str(fuel))
+                if isinstance(node, dict):
+                    raw = node.get("price")
+                else:
+                    attr = getattr(node, "price", None)
+                    raw = attr if attr is not None else node
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        by_day[day] = value
+    return sorted(by_day.items(), key=lambda item: item[0])
+
+
+def normalize_countdown(data: Any) -> tuple[str, str, str | None]:
+    """规范化 data['countdown'] 为 (text_main, text_sub, days_text|None)。
+
+    Pillow 海报与 HTML 海报共用同一口径；缺失主文案回退「下次调价窗口待定」。
+    """
+    countdown = (
+        data.get("countdown")
+        if isinstance(data, dict) and isinstance(data.get("countdown"), dict)
+        else None
+    )
+    cd_main = str((countdown or {}).get("text_main") or "").strip()
+    cd_sub = str((countdown or {}).get("text_sub") or "").strip()
+    raw_days = (countdown or {}).get("days")
+    cd_days: str | None = None
+    if raw_days is not None and not isinstance(raw_days, bool):
+        if isinstance(raw_days, (int, float)):
+            cd_days = str(int(raw_days))
+        else:
+            text_days = str(raw_days).strip()
+            if text_days:
+                cd_days = text_days
+    if not cd_main:
+        cd_main = DEFAULT_COUNTDOWN_TEXT
+        cd_days = None
+        cd_sub = ""
+    if cd_days is None:
+        cd_sub = cd_sub if cd_main != DEFAULT_COUNTDOWN_TEXT else ""
+    return cd_main, cd_sub, cd_days
 
 
 def _fmt_num(value: float) -> str:
@@ -168,13 +279,14 @@ def _fuel_forecast_suffix(fuel: str, prediction: Any) -> str:
                 )
             )
             return f"（{prefix} {arrow}约 {low:.2f}~{high:.2f}）"
-    per_liter = _field(prediction, "per_liter", {}) or {}
-    value = per_liter.get(fuel) if isinstance(per_liter, dict) else None
-    if value is not None:
-        try:
-            return f"（{prefix} {arrow}约 {abs(float(value)):.2f}）"
-        except (TypeError, ValueError):
-            pass
+    if tier in ("range", "official"):
+        per_liter = _field(prediction, "per_liter", {}) or {}
+        value = per_liter.get(fuel) if isinstance(per_liter, dict) else None
+        if value is not None:
+            try:
+                return f"（{prefix} {arrow}约 {abs(float(value)):.2f}）"
+            except (TypeError, ValueError):
+                pass
     return f"（{prefix} {arrow}）"
 
 
@@ -205,6 +317,8 @@ def _forecast_summary_line(prediction: Any) -> str:
     if direction == "flat":
         return "⚡ 预计搁浅，以发改委公告为准"
     word = "下调" if direction == "down" else "上调"
+    if tier != "range":
+        return f"⚡ 预计{word}，幅度待定，以发改委公告为准"
     per_ton_min = _field(prediction, "per_ton_min", None)
     per_ton_max = _field(prediction, "per_ton_max", None)
     if (
@@ -277,10 +391,7 @@ def build_fuel_advice(
         hint = f"{window}后关注挂牌价"
     elif kind == "up":
         headline = "建议提前加油更划算"
-        body = (
-            f"若近期有用车需求，可在 {window} 调价前加油；"
-            "油量充足则不必盲目囤油。"
-        )
+        body = f"若近期有用车需求，可在 {window} 调价前加油；油量充足则不必盲目囤油。"
         tags = ["提前加更划算", "按需补油", "不必囤油"]
         hint = f"{window}前加更划算"
     elif kind == "flat":
@@ -315,7 +426,11 @@ def build_fuel_advice(
         if str(item)
     ] or ["92", "95", "98", "0"]
     raw_per_liter = _field(prediction, "per_liter", None)
-    per_liter = raw_per_liter if isinstance(raw_per_liter, dict) else {}
+    per_liter = (
+        raw_per_liter
+        if tier in ("range", "official") and isinstance(raw_per_liter, dict)
+        else {}
+    )
     savings: list[dict[str, str]] = []
     amounts: list[float] = []
     for fuel in fuel_order:
@@ -325,10 +440,8 @@ def build_fuel_advice(
             delta = abs(float(per_liter[fuel]))
         except (TypeError, ValueError):
             continue
-        amount = round(delta * 50.0, 1)
-        label = str(
-            custom_labels.get(fuel) or FUEL_LABELS.get(fuel) or f"{fuel} 号汽油"
-        )
+        amount = round(delta * FULL_TANK_LITERS, 1)
+        label = str(custom_labels.get(fuel) or FUEL_LABELS.get(fuel) or f"{fuel} 号汽油")
         short = label.replace(" ", "")
         if short.endswith("汽油"):
             short = short[:-2]
@@ -416,14 +529,23 @@ def format_regular_text(
     show_forecast: bool = True,
     in_window: bool | None = None,
 ) -> str:
-    """常规油价播报：窗口期外只报价格与倒计时，窗口期内附带预测后缀与摘要行。"""
+    """常规油价播报：窗口期外只报价格与倒计时，窗口期内附带预测后缀与摘要行。
+
+    官方公告档（tier == "official"）在生效当天 window_date 已过去
+    （in_window=False、days_to_window=-1），仍需要展示官方后缀与公告摘要行。
+    """
     today_date = coerce_date(today) or date.today()
     fuel_list = [str(fuel) for fuel in (fuels or []) if str(fuel)] or ["92"]
     if in_window is None:
         in_window_flag = bool(_field(prediction, "in_window", False))
     else:
         in_window_flag = bool(in_window)
-    forecast_visible = bool(show_forecast) and in_window_flag and prediction is not None
+    prediction_tier = str(_field(prediction, "tier", "") or "")
+    forecast_visible = (
+        bool(show_forecast)
+        and prediction is not None
+        and (in_window_flag or prediction_tier == "official")
+    )
     lines = [f"🛢️ {province}油价（{today_date.month:02d}-{today_date.day:02d}）"]
     price_lines: list[str] = []
     for fuel in fuel_list:
@@ -438,14 +560,15 @@ def format_regular_text(
     if price_lines:
         lines.extend(price_lines)
     else:
-        lines.append("暂无油价数据")
+        lines.append(EMPTY_ROWS_TEXT)
     if forecast_visible:
         summary = _forecast_summary_line(prediction)
         if summary:
             lines.append(summary)
-        advice_line = _fuel_advice_text_line(prediction)
-        if advice_line:
-            lines.append(advice_line)
+    advice_line = _fuel_advice_text_line(prediction) if forecast_visible else ""
+    if not advice_line:
+        advice_line = "⛽ 加油建议：按需加油即可"
+    lines.append(advice_line)
     window_line = _window_line(
         _resolve_window_date(prediction, province_prices), today_date
     )
@@ -478,8 +601,12 @@ def format_official_text(
     effective_date: Any,
     gas_per_ton: Any = None,
     diesel_per_ton: Any = None,
+    province: str = "",
+    province_prices: Any = None,
+    fuels: Sequence[str] | None = None,
+    today: Any = None,
 ) -> str:
-    """发改委调价公告事件文案（官方落地）。"""
+    """发改委调价公告事件文案（官方落地）：正式调价 + 当前油价（有价格时附带）。"""
     effective = coerce_date(effective_date)
     if effective is None:
         date_text = ""
@@ -487,13 +614,30 @@ def format_official_text(
         date_text = f"{effective.month}月{effective.day}日"
     gas = _official_adjust_phrase(gas_per_ton)
     diesel = _official_adjust_phrase(diesel_per_ton)
-    return "\n".join(
-        [
-            "📢 油价调整公告",
-            f"自 {date_text} 零时起，汽油每吨{gas}，柴油每吨{diesel}。",
-            "以国家发改委公告为准。",
+    lines = [
+        "📢 油价调整公告",
+        f"自 {date_text} 零时起，汽油每吨{gas}，柴油每吨{diesel}。",
+    ]
+    if province and province_prices is not None:
+        today_date = coerce_date(today) or date.today()
+        fuel_list = [str(fuel) for fuel in (fuels or []) if str(fuel)] or [
+            "92",
+            "95",
+            "98",
+            "0",
         ]
-    )
+        price_lines: list[str] = []
+        for fuel in fuel_list:
+            price = _fuel_price(province_prices, fuel)
+            if price is None:
+                continue
+            label = FUEL_LABELS.get(fuel, f"{fuel} 号汽油")
+            price_lines.append(f"{label}：{price:.2f} 元/升")
+        if price_lines:
+            lines.append(f"🛢️ {province}油价（{today_date.month:02d}-{today_date.day:02d}）")
+            lines.extend(price_lines)
+    lines.append("以国家发改委公告为准。")
+    return "\n".join(lines)
 
 
 # ======================== 月度走势文本兜底 ========================
@@ -503,29 +647,15 @@ def monthly_summary(
     history: Any, year_month: str, fuel: str = "92"
 ) -> dict[str, Any] | None:
     """从 history 记录中提取某月某油号的首末/最高/最低价；无数据返回 None。"""
-    records = history if isinstance(history, list) else []
-    points: list[tuple[str, float]] = []
     prefix = str(year_month or "")
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        day = str(record.get("date") or "")
-        if not prefix or not day.startswith(prefix):
-            continue
-        fuels = record.get("fuels")
-        if not isinstance(fuels, dict):
-            continue
-        node = fuels.get(fuel)
-        raw = node.get("price") if isinstance(node, dict) else getattr(node, "price", None)
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            points.append((day, float(raw)))
-        except (TypeError, ValueError):
-            continue
+    if not prefix:
+        return None
+    points = [
+        (day.isoformat(), price)
+        for day, price in history_prices(history, fuel, month=prefix)
+    ]
     if not points:
         return None
-    points.sort(key=lambda item: item[0])
     prices = [price for _, price in points]
     start = round(prices[0], 2)
     end = round(prices[-1], 2)
@@ -585,15 +715,20 @@ def build_price_query_text(
     if province_prices is None:
         lines = [
             f"🛢️ {province}油价（{today_date.month:02d}-{today_date.day:02d}）",
-            "暂无油价数据",
+            EMPTY_ROWS_TEXT,
         ]
-        if show_forecast and bool(_field(prediction, "in_window", False)):
+        prediction_tier = str(_field(prediction, "tier", "") or "")
+        advice_line = ""
+        if show_forecast and (
+            bool(_field(prediction, "in_window", False)) or prediction_tier == "official"
+        ):
             summary = _forecast_summary_line(prediction)
             if summary:
                 lines.append(summary)
-                advice_line = _fuel_advice_text_line(prediction)
-                if advice_line:
-                    lines.append(advice_line)
+            advice_line = _fuel_advice_text_line(prediction)
+        if not advice_line:
+            advice_line = "⛽ 加油建议：按需加油即可"
+        lines.append(advice_line)
         window_line = _window_line(_resolve_window_date(prediction, None), today_date)
         if window_line:
             lines.append(window_line)

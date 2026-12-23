@@ -20,9 +20,11 @@ from astrbot.api.message_components import Plain
 
 from . import feishu
 from .models import SendResult, Target
+from .render import normalize_button_rows
 from .targets import TARGET_FEISHU_WEBHOOK, TARGET_UMO
 
-_BUTTON_STYLES = ("default", "primary", "success", "danger")
+# 单条文本消息的最大长度（分片由 DeliveryService 按 transport.max_text_len 处理）
+DEFAULT_MAX_TEXT_LEN = 4000
 
 
 @runtime_checkable
@@ -47,7 +49,9 @@ class UmoTransport:
     supports_image = True
     supports_buttons = True
 
-    def __init__(self, context: Any = None, *, max_text_len: int = 4000) -> None:
+    def __init__(
+        self, context: Any = None, *, max_text_len: int = DEFAULT_MAX_TEXT_LEN
+    ) -> None:
         self.context = context
         self.max_text_len = max(1, int(max_text_len))
 
@@ -82,7 +86,11 @@ class UmoTransport:
     def _build_button_components(
         rows: list[list[dict]], timeout: float | int | None
     ) -> tuple[list[Any] | None, str]:
-        """按钮行 → ActionRow 组件列表；组件不可用 / 构建失败返回 (None, 错误)。"""
+        """按钮行 → ActionRow 组件列表；组件不可用 / 构建失败返回 (None, 错误)。
+
+        校验与规范化复用 render.normalize_button_rows（样式白名单、label / data 校验、
+        丢弃非法按钮与空行），发送期只补默认按钮 id：hub_b_<行号>_<按钮下标>（行号从 1 起）。
+        """
         try:
             from astrbot.api.message_components import ActionRow, Button
         except ImportError:
@@ -96,37 +104,20 @@ class UmoTransport:
             action_timeout = float(timeout)
         try:
             components: list[Any] = []
-            row_index = 0
-            for raw_row in rows:
-                if not isinstance(raw_row, list) or not raw_row:
-                    continue
-                row_index += 1
+            for row_index, row in enumerate(normalize_button_rows(rows), start=1):
                 buttons: list[Any] = []
-                for idx, item in enumerate(raw_row):
-                    if not isinstance(item, dict):
-                        continue
-                    label = item.get("label")
-                    data = item.get("data")
-                    if not isinstance(label, str) or not label.strip():
-                        continue
-                    if not isinstance(data, dict):
-                        continue
+                for idx, item in enumerate(row):
                     button_id = str(item.get("id") or "").strip()
                     if not button_id:
                         button_id = f"hub_b_{row_index}_{idx}"
-                    style = item.get("style")
-                    if style not in _BUTTON_STYLES:
-                        style = "default"
                     buttons.append(
                         Button(
                             id=button_id,
-                            label=label,
-                            action=Button.CallbackAction(data=data),
-                            style=Button.Style(style),
+                            label=str(item.get("label") or ""),
+                            action=Button.CallbackAction(data=item.get("data") or {}),
+                            style=Button.Style(str(item.get("style") or "default")),
                         )
                     )
-                if not buttons:
-                    continue
                 components.append(ActionRow(buttons=buttons, action_timeout=action_timeout))
             return components, ""
         except Exception as exc:
@@ -187,9 +178,13 @@ class UmoTransport:
         try:
             chain = MessageChain()
             chain.chain = list(components)
-            await sender(target.umo, chain)
+            sent = await sender(target.umo, chain)
         except Exception as exc:
             return SendResult(False, f"UMO 消息发送失败: {exc}")
+        if sent is False:
+            # AstrBot send_message 发送失败时可能返回 False 而不抛异常：
+            # 视为失败（retryable / permanent 语义与异常路径一致，由上层按结果判定）
+            return SendResult(False, "UMO 消息发送失败: 平台返回未成功")
         return SendResult(True)
 
 
@@ -204,7 +199,7 @@ class FeishuWebhookTransport:
         self,
         sender: Callable[[dict, str], Any] | None = None,
         *,
-        max_text_len: int = 4000,
+        max_text_len: int = DEFAULT_MAX_TEXT_LEN,
     ) -> None:
         self._sender = sender or feishu.send_webhook
         self.max_text_len = max(1, int(max_text_len))

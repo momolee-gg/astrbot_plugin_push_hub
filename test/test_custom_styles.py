@@ -25,8 +25,8 @@ def _valid_template(extra: str = "") -> str:
         ".row{display:flex}.price-value{font-weight:700}"
         "</style></head><body>"
         "<h1>{{title}}</h1><p>{{subtitle}}</p>"
-        "<i class=\"k\">{{style_key}}</i>"
-        "<div class=\"rows\">{{rows_html}}</div>"
+        '<i class="k">{{style_key}}</i>'
+        '<div class="rows">{{rows_html}}</div>'
         "<span>{{date_md}} {{trend_label}} {{window_short}} {{days_text}}</span>"
         + extra
         + "</body></html>"
@@ -210,17 +210,15 @@ class CustomStylesStorageTest(unittest.TestCase):
     def test_validate_rejects_forbidden_tags_and_scripts(self):
         snippets = (
             "<script>alert(1)</script>",
-            "<iframe src=\"x\"></iframe>",
-            "<object data=\"x\"></object>",
-            "<embed src=\"x\">",
-            "<a href=\"javascript:alert(1)\">x</a>",
+            '<iframe src="x"></iframe>',
+            '<object data="x"></object>',
+            '<embed src="x">',
+            '<a href="javascript:alert(1)">x</a>',
         )
         for snippet in snippets:
             errors = custom_styles.validate_template_html(_valid_template(snippet))
             self.assertTrue(errors, snippet)
-            self.assertTrue(
-                any("不允许" in err for err in errors), (snippet, errors)
-            )
+            self.assertTrue(any("不允许" in err for err in errors), (snippet, errors))
             with self.assertRaises(custom_styles.CustomStyleError) as ctx:
                 custom_styles.save_style(
                     self.provider_dir, name="坏模板", html=_valid_template(snippet)
@@ -229,12 +227,12 @@ class CustomStylesStorageTest(unittest.TestCase):
 
     def test_validate_rejects_external_resources_but_allows_data_and_comments(self):
         snippets = (
-            "<img src=\"https://example.com/a.png\">",
+            '<img src="https://example.com/a.png">',
             "<img src='http://example.com/b.png'>",
-            "<link href=\"//cdn.example.com/a.css\">",
-            "<div style=\"background:url(https://example.com/bg.png)\"></div>",
-            "<div style=\"background:url(//example.com/bg.png)\"></div>",
-            "<style>@import \"https://example.com/x.css\";</style>",
+            '<link href="//cdn.example.com/a.css">',
+            '<div style="background:url(https://example.com/bg.png)"></div>',
+            '<div style="background:url(//example.com/bg.png)"></div>',
+            '<style>@import "https://example.com/x.css";</style>',
             "<style>@import url(//example.com/x.css);</style>",
         )
         for snippet in snippets:
@@ -243,9 +241,9 @@ class CustomStylesStorageTest(unittest.TestCase):
             self.assertTrue(any("外部资源" in err for err in errors), (snippet, errors))
 
         allowed = (
-            "<img src=\"data:image/png;base64,AAAA\">",
-            "<div style=\"background:url(data:image/png;base64,AAAA)\"></div>",
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"></svg>",
+            '<img src="data:image/png;base64,AAAA">',
+            '<div style="background:url(data:image/png;base64,AAAA)"></div>',
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>',
             "<!-- https://example.com 注释里的链接可忽略 -->",
         )
         for snippet in allowed:
@@ -255,14 +253,50 @@ class CustomStylesStorageTest(unittest.TestCase):
                 snippet,
             )
 
+    def test_validate_rejects_event_attrs_meta_refresh_and_escaped_urls(self):
+        cases = (
+            '<img src="data:image/png;base64,AAAA" onerror="alert(1)">',
+            '<div onload="x"></div>',
+            '<meta http-equiv="refresh" content="0;url=https://example.com">',
+            '<img src="&#104;ttps://example.com/a.png">',
+            '<img src="h&#116;tps://example.com/a.png">',
+            '<div style="background:url(\\75 rl(https://example.com/bg.png))"></div>',
+            '<a href="file:///etc/passwd">x</a>',
+            '<img src="/local/a.png">',
+            '<img src="relative/a.png">',
+        )
+        for snippet in cases:
+            errors = custom_styles.validate_template_html(_valid_template(snippet))
+            self.assertTrue(errors, snippet)
+            with self.assertRaises(custom_styles.CustomStyleError):
+                custom_styles.save_style(
+                    self.provider_dir, name="坏模板", html=_valid_template(snippet)
+                )
+
+    def test_validate_comment_scanning_and_anchor_scheme(self):
+        # 注释里的违禁标签不误报（注释被统一剥离后再扫描）
+        commented = _valid_template("<!-- <script>alert(1)</script> -->")
+        self.assertEqual(custom_styles.validate_template_html(commented), [])
+        # 注释里的占位符不算有效占位符
+        comment_only = "<html><body>{{title}}<!-- {{rows_html}} --></body></html>"
+        errors = custom_styles.validate_template_html(comment_only)
+        self.assertTrue(any("rows_html" in err for err in errors), errors)
+        # 导航链接允许 https:，拒绝 http: 与相对路径
+        ok_link = _valid_template('<a href="https://example.com">详情</a>')
+        self.assertEqual(custom_styles.validate_template_html(ok_link), [])
+        for bad in (
+            '<a href="http://example.com">详情</a>',
+            '<a href="relative/page.html">详情</a>',
+        ):
+            errors = custom_styles.validate_template_html(_valid_template(bad))
+            self.assertTrue(any("外部资源" in err for err in errors), (bad, errors))
+
     def test_validate_requires_rows_html_and_known_placeholders(self):
         missing_rows = "<html><body>{{title}} {{province}}</body></html>"
         errors = custom_styles.validate_template_html(missing_rows)
         self.assertTrue(any("rows_html" in err for err in errors))
         with self.assertRaises(custom_styles.CustomStyleError) as ctx:
-            custom_styles.save_style(
-                self.provider_dir, name="缺行动态", html=missing_rows
-            )
+            custom_styles.save_style(self.provider_dir, name="缺行动态", html=missing_rows)
         self.assertIn("rows_html", ctx.exception.message)
 
         unknown = _valid_template("{{unknown_x}} {{ink_brand}}")
@@ -272,9 +306,7 @@ class CustomStylesStorageTest(unittest.TestCase):
         self.assertIn("{{unknown_x}}", joined)
         self.assertIn("{{ink_brand}}", joined)
         with self.assertRaises(custom_styles.CustomStyleError) as ctx:
-            custom_styles.save_style(
-                self.provider_dir, name="未知占位符", html=unknown
-            )
+            custom_styles.save_style(self.provider_dir, name="未知占位符", html=unknown)
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("unknown_x", ctx.exception.message)
         self.assertIn("ink_brand", ctx.exception.message)
@@ -290,15 +322,13 @@ class CustomStylesStorageTest(unittest.TestCase):
         )
         self.assertIn("{{rows_html}}", template)
         self.assertEqual(custom_styles.validate_template_html(template), [])
-        saved = custom_styles.save_style(
-            self.provider_dir, name="全占位符", html=template
-        )
+        saved = custom_styles.save_style(self.provider_dir, name="全占位符", html=template)
         self.assertTrue(os.path.isfile(saved["path"]))
 
     def test_corrupted_index_degrades_safely(self):
         os.makedirs(self.tdir, exist_ok=True)
         index_path = os.path.join(self.tdir, "index.json")
-        for payload in ("{broken json", "[]", "{\"styles\": \"bad\"}", "{}"):
+        for payload in ("{broken json", "[]", '{"styles": "bad"}', "{}"):
             with open(index_path, "w", encoding="utf-8") as fh:
                 fh.write(payload)
             self.assertEqual(custom_styles.list_styles(self.provider_dir), [])
@@ -357,9 +387,7 @@ class CustomStylesStorageTest(unittest.TestCase):
             ".badge",
         ):
             self.assertIn(cls, html)
-        saved = custom_styles.save_style(
-            self.provider_dir, name="示例直传", html=html
-        )
+        saved = custom_styles.save_style(self.provider_dir, name="示例直传", html=html)
         self.assertTrue(os.path.isfile(saved["path"]))
 
 
@@ -398,8 +426,8 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
             template=(
                 "<html><body>"
                 "<h1>{{title}}</h1><p>{{subtitle}}</p>"
-                "<span class=\"key\">{{style_key}}</span>"
-                "<div class=\"rows\">{{rows_html}}</div>"
+                '<span class="key">{{style_key}}</span>'
+                '<div class="rows">{{rows_html}}</div>'
                 "<span>{{date_md}}|{{trend_kind}}|{{trend_label}}|{{per_ton_text}}|"
                 "{{window_short}}|{{days_num}}|{{advice_headline}}|{{advice_body}}|"
                 "{{forecast_text}}</span>"
@@ -430,10 +458,14 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("}}", html)
 
     def test_build_custom_poster_html_replaces_all_supported_placeholders(self):
-        template = "<html><body>" + "".join(
-            "{{" + name + "}}|"
-            for name in sorted(poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS)
-        ) + "</body></html>"
+        template = (
+            "<html><body>"
+            + "".join(
+                "{{" + name + "}}|"
+                for name in sorted(poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS)
+            )
+            + "</body></html>"
+        )
         html = poster_html.build_custom_poster_html(
             template,
             _sample_data(),
@@ -450,8 +482,8 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cd_bar_pct", poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS)
         self.assertIn("advice_class", poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS)
         template = (
-            "<html><body><div class=\"rows\">{{rows_html}}</div>"
-            "<i data-pct=\"{{cd_bar_pct}}\" class=\"{{advice_class}}\"></i>"
+            '<html><body><div class="rows">{{rows_html}}</div>'
+            '<i data-pct="{{cd_bar_pct}}" class="{{advice_class}}"></i>'
             "</body></html>"
         )
         with_advice = poster_html.build_custom_poster_html(
@@ -480,6 +512,26 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('data-pct="0"', no_days)
         self.assertIn('class="has-advice"', no_days)
 
+    def test_sample_preview_data_uses_dynamic_today_dates(self):
+        from datetime import date as _date
+        from datetime import timedelta as _timedelta
+
+        data = custom_styles.sample_preview_data()
+        today = _date.today()
+        self.assertEqual(data["date"], today.isoformat())
+        self.assertEqual(
+            data["prediction"]["window_date"],
+            (today + _timedelta(days=3)).isoformat(),
+        )
+        history_dates = [item["date"] for item in data["history"]]
+        self.assertEqual(
+            len(history_dates), len(custom_styles.SAMPLE_PREVIEW_HISTORY_PRICES)
+        )
+        self.assertEqual(history_dates[-1], today.isoformat())
+        self.assertEqual(
+            history_dates[0], (today - _timedelta(days=len(history_dates) - 1)).isoformat()
+        )
+
     def test_data_dir_empty_keeps_builtin_behavior(self):
         self._save(name="我的模板")
         builtin = poster_html.build_poster_html(
@@ -502,8 +554,7 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
     def test_custom_template_ignores_background_path(self):
         self._save(
             template=(
-                "<html><body>{{rows_html}}<div id=\"flag\">"
-                "{{style_key}}</div></body></html>"
+                '<html><body>{{rows_html}}<div id="flag">{{style_key}}</div></body></html>'
             )
         )
         bg_path = os.path.join(self.tmp.name, "bg.png")
@@ -623,7 +674,9 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(again, path)
 
-    async def test_custom_render_ignores_background_and_changes_hash_on_template_update(self):
+    async def test_custom_render_ignores_background_and_changes_hash_on_template_update(
+        self,
+    ):
         self._save(width=1080, height=1440)
         bg_path = os.path.join(self.tmp.name, "bg.png")
         with open(bg_path, "wb") as fh:
@@ -669,15 +722,20 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 date_str="2026-12-22",
                 data_dir=self.provider_dir,
             )
-        self.assertNotEqual(
-            os.path.basename(path_no_bg), os.path.basename(path_updated)
-        )
+        self.assertNotEqual(os.path.basename(path_no_bg), os.path.basename(path_updated))
 
     async def test_render_unknown_without_custom_falls_back_to_red_promo(self):
         captured = {}
 
         async def fake_render(
-            html_text, out_path, *, width=1080, height=1440, scale=1, data_dir="", timeout=45.0
+            html_text,
+            out_path,
+            *,
+            width=1080,
+            height=1440,
+            scale=1,
+            data_dir="",
+            timeout=45.0,
         ):
             captured["html"] = html_text
             with open(out_path, "wb") as fh:
@@ -777,13 +835,17 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(kwargs["background_path"])
         self.assertEqual(kwargs["style_name"], "我的自定义")
         self.assertEqual(kwargs["data_dir"], self.provider_dir)
-        self.assertIn(os.path.join("provider_data", "oil_price", "posters"), kwargs["out_dir"])
+        self.assertIn(
+            os.path.join("provider_data", "oil_price", "posters"), kwargs["out_dir"]
+        )
 
     async def test_custom_style_html_failure_falls_back_to_pillow(self):
         provider = self._make_provider("回退风格")
         pillow_path = os.path.join(self.provider_dir, "posters", "pillow.png")
 
-        def fake_render_poster(data, *, background_path=None, out_dir="", style_name="", date_str=""):
+        def fake_render_poster(
+            data, *, background_path=None, out_dir="", style_name="", date_str=""
+        ):
             with open(pillow_path, "wb") as fh:
                 fh.write(b"pillow-png")
             return pillow_path
@@ -911,9 +973,7 @@ class CustomStyleApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200)
         listed = self._json(resp)
         self.assertTrue(listed["ok"])
-        self.assertEqual(
-            [item["name"] for item in listed["styles"]], ["页面风格"]
-        )
+        self.assertEqual([item["name"] for item in listed["styles"]], ["页面风格"])
         self.assertEqual(listed["styles"][0]["key"], style["key"])
 
         # 同名覆盖
@@ -959,7 +1019,7 @@ class CustomStyleApiTest(unittest.IsolatedAsyncioTestCase):
         # 脚本 / 外链 / 占位符 / 尺寸 非法 → 400
         cases = (
             {"name": "脚本", "html": _valid_template("<script>alert(1)</script>")},
-            {"name": "外链", "html": _valid_template("<img src=\"https://x/y.png\">")},
+            {"name": "外链", "html": _valid_template('<img src="https://x/y.png">')},
             {"name": "缺行", "html": "<html><body>{{title}}</body></html>"},
             {"name": "未知", "html": _valid_template("{{nope}}")},
             {"name": "尺寸", "html": _valid_template(), "width": 1000, "height": 1000},
@@ -1061,9 +1121,7 @@ class CustomStyleApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(saved["key"], captured["html"])
         self.assertNotIn("{{", captured["html"])
         self.assertTrue(os.path.isfile(preview_file))
-        self.assertIn(
-            os.path.join("custom_templates", "previews"), preview_file
-        )
+        self.assertIn(os.path.join("custom_templates", "previews"), preview_file)
 
         # 二次请求复用缓存，不再截图
         with (
@@ -1124,13 +1182,33 @@ class CustomStyleApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["style"], saved["key"])
 
     async def test_preview_rejects_invalid_style_and_traversal(self):
+        # 入口护栏与平台无关的非法 / 穿越输入：必须直接拒绝且不进入自定义模板查找
+        guard_cases = (
+            "",
+            "   ",
+            "x" * 65,
+            "../../etc/passwd",
+            "a/b",
+            "..\\..\\etc\\passwd",
+            "红色\n促销",
+        )
         with mock.patch(
             "astrbot_plugin_push_hub.main.PushHubPlugin._custom_style_preview_payload"
         ) as custom_mock:
-            for bad in ("", "   ", "x" * 65, "../../etc/passwd", "a/b", "a\\b", "红色\n促销"):
+            for bad in guard_cases:
                 web_api.request.query = {"style": bad}
                 resp = await self.plugin._web_oil_price_poster_preview()
                 payload = self._json(resp)
                 self.assertFalse(payload["ok"], bad)
-                self.assertEqual(payload["style"], "")
+                self.assertEqual(payload["style"], "", bad)
+                self.assertEqual(payload["error"], "暂无预览", bad)
             custom_mock.assert_not_called()
+
+        # "a\\b" 在 Windows 是路径分隔符（入口直接拒绝）；在 POSIX 不算 os.sep，
+        # 会落到自定义模板查找并返回同样结果，两种环境都走真实实现验证一致。
+        web_api.request.query = {"style": "a\\b"}
+        resp = await self.plugin._web_oil_price_poster_preview()
+        payload = self._json(resp)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["style"], "")
+        self.assertEqual(payload["error"], "暂无预览")

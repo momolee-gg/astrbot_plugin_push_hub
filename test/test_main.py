@@ -1,12 +1,18 @@
+import importlib.util
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import ButtonInteraction
 from astrbot.api.star import Context
-from astrbot_plugin_push_hub.main import PLUGIN_NAME, PushHubPlugin
+from astrbot_plugin_push_hub.handlers import ButtonsMixin, CommandsMixin
+from astrbot_plugin_push_hub.main import CLOSED_ERROR_MESSAGE, PLUGIN_NAME, PushHubPlugin
 
 
 def _chain_types(chain):
@@ -67,6 +73,38 @@ class MainPluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.plugin.renderer)
         self.assertIsNotNone(self.plugin.flow)
         self.assertIsNotNone(self.plugin.scheduler)
+
+    def test_handlers_defined_in_plugin_module(self):
+        # AstrBot 4.x 按 handler.__module__ == 插件类模块精确绑定处理器：被装饰的处理器
+        # 必须直接定义在 main.PushHubPlugin 类体中（不能留在子包 Mixin 里），否则
+        # 6 条指令 / 内容源命令分发 / 按钮回调在真实加载时都不会被绑定。
+        plugin_cls = type(self.plugin)
+        module_name = plugin_cls.__module__
+        self.assertEqual(module_name, "astrbot_plugin_push_hub.main")
+        expected = (
+            "provider_command_dispatch",
+            "hub_center_cmd",
+            "subscribe_cmd",
+            "my_subscriptions_cmd",
+            "modify_subscription_cmd",
+            "unsubscribe_cmd",
+            "instant_push_cmd",
+            "on_button_action",
+        )
+        for name in expected:
+            self.assertIn(name, plugin_cls.__dict__, f"{name} 未定义在插件类体")
+            handler = plugin_cls.__dict__[name]
+            self.assertEqual(
+                getattr(handler, "__module__", ""),
+                module_name,
+                f"{name}.__module__ 应为插件类模块",
+            )
+            impl = getattr(plugin_cls, f"_impl_{name}", None)
+            self.assertIsNotNone(impl, f"缺少 Mixin 实现 _impl_{name}")
+            self.assertIsNot(handler, impl, f"{name} 应薄转发到 _impl_{name}")
+        for mixin in (CommandsMixin, ButtonsMixin):
+            leftovers = [name for name in expected if hasattr(mixin, name)]
+            self.assertEqual(leftovers, [], f"{mixin.__name__} 不应再定义被装饰的处理器")
 
     async def test_web_list_empty(self):
         resp = await self.plugin._web_subscriptions_list()
@@ -326,6 +364,166 @@ class MainPluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(other_sent), 1)
         other_labels = _action_row_button_labels(other_sent[0][1])
         self.assertTrue(any("再发一条" in lbl for lbl in other_labels))
+
+    async def test_commands_call_stop_event(self):
+        event = AstrMessageEvent(
+            text="/推送中心",
+            umo="aiocqhttp:GroupMessage:123",
+            sender_id="1",
+        )
+        _ = [item async for item in self.plugin.hub_center_cmd(event)]
+        self.assertTrue(event.is_stopped())
+
+        event2 = AstrMessageEvent(
+            text="/我的订阅",
+            umo="lark:FriendMessage:ou_1",
+            sender_id="ou_1",
+            platform="lark",
+        )
+        _ = [item async for item in self.plugin.my_subscriptions_cmd(event2)]
+        self.assertTrue(event2.is_stopped())
+
+        self._attach_sender()
+        event3 = AstrMessageEvent(
+            text="/立即推送 demo",
+            umo="lark:FriendMessage:ou_1",
+            sender_id="ou_1",
+            platform="lark",
+        )
+        await self.plugin.instant_push_cmd(event3)
+        self.assertTrue(event3.is_stopped())
+
+        # 参数缺失的早返回分支也应拦截事件
+        event4 = AstrMessageEvent(
+            text="/立即推送",
+            umo="lark:FriendMessage:ou_1",
+            sender_id="ou_1",
+            platform="lark",
+        )
+        await self.plugin.instant_push_cmd(event4)
+        self.assertTrue(event4.is_stopped())
+
+    async def test_provider_command_dispatch_stops_event_and_swallows_errors(self):
+        event = AstrMessageEvent(
+            text="/油价值",
+            umo="lark:FriendMessage:ou_1",
+            sender_id="ou_1",
+            platform="lark",
+        )
+
+        async def fake_handle(_event):
+            return "回复文本"
+
+        self.plugin.commands.handle = fake_handle
+        results = [item async for item in self.plugin.provider_command_dispatch(event)]
+        self.assertEqual([r.get_plain_text() for r in results], ["回复文本"])
+        self.assertTrue(event.is_stopped())
+
+        async def broken_handle(_event):
+            raise RuntimeError("command boom")
+
+        self.plugin.commands.handle = broken_handle
+        event2 = AstrMessageEvent(
+            text="/油价值",
+            umo="lark:FriendMessage:ou_1",
+            sender_id="ou_1",
+            platform="lark",
+        )
+        results2 = [item async for item in self.plugin.provider_command_dispatch(event2)]
+        self.assertEqual(results2, [])
+
+    async def test_resend_unknown_provider_does_not_consume_quota(self):
+        event = AstrMessageEvent(
+            umo="lark:FriendMessage:ou_1",
+            sender_id="ou_1",
+            platform="lark",
+        )
+        event.set_button_interaction(
+            ButtonInteraction(
+                action_id="ghost_resend",
+                data={"a": "test_resend", "p": "ghost"},
+                interaction_id="g1",
+            )
+        )
+        await self.plugin.on_button_action(event)
+        self.assertTrue(event.sent)
+        self.assertIn("内容源不存在", event.sent[-1].get_plain_text())
+        rows = self.plugin.db.query(
+            "SELECT * FROM provider_state WHERE provider_id = ?", ("ghost",)
+        )
+        self.assertEqual(rows, [])
+
+    async def test_resend_counter_failure_denies(self):
+        umo = "lark:FriendMessage:ou_1"
+        sent = self._attach_sender()
+        with mock.patch.object(
+            self.plugin.db, "transaction", side_effect=RuntimeError("db down")
+        ):
+            self.assertIsNone(self.plugin._next_resend_count(umo, "demo"))
+            event = AstrMessageEvent(umo=umo, sender_id="ou_1", platform="lark")
+            event.set_button_interaction(
+                ButtonInteraction(
+                    action_id="demo_resend",
+                    data={"a": "test_resend", "p": "demo"},
+                    interaction_id="db1",
+                )
+            )
+            await self.plugin.on_button_action(event)
+        self.assertEqual(sent, [])
+        self.assertTrue(event.sent)
+        self.assertIn("再发次数已达上限", event.sent[-1].get_plain_text())
+
+    async def test_web_api_rejects_after_close(self):
+        await self.plugin.terminate()
+        resp = await self.plugin._web_settings_get()
+        self.assertEqual(resp.status_code, 503)
+        payload = json.loads(resp.body.decode("utf-8"))
+        self.assertEqual(payload["error"], CLOSED_ERROR_MESSAGE)
+        resp2 = await self.plugin._web_provider_config_get()
+        self.assertEqual(resp2.status_code, 503)
+
+    def test_run_local_scans_recursively_and_fails_on_zero_tests(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_local.py")
+        spec = importlib.util.spec_from_file_location("push_hub_run_local_mod", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "test")
+            os.makedirs(os.path.join(root, "sub"))
+            os.makedirs(os.path.join(root, "_local"))
+            os.makedirs(os.path.join(root, "fixtures"))
+            for rel in (
+                "test_top.py",
+                os.path.join("sub", "test_nested.py"),
+                os.path.join("sub", "helper.py"),
+                os.path.join("_local", "test_stub.py"),
+                os.path.join("fixtures", "test_fixture.py"),
+            ):
+                path = os.path.join(root, rel)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("")
+            found = {
+                os.path.relpath(path, root).replace(os.sep, "/")
+                for path in module.iter_test_files(root)
+            }
+            self.assertEqual(found, {"test_top.py", "sub/test_nested.py"})
+
+            # 0 用例：run_local 应以非 0 退出
+            empty_root = os.path.join(tmp, "empty_test")
+            os.makedirs(empty_root)
+            copied = os.path.join(empty_root, "run_local.py")
+            shutil.copy(script, copied)
+            proc = subprocess.run(
+                [sys.executable, copied],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("未发现任何测试用例", (proc.stdout or "") + (proc.stderr or ""))
 
     async def test_terminate_is_idempotent_and_reloadable(self):
         await self.plugin.terminate()

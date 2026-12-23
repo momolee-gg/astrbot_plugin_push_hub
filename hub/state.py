@@ -10,11 +10,62 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 
 from astrbot.api import logger
 
 from .db import now_iso
+
+# 共享取数缓存的默认 TTL（秒）：5 分钟，挂在调度器实例上跨 tick 复用。覆盖单轮 tick
+# 及相邻若干轮 tick 的构建耗时（含多省多类型变体），又不至于让外部取数结果长期陈旧；
+# 缓存键本身已带日期 / 窗口日，跨天自然失效。代价：窗口期附近机构文章更新后，预测值
+# 最多延迟一个 TTL 才反映出来（有意取舍）。
+FETCH_SHARE_TTL_SECONDS = 300.0
+
+
+class FetchShareCache:
+    """调度器实例级的外部取数共享缓存（带 TTL，键由调用方构造并带日期/窗口日）。
+
+    - 跨 tick 复用（惰性创建一次，挂在调度器实例上），不止存活于单轮 tick；
+    - 只在事件循环线程内读写（不跨线程、不触碰数据库）；
+    - get 未命中返回 FetchShareCache.MISSING（区分于 None / False 等合法结果）；
+    - put 记录写入时刻 + TTL（失败结果可用更短 TTL），get 时过期即未命中并清理；
+    - 仅用于存放「原始取数结果」，是否与省份相关由调用方在缓存键里体现。
+    """
+
+    MISSING = object()
+
+    def __init__(
+        self,
+        ttl_seconds: float = FETCH_SHARE_TTL_SECONDS,
+        *,
+        clock: Any = time.monotonic,
+    ) -> None:
+        self.ttl_seconds = float(ttl_seconds)
+        self._clock = clock
+        self._entries: dict[Any, tuple[float, Any]] = {}
+
+    def get(self, key: Any) -> Any:
+        entry = self._entries.get(key)
+        if entry is None:
+            return self.MISSING
+        expires_at, value = entry
+        if self._clock() >= expires_at:
+            self._entries.pop(key, None)
+            return self.MISSING
+        return value
+
+    def put(self, key: Any, value: Any, *, ttl_seconds: float | None = None) -> Any:
+        ttl = self.ttl_seconds if ttl_seconds is None else float(ttl_seconds)
+        self._entries[key] = (self._clock() + ttl, value)
+        return value
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
 
 
 class ProviderState:

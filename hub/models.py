@@ -6,14 +6,81 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from typing import Any
+
+from astrbot.api import logger
 
 FLOW_TYPES = ("subscribe", "modify", "unsubscribe")
 FLOW_MODES = ("text", "buttons")
 FREQUENCIES = ("daily", "weekly", "off", "event")
 PARAM_TYPES = ("multiselect", "select", "text", "bool")
+
+# 布尔解析词表（订阅服务 / 文本流程 / 直达解析共用）
+TRUE_TOKENS = frozenset({"y", "yes", "true", "1", "是", "on"})
+FALSE_TOKENS = frozenset({"n", "no", "false", "0", "否", "off"})
+
+# 平台 / 消息类型常量（飞书卡片构建与群管理探针共用）
+PLATFORM_LARK = "lark"
+GROUP_MESSAGE_TYPE = "GroupMessage"
+RECEIVE_ID_TYPE_CHAT_ID = "chat_id"
+RECEIVE_ID_TYPE_OPEN_ID = "open_id"
+
+_TIME_PATTERN = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def normalize_time_hhmm(value: Any) -> str | None:
+    """HH:MM 规范化：接受 8:05 / 08:05，返回 08:05；非法返回 None。"""
+    if not isinstance(value, str):
+        return None
+    matched = _TIME_PATTERN.match(value.strip())
+    if not matched:
+        return None
+    return f"{int(matched.group(1)):02d}:{matched.group(2)}"
+
+
+def same_value(left: Any, right: Any) -> bool:
+    """流程按钮 / 选项值比较：布尔严格比较，其余按去空格小写字符串比较。"""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    return str(left).strip().lower() == str(right).strip().lower()
+
+
+def parse_bool_token(value: Any) -> bool | None:
+    """解析布尔词（含 on/off）；无法识别返回 None。"""
+    if isinstance(value, bool):
+        return value
+    token = str(value or "").strip().lower()
+    if token in TRUE_TOKENS:
+        return True
+    if token in FALSE_TOKENS:
+        return False
+    return None
+
+
+def _load_json_field(raw: Any, default: Any, *, field_name: str, row_id: Any) -> Any:
+    """安全解析 JSON 字段；坏数据记录日志并回退默认值，避免列表 / 调度崩溃。"""
+    if isinstance(raw, type(default)):
+        return raw
+    if raw is None or raw == "":
+        return type(default)(default)
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            f"[推送中心][models] 订阅项 #{row_id} 的 {field_name} 解析失败，"
+            f"已回退默认值: {exc}"
+        )
+        return type(default)(default)
+    if not isinstance(parsed, type(default)):
+        logger.warning(
+            f"[推送中心][models] 订阅项 #{row_id} 的 {field_name} 类型异常"
+            f"（{type(parsed).__name__}），已回退默认值"
+        )
+        return type(default)(default)
+    return parsed
 
 
 class StepError(ValueError):
@@ -105,14 +172,25 @@ class SubscriptionItem:
     @classmethod
     def from_row(cls, row: Any) -> "SubscriptionItem":
         d = dict(row)
+        row_id = d.get("id")
         return cls(
-            id=d.get("id"),
+            id=row_id,
             subscription_id=d.get("subscription_id", 0),
             provider_id=d.get("provider_id", ""),
-            params=json.loads(d.get("params_json") or "{}"),
+            params=_load_json_field(
+                d.get("params_json"),
+                {},
+                field_name="params_json",
+                row_id=row_id,
+            ),
             params_key=d.get("params_key", ""),
             frequency=d.get("frequency", "daily"),
-            weekdays=json.loads(d.get("weekdays_json") or "[]"),
+            weekdays=_load_json_field(
+                d.get("weekdays_json"),
+                [],
+                field_name="weekdays_json",
+                row_id=row_id,
+            ),
             time_hhmm=d.get("time_hhmm", "08:00"),
             enabled=bool(d.get("enabled", 1)),
             visibility=d.get("visibility") or "group",
@@ -187,13 +265,14 @@ class Capabilities:
 
 @dataclass
 class Step:
-    """与渲染无关的流程步骤（架构 §7.4.5 + 渲染所需元信息）。"""
+    """与渲染无关的流程步骤（架构 §7.4.5 + 渲染所需元信息）。
+
+    步骤控制（是否允许返回等）由 meta 约定：meta["allow_back"] / meta["back"]；
+    解析与应用逻辑统一由流程内核按 step.kind / step.key 处理。
+    """
 
     key: str
     prompt: str
-    parse: Callable[[str], Any] | None = None
-    apply: Callable[..., None] | None = None
-    allow_back: bool = True
     kind: str = "text"
     options: list[dict] = field(default_factory=list)
     default: Any = None

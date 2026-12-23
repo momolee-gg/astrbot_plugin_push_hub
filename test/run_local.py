@@ -23,14 +23,32 @@ sys.path.insert(0, PLUGIN_PARENT)
 sys.path.insert(0, LOCAL_STUBS)
 
 
+SKIP_DIRS = {"__pycache__", "fixtures", "_local"}
+
+
+def iter_test_files(root):
+    """递归收集 root 下的 test_*.py（跳过桩目录 / 私有目录 / 缓存目录）。"""
+    files = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if name not in SKIP_DIRS
+            and not name.startswith(".")
+            and not name.startswith("_")
+        )
+        for name in sorted(names):
+            if name.startswith("test_") and name.endswith(".py"):
+                files.append(os.path.join(base, name))
+    return files
+
+
 def load_suite():
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
-    for name in sorted(os.listdir(HERE)):
-        if not name.startswith("test_") or not name.endswith(".py"):
-            continue
-        mod_name = "push_hub_tests_" + name[:-3]
-        path = os.path.join(HERE, name)
+    for path in iter_test_files(HERE):
+        rel = os.path.relpath(path, HERE)[:-3]
+        mod_name = "push_hub_tests_" + rel.replace(os.sep, "_").replace("/", "_")
         spec = importlib.util.spec_from_file_location(mod_name, path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[mod_name] = module
@@ -45,4 +63,7 @@ if __name__ == "__main__":
         f"\nran={result.testsRun} failures={len(result.failures)} "
         f"errors={len(result.errors)}"
     )
+    if result.testsRun == 0:
+        print("ERROR: 未发现任何测试用例（test/test_*.py）")
+        sys.exit(2)
     sys.exit(0 if result.wasSuccessful() else 1)

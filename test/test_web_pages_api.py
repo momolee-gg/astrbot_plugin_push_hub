@@ -402,6 +402,312 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertIn("无效的状态筛选", self._json(resp)["error"])
 
+    async def test_subscriptions_list_session_names_and_search(self):
+        sub_group = self._add_subscription(GROUP_UMO, display_name=None)
+        self._add_item(sub_group, {"topics": ["公告"], "detail": False})
+        sub_private = self._add_subscription(PRIVATE_UMO, display_name=None)
+        self._add_item(sub_private, {"topics": ["日报"], "detail": False})
+
+        class Sender:
+            def __init__(self, umo, sender_id, sender_name=""):
+                self.umo = umo
+                self.sender_id = sender_id
+                self.sender_name = sender_name
+
+        class Alias:
+            def __init__(self, user_alias="", auto_name=""):
+                self.user_alias = user_alias
+                self.auto_name = auto_name
+
+        class FakeDB:
+            async def get_umo_senders(self, search="", limit=50, sender_ids=None, offset=0):
+                return [
+                    (Sender(GROUP_UMO, "u1", "张三"), None),
+                    (Sender(GROUP_UMO, "u2", "李四"), None),
+                    (Sender(PRIVATE_UMO, "u3", "私聊用户"), Alias("小助手")),
+                ]
+
+        self.context.db = FakeDB()
+        web_api.request.query = {}
+        resp = await self.plugin._web_subscriptions_list()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        by_umo = {sub["umo"]: sub for sub in payload["subscriptions"]}
+
+        group = by_umo[GROUP_UMO]
+        self.assertIsNone(group["display_name"])
+        self.assertEqual(group["session_name"], "")
+        self.assertEqual(group["session_name_source"], "")
+        self.assertEqual(group["session_members"], ["张三", "李四"])
+        self.assertEqual(group["session_member_count"], 2)
+
+        private = by_umo[PRIVATE_UMO]
+        self.assertEqual(private["session_name"], "小助手")
+        self.assertEqual(private["session_name_source"], "alias")
+        self.assertEqual(private["session_members"], ["私聊用户"])
+
+        # seen_sessions.group_name 优先于别名
+        with self.plugin.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO seen_sessions (umo, label, kind, group_name) "
+                "VALUES (?, ?, ?, ?)",
+                (GROUP_UMO, "张三", "group", "研发群"),
+            )
+        payload = self._json(await self.plugin._web_subscriptions_list())
+        group = {s["umo"]: s for s in payload["subscriptions"]}[GROUP_UMO]
+        self.assertEqual(group["session_name"], "研发群")
+        self.assertEqual(group["session_name_source"], "group")
+
+        # 按会话名称 / 成员昵称搜索命中
+        web_api.request.query = {"search": "研发群"}
+        payload = self._json(await self.plugin._web_subscriptions_list())
+        self.assertEqual([s["umo"] for s in payload["subscriptions"]], [GROUP_UMO])
+        self.assertEqual(payload["items"][0]["session_name"], "研发群")
+        web_api.request.query = {"search": "李四"}
+        payload = self._json(await self.plugin._web_subscriptions_list())
+        self.assertEqual([s["umo"] for s in payload["subscriptions"]], [GROUP_UMO])
+
+    async def test_overview_subscriptions_session_names_default_and_override(self):
+        sub_group = self._add_subscription(GROUP_UMO, display_name="自定义群")
+        self._add_item(sub_group, {"topics": ["公告"], "detail": False})
+        sub_private = self._add_subscription(PRIVATE_UMO, display_name=None)
+        self._add_item(sub_private, {"topics": ["日报"], "detail": False})
+
+        # 默认不传 session_names：既有字段语义不变，新增字段按 display_name 退化
+        default = insights.overview_subscriptions(
+            self.plugin.db, self.plugin.registry, self.plugin.prefs
+        )
+        by_umo = {s["umo"]: s for s in default["subscriptions"]}
+        self.assertEqual(by_umo[GROUP_UMO]["display_name"], "自定义群")
+        self.assertEqual(by_umo[GROUP_UMO]["session_name"], "自定义群")
+        self.assertEqual(by_umo[GROUP_UMO]["session_name_source"], "display")
+        self.assertEqual(by_umo[GROUP_UMO]["session_members"], [])
+        self.assertEqual(by_umo[GROUP_UMO]["session_member_count"], 0)
+        self.assertIsNone(by_umo[PRIVATE_UMO]["display_name"])
+        self.assertEqual(by_umo[PRIVATE_UMO]["session_name"], "")
+        self.assertEqual(by_umo[PRIVATE_UMO]["session_name_source"], "")
+        self.assertTrue(all("session_name" in it for it in default["items"]))
+
+        names = {
+            GROUP_UMO: {
+                "name": "被别名覆盖的群",
+                "source": "alias",
+                "members": ["张三", "李四"],
+                "member_count": 5,
+                "scope": "group",
+            },
+            PRIVATE_UMO: {
+                "name": "私聊昵称",
+                "source": "sender",
+                "members": ["私聊昵称"],
+                "member_count": 1,
+                "scope": "private",
+            },
+        }
+        # display_name 优先于采集名称，且 display_name 原样输出
+        merged = insights.overview_subscriptions(
+            self.plugin.db,
+            self.plugin.registry,
+            self.plugin.prefs,
+            session_names=names,
+        )
+        group = {s["umo"]: s for s in merged["subscriptions"]}[GROUP_UMO]
+        self.assertEqual(group["display_name"], "自定义群")
+        self.assertEqual(group["session_name"], "自定义群")
+        self.assertEqual(group["session_name_source"], "display")
+        self.assertEqual(group["session_members"], ["张三", "李四"])
+        self.assertEqual(group["session_member_count"], 5)
+
+        # 按采集名称 / 成员昵称搜索命中
+        hit_name = insights.overview_subscriptions(
+            self.plugin.db,
+            self.plugin.registry,
+            self.plugin.prefs,
+            session_names=names,
+            search="私聊昵称",
+        )
+        self.assertEqual([s["umo"] for s in hit_name["subscriptions"]], [PRIVATE_UMO])
+        private = hit_name["subscriptions"][0]
+        self.assertIsNone(private["display_name"])
+        self.assertEqual(private["session_name"], "私聊昵称")
+        self.assertEqual(private["session_name_source"], "sender")
+        self.assertEqual(private["session_members"], ["私聊昵称"])
+        self.assertEqual(private["session_member_count"], 1)
+        self.assertEqual(hit_name["items"][0]["session_name"], "私聊昵称")
+
+        hit_member = insights.overview_subscriptions(
+            self.plugin.db,
+            self.plugin.registry,
+            self.plugin.prefs,
+            session_names=names,
+            search="李四",
+        )
+        self.assertEqual([s["umo"] for s in hit_member["subscriptions"]], [GROUP_UMO])
+
+    async def test_subscriptions_list_survives_astrbot_db_failure(self):
+        sub = self._add_subscription(GROUP_UMO, display_name=None)
+        self._add_item(sub, {"topics": ["公告"], "detail": False})
+
+        class BrokenDB:
+            async def get_umo_senders(self, search="", limit=50, sender_ids=None, offset=0):
+                raise RuntimeError("db down")
+
+        self.context.db = BrokenDB()
+        web_api.request.query = {}
+        resp = await self.plugin._web_subscriptions_list()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        sub_payload = payload["subscriptions"][0]
+        self.assertEqual(sub_payload["session_name"], "")
+        self.assertEqual(sub_payload["session_name_source"], "")
+        self.assertEqual(sub_payload["session_members"], [])
+        self.assertEqual(sub_payload["session_member_count"], 0)
+
+        # get_db 本身抛异常同样退化为空名称
+        def broken_get_db():
+            raise RuntimeError("no db")
+
+        self.context.get_db = broken_get_db
+        resp = await self.plugin._web_subscriptions_list()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["subscriptions"][0]["session_name"], "")
+
+    async def test_subscriptions_list_session_names_timeout_and_legacy_column(self):
+        import asyncio
+
+        from astrbot_plugin_push_hub.webapi import subscriptions as web_subscriptions
+
+        sub = self._add_subscription(GROUP_UMO, display_name=None)
+        self._add_item(sub, {"topics": ["公告"], "detail": False})
+
+        # AstrBot 数据库响应超时：按无名称退化，接口仍 200
+        class SlowDB:
+            async def get_umo_senders(self, search="", limit=50, sender_ids=None, offset=0):
+                await asyncio.sleep(1.0)
+                return []
+
+        self.context.db = SlowDB()
+        web_api.request.query = {}
+        with mock.patch.object(web_subscriptions, "_SESSION_NAMES_TIMEOUT", 0.05):
+            resp = await self.plugin._web_subscriptions_list()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["subscriptions"][0]["session_name"], "")
+
+        # 旧库无 group_name 列：回退旧列查询，接口仍 200，成员昵称仍可用
+        class EmptyDB:
+            async def get_umo_senders(self, search="", limit=50, sender_ids=None, offset=0):
+                return []
+
+        self.context.db = EmptyDB()
+        with self.plugin.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO seen_sessions (umo, label, kind) VALUES (?, ?, ?)",
+                (GROUP_UMO, "张三", "group"),
+            )
+        real_query = self.plugin.db.query
+
+        def legacy_query(sql, args=()):
+            if "group_name" in sql:
+                raise RuntimeError("no such column: group_name")
+            return real_query(sql, args)
+
+        with mock.patch.object(self.plugin.db, "query", side_effect=legacy_query):
+            resp = await self.plugin._web_subscriptions_list()
+        self.assertEqual(resp.status_code, 200)
+        sub_payload = self._json(resp)["subscriptions"][0]
+        self.assertEqual(sub_payload["session_name"], "")
+        self.assertEqual(sub_payload["session_members"], ["张三"])
+
+    async def test_private_name_from_lark_client(self):
+        import astrbot_plugin_push_hub.hub.lark_user as lark_user
+
+        sub = self._add_subscription(PRIVATE_UMO, display_name=None)
+        self._add_item(sub, {"topics": ["日报"], "detail": False})
+
+        class Sender:
+            def __init__(self, umo, sender_id, sender_name=""):
+                self.umo = umo
+                self.sender_id = sender_id
+                self.sender_name = sender_name
+
+        class FakeDB:
+            async def get_umo_senders(self, search="", limit=50, sender_ids=None, offset=0):
+                return [(Sender(PRIVATE_UMO, "u1", "ou_1"), None)]
+
+        self.context.db = FakeDB()
+        web_api.request.query = {}
+        lark_user._CACHE.clear()
+
+        # 发送者名只是 ID 片段 → 过滤后走飞书补查
+        with (
+            mock.patch.object(lark_user, "_iter_lark_clients", return_value=[object()]),
+            mock.patch.object(lark_user, "_fetch_user_name", return_value="蘑菇屯"),
+        ):
+            payload = self._json(await self.plugin._web_subscriptions_list())
+        sub_payload = payload["subscriptions"][0]
+        self.assertEqual(sub_payload["session_name"], "蘑菇屯")
+        self.assertEqual(sub_payload["session_name_source"], "feishu")
+        self.assertEqual(sub_payload["session_members"], [])
+
+        # 查询失败 / 无权限：名称保持为空，前端回退 UMO，接口仍 200
+        lark_user._CACHE.clear()
+        with (
+            mock.patch.object(lark_user, "_iter_lark_clients", return_value=[object()]),
+            mock.patch.object(
+                lark_user, "_fetch_user_name", side_effect=RuntimeError("no permission")
+            ),
+        ):
+            resp = await self.plugin._web_subscriptions_list()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["subscriptions"][0]["session_name"], "")
+
+        # 无飞书客户端时不做查询
+        lark_user._CACHE.clear()
+        with mock.patch.object(lark_user, "_iter_lark_clients", return_value=[]):
+            payload = self._json(await self.plugin._web_subscriptions_list())
+        self.assertEqual(payload["subscriptions"][0]["session_name"], "")
+        lark_user._CACHE.clear()
+
+    async def test_touch_seen_session_records_group_name(self):
+        class FakeGroup:
+            name = "研发群文字"
+
+        class FakeMessageObj:
+            group = FakeGroup()
+
+        class FakeEvent:
+            unified_msg_origin = GROUP_UMO
+            message_obj = FakeMessageObj()
+
+            def get_sender_name(self):
+                return "张三"
+
+        self.plugin._touch_seen_session(FakeEvent())
+        rows = self.plugin.db.query(
+            "SELECT label, kind, group_name FROM seen_sessions WHERE umo = ?",
+            (GROUP_UMO,),
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["label"], "张三")
+        self.assertEqual(rows[0]["kind"], "group")
+        self.assertEqual(rows[0]["group_name"], "研发群文字")
+
+        # 取不到群名时保留已有 group_name，不覆盖为空
+        class FakeEventNoGroup:
+            unified_msg_origin = GROUP_UMO
+            message_obj = None
+
+            def get_sender_name(self):
+                return "李四"
+
+        self.plugin._touch_seen_session(FakeEventNoGroup())
+        rows = self.plugin.db.query(
+            "SELECT label, group_name FROM seen_sessions WHERE umo = ?",
+            (GROUP_UMO,),
+        )
+        self.assertEqual(rows[0]["label"], "李四")
+        self.assertEqual(rows[0]["group_name"], "研发群文字")
+
     async def test_subscriptions_list_cancelled_and_empty_subjects(self):
         sub_mixed = self._add_subscription(GROUP_UMO, display_name="混合群")
         active_item = self._add_item(sub_mixed, {"topics": ["公告"], "detail": False})
@@ -759,6 +1065,192 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         audit_row = self.plugin.db.query("SELECT * FROM audit_log ORDER BY id DESC")[0]
         self.assertEqual(audit_row["action"], "subscription_resume")
         self.assertEqual(audit_row["target"], f"sub:{sub.id}")
+
+    async def test_manage_rename_subscription_and_list_session_name(self):
+        web_api.request.username = "operator"
+        sub = self._add_subscription(PRIVATE_UMO, display_name=None)
+        self._add_item(sub, {"topics": ["日报"], "detail": False})
+
+        web_api.request.query = {}
+        before = self._json(await self.plugin._web_subscriptions_list())
+        sub_before = before["subscriptions"][0]
+        self.assertIsNone(sub_before["display_name"])
+        self.assertEqual(sub_before["session_name"], "")
+        self.assertEqual(sub_before["session_name_source"], "")
+
+        audit_before = len(self.plugin.db.query("SELECT * FROM audit_log"))
+        web_api.request._json_payload = {
+            "action": "rename_subscription",
+            "subscription_id": sub.id,
+            "display_name": "  蘑菇屯小助手  ",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            self._json(resp),
+            {
+                "ok": True,
+                "action": "rename_subscription",
+                "subscription_id": sub.id,
+                "display_name": "蘑菇屯小助手",
+            },
+        )
+        self.assertEqual(
+            self.plugin.service.get_subscription(sub.id).display_name, "蘑菇屯小助手"
+        )
+        audit_rows = self.plugin.db.query("SELECT * FROM audit_log ORDER BY id DESC")
+        self.assertEqual(len(audit_rows), audit_before + 1)
+        audit_row = audit_rows[0]
+        self.assertEqual(audit_row["action"], "subscription_rename")
+        self.assertEqual(audit_row["target"], f"sub:{sub.id}")
+        self.assertEqual(audit_row["actor_id"], "operator")
+        self.assertEqual(audit_row["actor_umo"], PRIVATE_UMO)
+        self.assertEqual(
+            json.loads(audit_row["detail_json"]),
+            {
+                "subscription_id": sub.id,
+                "before": {"display_name": None},
+                "after": {"display_name": "蘑菇屯小助手"},
+            },
+        )
+
+        # 备注写入 display_name 后，列表的 display_name / session_name / source 随之变化
+        after = self._json(await self.plugin._web_subscriptions_list())
+        sub_after = after["subscriptions"][0]
+        self.assertEqual(sub_after["display_name"], "蘑菇屯小助手")
+        self.assertEqual(sub_after["session_name"], "蘑菇屯小助手")
+        self.assertEqual(sub_after["session_name_source"], "display")
+        self.assertEqual(after["items"][0]["display_name"], "蘑菇屯小助手")
+        self.assertEqual(after["items"][0]["session_name"], "蘑菇屯小助手")
+
+        # 清除备注（空白串 → 写 NULL），会话名回退为自动解析结果（此处为空）
+        web_api.request._json_payload = {
+            "action": "rename_subscription",
+            "subscription_id": sub.id,
+            "display_name": "   ",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            self._json(resp),
+            {
+                "ok": True,
+                "action": "rename_subscription",
+                "subscription_id": sub.id,
+                "display_name": None,
+            },
+        )
+        self.assertIsNone(self.plugin.service.get_subscription(sub.id).display_name)
+        cleared = self._json(await self.plugin._web_subscriptions_list())
+        sub_cleared = cleared["subscriptions"][0]
+        self.assertIsNone(sub_cleared["display_name"])
+        self.assertEqual(sub_cleared["session_name"], "")
+        self.assertEqual(sub_cleared["session_name_source"], "")
+        clear_audit = self.plugin.db.query(
+            "SELECT * FROM audit_log ORDER BY id DESC LIMIT 1"
+        )[0]
+        self.assertEqual(clear_audit["action"], "subscription_rename")
+        self.assertEqual(
+            json.loads(clear_audit["detail_json"])["after"], {"display_name": None}
+        )
+
+    async def test_manage_rename_subscription_errors_and_boundaries(self):
+        web_api.request.username = "operator"
+        sub = self._add_subscription(GROUP_UMO, display_name="原备注")
+        audit_before = len(self.plugin.db.query("SELECT * FROM audit_log"))
+
+        for payload, expected in (
+            ({"action": "rename_subscription"}, "无效的 subscription_id"),
+            (
+                {"action": "rename_subscription", "subscription_id": "1"},
+                "无效的 subscription_id",
+            ),
+            (
+                {"action": "rename_subscription", "subscription_id": True},
+                "无效的 subscription_id",
+            ),
+            (
+                {
+                    "action": "rename_subscription",
+                    "subscription_id": sub.id,
+                    "display_name": 123,
+                },
+                "备注必须为文本",
+            ),
+            (
+                {
+                    "action": "rename_subscription",
+                    "subscription_id": sub.id,
+                    "display_name": ["x"],
+                },
+                "备注必须为文本",
+            ),
+            (
+                {
+                    "action": "rename_subscription",
+                    "subscription_id": sub.id,
+                    "display_name": "备" * 41,
+                },
+                "备注长度不能超过 40 个字",
+            ),
+            (
+                {
+                    "action": "rename_subscription",
+                    "subscription_id": sub.id,
+                    "display_name": "  " + "备" * 41 + "  ",
+                },
+                "备注长度不能超过 40 个字",
+            ),
+        ):
+            web_api.request._json_payload = payload
+            resp = await self.plugin._web_subscriptions_manage()
+            self.assertEqual(resp.status_code, 400, payload)
+            self.assertEqual(self._json(resp)["error"], expected)
+
+        # 主体不存在 → 404
+        web_api.request._json_payload = {
+            "action": "rename_subscription",
+            "subscription_id": 999999,
+            "display_name": "新备注",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(self._json(resp)["error"], "订阅主体不存在: 999999")
+        # 校验失败 / 主体不存在不写库、不写审计
+        self.assertEqual(
+            self.plugin.service.get_subscription(sub.id).display_name, "原备注"
+        )
+        self.assertEqual(len(self.plugin.db.query("SELECT * FROM audit_log")), audit_before)
+
+        # 边界：40 个字允许
+        web_api.request._json_payload = {
+            "action": "rename_subscription",
+            "subscription_id": sub.id,
+            "display_name": "备" * 40,
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["display_name"], "备" * 40)
+
+        # 控制字符被剔除，再裁剪首尾空白
+        web_api.request._json_payload = {
+            "action": "rename_subscription",
+            "subscription_id": sub.id,
+            "display_name": "  研\n发\x00群  ",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["display_name"], "研发群")
+
+        # 缺省 display_name 视为空串（清除备注）
+        web_api.request._json_payload = {
+            "action": "rename_subscription",
+            "subscription_id": sub.id,
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(self._json(resp)["display_name"])
+        self.assertIsNone(self.plugin.service.get_subscription(sub.id).display_name)
 
     async def test_manage_batch_pause_resume_and_time(self):
         web_api.request.username = "operator"
@@ -1414,7 +1906,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         )[0]
         self.assertEqual(row["enabled"], 0)
 
-        # 缺省 params 用默认值（与默认参数无冲突）
+        # 缺省 params 保留原参数（与 frequency / time_hhmm 缺省语义一致）
         web_api.request._json_payload = {
             "action": "update_item",
             "item_id": item.id,
@@ -1424,11 +1916,9 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         resp = await self.plugin._web_subscriptions_manage()
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
-        self.assertEqual(
-            payload["item"]["params"], {"topics": ["公告", "日报"], "detail": True}
-        )
+        self.assertEqual(payload["item"]["params"], {"topics": ["日报"], "detail": False})
         self.assertEqual(payload["item"]["time_hhmm"], "07:00")
-        # params 显式为 None 同样回退默认值
+        # params 显式为 None 同样保留原参数
         web_api.request._json_payload = {
             "action": "update_item",
             "item_id": item.id,
@@ -1439,9 +1929,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         resp = await self.plugin._web_subscriptions_manage()
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
-        self.assertEqual(
-            payload["item"]["params"], {"topics": ["公告", "日报"], "detail": True}
-        )
+        self.assertEqual(payload["item"]["params"], {"topics": ["日报"], "detail": False})
         self.assertEqual(payload["item"]["time_hhmm"], "07:05")
 
     async def test_manage_update_item_validation_errors(self):
@@ -1709,9 +2197,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         new_audits = self.plugin.db.query("SELECT * FROM audit_log ORDER BY id")[
             audit_before:
         ]
-        self.assertEqual(
-            [entry["action"] for entry in new_audits], ["subscription_update"]
-        )
+        self.assertEqual([entry["action"] for entry in new_audits], ["subscription_update"])
         self.assertEqual(new_audits[0]["target"], f"item:{item.id}")
 
     async def test_manage_update_item_single_item_and_rejects_conflict(self):
@@ -1780,12 +2266,8 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
             "SELECT * FROM subscription_items WHERE id = ?", (item.id,)
         )[0]
         self.assertEqual(json.loads(row["params_json"])["province"], ["江苏", "浙江"])
-        self.assertEqual(
-            json.loads(row["params_json"])["kind"], ["regular", "official"]
-        )
-        self.assertEqual(
-            len(self.plugin.db.query("SELECT * FROM audit_log")), audit_before
-        )
+        self.assertEqual(json.loads(row["params_json"])["kind"], ["regular", "official"])
+        self.assertEqual(len(self.plugin.db.query("SELECT * FROM audit_log")), audit_before)
 
     async def test_manage_update_item_does_not_consume_item_limit(self):
         web_api.request.username = "admin"
@@ -1862,9 +2344,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
             (sub.id,),
         )
         self.assertEqual(len(rows), 1)
-        self.assertEqual(
-            len(self.plugin.db.query("SELECT * FROM audit_log")), audit_before
-        )
+        self.assertEqual(len(self.plugin.db.query("SELECT * FROM audit_log")), audit_before)
 
         # 仅调价公告：钩子强制事件触发，多省原样保存为单条订阅项
         web_api.request._json_payload = {
@@ -1889,9 +2369,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
         saved_row = rows[0]
         self.assertEqual(json.loads(saved_row["params_json"])["kind"], ["official"])
-        self.assertEqual(
-            json.loads(saved_row["params_json"])["province"], ["江苏", "浙江"]
-        )
+        self.assertEqual(json.loads(saved_row["params_json"])["province"], ["江苏", "浙江"])
         self.assertEqual(saved_row["frequency"], "event")
 
     async def test_manage_update_item_paused_item_stays_disabled(self):
@@ -1957,6 +2435,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
             (sub.id,),
         )
         self.assertEqual(len(rows), 1)
+
     # ---------------- 2d. subscriptions/manage：purge_items ----------------
 
     async def test_manage_purge_items_and_audit(self):
@@ -2439,40 +2918,139 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         )
         plain_id = self._add_log(item.id, content_text="纯文字")
 
-        web_api.request.query = {}
-        payload = self._json(await self.plugin._web_delivery_logs())
-        by_id = {log["id"]: log for log in payload["logs"]}
-
         expected_png = "data:image/png;base64," + base64.b64encode(small_bytes).decode(
             "ascii"
         )
-        png_entry = by_id[png_id]
-        self.assertEqual(png_entry["content_image"], expected_png)
-        self.assertTrue(png_entry["has_image"])
-        self.assertEqual(png_entry["content_text"], "带图")
+
+        # 默认列表不再内联图片快照：content_image 为空串，has_image 保留
+        web_api.request.query = {}
+        payload = self._json(await self.plugin._web_delivery_logs())
+        by_id = {log["id"]: log for log in payload["logs"]}
         for entry in payload["logs"]:
+            self.assertEqual(entry["content_image"], "")
             self.assertNotIn("content_image_path", entry)
             self.assertNotIn(png_path, json.dumps(entry, ensure_ascii=False))
+        self.assertTrue(by_id[png_id]["has_image"])
+        self.assertTrue(by_id[jpg_id]["has_image"])
+        self.assertTrue(by_id[txt_id]["has_image"])
+        self.assertTrue(by_id[big_id]["has_image"])
+        self.assertTrue(by_id[missing_id]["has_image"])
+        self.assertFalse(by_id[plain_id]["has_image"])
 
-        jpg_entry = by_id[jpg_id]
-        self.assertTrue(jpg_entry["content_image"].startswith("data:image/jpeg;base64,"))
-        self.assertTrue(jpg_entry["has_image"])
-        self.assertEqual(jpg_entry["content_preview"], "🖼 图片消息")
+        # include_image=1 / true 保持旧的内联行为
+        for flag in ("1", "true"):
+            web_api.request.query = {"include_image": flag}
+            payload = self._json(await self.plugin._web_delivery_logs())
+            by_id = {log["id"]: log for log in payload["logs"]}
+            png_entry = by_id[png_id]
+            self.assertEqual(png_entry["content_image"], expected_png)
+            self.assertTrue(png_entry["has_image"])
+            self.assertEqual(png_entry["content_text"], "带图")
+            for entry in payload["logs"]:
+                self.assertNotIn("content_image_path", entry)
+                self.assertNotIn(png_path, json.dumps(entry, ensure_ascii=False))
 
-        txt_entry = by_id[txt_id]
-        self.assertTrue(txt_entry["content_image"].startswith("data:image/png;base64,"))
+            jpg_entry = by_id[jpg_id]
+            self.assertTrue(
+                jpg_entry["content_image"].startswith("data:image/jpeg;base64,")
+            )
+            self.assertTrue(jpg_entry["has_image"])
+            self.assertEqual(jpg_entry["content_preview"], "🖼 图片消息")
 
-        big_entry = by_id[big_id]
-        self.assertEqual(big_entry["content_image"], "")
-        self.assertTrue(big_entry["has_image"])
+            txt_entry = by_id[txt_id]
+            self.assertTrue(txt_entry["content_image"].startswith("data:image/png;base64,"))
 
-        missing_entry = by_id[missing_id]
-        self.assertEqual(missing_entry["content_image"], "")
-        self.assertTrue(missing_entry["has_image"])
+            big_entry = by_id[big_id]
+            self.assertEqual(big_entry["content_image"], "")
+            self.assertTrue(big_entry["has_image"])
 
-        plain_entry = by_id[plain_id]
-        self.assertEqual(plain_entry["content_image"], "")
-        self.assertFalse(plain_entry["has_image"])
+            missing_entry = by_id[missing_id]
+            self.assertEqual(missing_entry["content_image"], "")
+            self.assertTrue(missing_entry["has_image"])
+
+            plain_entry = by_id[plain_id]
+            self.assertEqual(plain_entry["content_image"], "")
+            self.assertFalse(plain_entry["has_image"])
+
+    async def test_delivery_log_image_endpoint(self):
+        small_bytes = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+        png_path = os.path.join(self.tmp.name, "single.png")
+        jpg_path = os.path.join(self.tmp.name, "single.jpg")
+        big_path = os.path.join(self.tmp.name, "single_big.png")
+        with open(png_path, "wb") as fp:
+            fp.write(small_bytes)
+        with open(jpg_path, "wb") as fp:
+            fp.write(small_bytes)
+        with open(big_path, "wb") as fp:
+            fp.write(b"x" * (512 * 1024 + 1))
+        expected_png = "data:image/png;base64," + base64.b64encode(small_bytes).decode(
+            "ascii"
+        )
+
+        sub = self._add_subscription(GROUP_UMO)
+        item = self._add_item(sub, {"topics": ["公告"], "detail": False})
+        png_id = self._add_log(item.id, content_text="带图", content_image_path=png_path)
+        jpg_id = self._add_log(item.id, content_image_path=jpg_path)
+        big_id = self._add_log(item.id, content_image_path=big_path)
+        missing_id = self._add_log(
+            item.id, content_image_path=os.path.join(self.tmp.name, "nope.png")
+        )
+        plain_id = self._add_log(item.id, content_text="纯文字")
+        self.plugin.db.execute(
+            "INSERT INTO content_cache "
+            "(content_key, provider_id, payload_json, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                "ck-img-cache",
+                "demo",
+                json.dumps({"image_path": png_path}),
+                "2026-12-17T08:00:00",
+                "2026-12-17T23:59:59",
+            ),
+        )
+        cached_id = self._add_log(
+            item.id, content_key="ck-img-cache", scheduled_date="2026-12-16"
+        )
+
+        # 成功返回 data URI（含 content_cache 回退）
+        web_api.request.query = {"id": str(png_id)}
+        resp = await self.plugin._web_delivery_log_image()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertEqual(
+            payload,
+            {"ok": True, "id": png_id, "content_image": expected_png},
+        )
+        web_api.request.query = {"log_id": str(jpg_id)}
+        payload = self._json(await self.plugin._web_delivery_log_image())
+        self.assertEqual(payload["id"], jpg_id)
+        self.assertTrue(payload["content_image"].startswith("data:image/jpeg;base64,"))
+        web_api.request.query = {"id": str(cached_id)}
+        payload = self._json(await self.plugin._web_delivery_log_image())
+        self.assertEqual(payload["id"], cached_id)
+        self.assertEqual(payload["content_image"], expected_png)
+
+        # 图片缺失 / 超限 / 无图片字段：仍 200，content_image 为空串
+        for log_id in (big_id, missing_id, plain_id):
+            web_api.request.query = {"id": str(log_id)}
+            resp = await self.plugin._web_delivery_log_image()
+            self.assertEqual(resp.status_code, 200, log_id)
+            payload = self._json(resp)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["id"], log_id)
+            self.assertEqual(payload["content_image"], "")
+
+        # 记录不存在 → 404
+        web_api.request.query = {"id": "999999"}
+        resp = await self.plugin._web_delivery_log_image()
+        self.assertEqual(resp.status_code, 404)
+
+        # 参数非法 → 400
+        for query in ({}, {"id": ""}, {"id": "abc"}, {"id": "-1"}, {"id": "1.5"}):
+            web_api.request.query = query
+            resp = await self.plugin._web_delivery_log_image()
+            self.assertEqual(resp.status_code, 400, query)
+            self.assertIn("缺少有效的日志 id", self._json(resp)["error"])
 
     # ---------------- 4. delivery/retry ----------------
 
@@ -2604,7 +3182,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["status"], "failed")
         self.assertIsNone(row["next_retry_at"])
 
-        # 订阅项已不存在
+        # 订阅项已不存在：前置校验在 claim 之前执行，不消耗 attempt
         orphan_id = self._add_log(
             424242,
             provider_id="demo",
@@ -2622,7 +3200,47 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(payload["sent"])
         self.assertEqual(payload["status"], "failed")
         self.assertEqual(payload["error"], "订阅项已不存在")
-        self.assertEqual(payload["attempts"], 2)
+        self.assertEqual(payload["attempts"], 1)
+        orphan_row = self.plugin.db.query(
+            "SELECT * FROM delivery_log WHERE id = ?", (orphan_id,)
+        )[0]
+        self.assertEqual(orphan_row["status"], "failed")
+        self.assertEqual(orphan_row["attempts"], 1)
+        self.assertEqual(orphan_row["error"], "旧错误")
+
+        # 前置校验失败不改写投递行：订阅主体已暂停 → 拒绝且保留原 next_retry_at / attempts
+        paused_sub = self._add_subscription(
+            "lark:GroupMessage:oc_paused_retry", status="paused"
+        )
+        paused_item = self._add_item(
+            paused_sub, {"topics": ["公告"], "detail": False}, time_hhmm="09:00"
+        )
+        paused_log = self._add_log(
+            paused_item.id,
+            provider_id="demo",
+            target_identity="lark:GroupMessage:oc_paused_retry",
+            content_key=f"paused:{today}",
+            scheduled_date=today,
+            status="failed",
+            attempts=1,
+            next_retry_at=f"{today}T09:05:00",
+            error="旧错误",
+        )
+        web_api.request._json_payload = {"id": paused_log}
+        resp = await self.plugin._web_delivery_retry()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertFalse(payload["sent"])
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(payload["error"], "订阅已暂停")
+        self.assertEqual(payload["attempts"], 1)
+        paused_row = self.plugin.db.query(
+            "SELECT * FROM delivery_log WHERE id = ?", (paused_log,)
+        )[0]
+        self.assertEqual(paused_row["status"], "failed")
+        self.assertEqual(paused_row["attempts"], 1)
+        self.assertEqual(paused_row["next_retry_at"], f"{today}T09:05:00")
+        self.assertEqual(paused_row["error"], "旧错误")
 
         # 内容源不存在
         ghost_item = self._add_item(sub, {}, provider_id="ghost")

@@ -2,9 +2,13 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from astrbot.api import web as web_api
 from astrbot.api.star import Context
+from astrbot_plugin_push_hub.hub import engine_install
+from astrbot_plugin_push_hub.hub.models import SubscriptionItem
+from astrbot_plugin_push_hub.hub.subscription import normalize_params
 from astrbot_plugin_push_hub.main import PLUGIN_NAME, PushHubPlugin
 
 
@@ -42,6 +46,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             "providers/test-send",
             "sessions/list",
             "delivery/logs",
+            "delivery/log-image",
             "delivery/retry",
             "stats/overview",
             "poster-engine/status",
@@ -61,7 +66,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
         self.assertTrue(payload["ok"])
-        self.assertEqual(len(payload["fields"]), 18)
+        self.assertEqual(len(payload["fields"]), 19)
         field_names = [f["name"] for f in payload["fields"]]
         self.assertNotIn("admin_umos", field_names)
         for name in (
@@ -70,6 +75,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             "image_aspect_ratio",
             "image_timeout",
             "window_force_enable",
+            "retention_days",
         ):
             self.assertIn(name, field_names)
         self.assertEqual(payload["values"]["ui_mode"], "auto")
@@ -77,6 +83,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["values"]["image_enable"])
         self.assertTrue(payload["values"]["window_force_enable"])
         self.assertEqual(payload["values"]["image_timeout"], 120)
+        self.assertEqual(payload["values"]["retention_days"], 90)
 
     async def test_settings_save_and_audit(self):
         web_api.request.username = "tester"
@@ -363,6 +370,257 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         rows = self.plugin.db.query("SELECT * FROM audit_log ORDER BY id DESC")
         self.assertEqual(rows[0]["action"], "provider_toggle")
 
+    def _add_subscription_and_item(
+        self,
+        raw_params,
+        *,
+        provider_id="demo",
+        frequency="daily",
+        weekdays=None,
+        time_hhmm="08:00",
+    ):
+        sub = self.plugin.service.ensure_subscription(
+            umo="lark:GroupMessage:oc_1", created_by="u1"
+        )
+        provider = self.plugin.registry.get(provider_id)
+        params, params_key = normalize_params(provider, raw_params)
+        item = SubscriptionItem(
+            provider_id=provider_id,
+            params=params,
+            params_key=params_key,
+            frequency=frequency,
+            weekdays=list(weekdays or []),
+            time_hhmm=time_hhmm,
+            visibility="group",
+        )
+        return sub, self.plugin.service.create_item(sub, item)
+
+    async def test_manage_update_item_missing_params_keeps_existing(self):
+        _sub, item = self._add_subscription_and_item({"topics": ["日报"], "detail": False})
+        web_api.request._json_payload = {
+            "action": "update_item",
+            "item_id": item.id,
+            "time_hhmm": "09:15",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertEqual(payload["item"]["params"], {"topics": ["日报"], "detail": False})
+        self.assertEqual(payload["item"]["time_hhmm"], "09:15")
+        self.assertEqual(payload["item"]["frequency"], "daily")
+
+        # params 显式为 None 同样保留原参数
+        web_api.request._json_payload = {
+            "action": "update_item",
+            "item_id": item.id,
+            "params": None,
+            "frequency": "weekly",
+            "weekdays": [2, 4],
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertEqual(payload["item"]["params"], {"topics": ["日报"], "detail": False})
+        self.assertEqual(payload["item"]["frequency"], "weekly")
+        self.assertEqual(payload["item"]["weekdays"], [2, 4])
+
+    async def test_manage_update_item_multi_variant_stored_as_base_params(self):
+        _sub, item = self._add_subscription_and_item(
+            {"kind": "regular", "province": "江苏"},
+            provider_id="oil_price",
+            frequency="daily",
+            time_hhmm="08:30",
+        )
+        web_api.request._json_payload = {
+            "action": "update_item",
+            "item_id": item.id,
+            "params": {
+                "kind": ["regular", "official"],
+                "province": ["江苏", "浙江"],
+            },
+            "frequency": "weekly",
+            "weekdays": [1, 3],
+            "time_hhmm": "8:30",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertEqual(payload["item"]["params"]["kind"], ["regular", "official"])
+        self.assertEqual(payload["item"]["params"]["province"], ["江苏", "浙江"])
+        self.assertEqual(payload["item"]["frequency"], "weekly")
+        self.assertEqual(payload["item"]["weekdays"], [1, 3])
+        self.assertEqual(payload["item"]["time_hhmm"], "08:30")
+        rows = self.plugin.db.query(
+            "SELECT * FROM subscription_items WHERE provider_id = 'oil_price' "
+            "AND cancelled_at IS NULL"
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["frequency"], "weekly")
+        self.assertEqual(json.loads(rows[0]["weekdays_json"]), [1, 3])
+
+        # 仅月度变体（调度期映射为 daily）时落库仍保留用户选择的频率，与 flow 一致
+        web_api.request._json_payload = {
+            "action": "update_item",
+            "item_id": item.id,
+            "params": {"kind": "monthly", "province": "江苏"},
+            "frequency": "weekly",
+            "weekdays": [5],
+            "time_hhmm": "08:30",
+        }
+        resp = await self.plugin._web_subscriptions_manage()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertEqual(payload["item"]["frequency"], "weekly")
+        self.assertEqual(payload["item"]["weekdays"], [5])
+
+    async def test_delivery_logs_api(self):
+        _sub, item = self._add_subscription_and_item({"topics": ["日报"], "detail": False})
+        with self.plugin.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO delivery_log (item_id, provider_id, target_identity, "
+                "content_key, scheduled_date, status, attempts, error) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item.id,
+                    "demo",
+                    "lark:GroupMessage:oc_1",
+                    "delivery-logs-key",
+                    "2026-12-20",
+                    "failed",
+                    1,
+                    "boom",
+                ),
+            )
+        web_api.request.query = {"status": "failed"}
+        resp = await self.plugin._web_delivery_logs()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["summary"]["failed"], 1)
+        self.assertEqual(payload["logs"][0]["status"], "failed")
+        self.assertEqual(payload["logs"][0]["provider_name"], "测试订阅源")
+        self.assertEqual(payload["logs"][0]["error"], "boom")
+
+        web_api.request.query = {"status": "bad"}
+        self.assertEqual((await self.plugin._web_delivery_logs()).status_code, 400)
+        web_api.request.query = {"date_from": "2026/12/20"}
+        self.assertEqual((await self.plugin._web_delivery_logs()).status_code, 400)
+        web_api.request.query = {}
+
+    async def test_delivery_retry_api(self):
+        web_api.request._json_payload = {}
+        self.assertEqual((await self.plugin._web_delivery_retry()).status_code, 400)
+        web_api.request._json_payload = {"id": "abc"}
+        self.assertEqual((await self.plugin._web_delivery_retry()).status_code, 400)
+        web_api.request._json_payload = {"id": 999999}
+        self.assertEqual((await self.plugin._web_delivery_retry()).status_code, 404)
+
+        _sub, item = self._add_subscription_and_item({"topics": ["日报"], "detail": False})
+        with self.plugin.db.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO delivery_log (item_id, provider_id, target_identity, "
+                "content_key, scheduled_date, status, attempts, error) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item.id,
+                    "demo",
+                    "lark:GroupMessage:oc_1",
+                    "delivery-retry-key",
+                    "2026-12-20",
+                    "failed",
+                    1,
+                    "boom",
+                ),
+            )
+            log_id = int(cur.lastrowid)
+
+        async def fake_retry(_log_id):
+            return {
+                "ok": True,
+                "sent": True,
+                "status": "sent",
+                "attempts": 2,
+                "error": "",
+            }
+
+        web_api.request.username = "tester"
+        web_api.request._json_payload = {"id": log_id}
+        with mock.patch.object(self.plugin.scheduler, "retry_log", new=fake_retry):
+            resp = await self.plugin._web_delivery_retry()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["sent"])
+        self.assertEqual(payload["id"], log_id)
+        self.assertEqual(payload["attempts"], 2)
+        rows = self.plugin.db.query("SELECT * FROM audit_log ORDER BY id DESC")
+        self.assertEqual(rows[0]["action"], "delivery_retry")
+        self.assertEqual(rows[0]["target"], f"log:{log_id}")
+
+        async def reject_retry(_log_id):
+            return {
+                "ok": False,
+                "sent": False,
+                "status": "sent",
+                "attempts": 2,
+                "error": "仅失败的投递记录可重试",
+                "code": 400,
+            }
+
+        with mock.patch.object(self.plugin.scheduler, "retry_log", new=reject_retry):
+            resp = await self.plugin._web_delivery_retry()
+        self.assertEqual(resp.status_code, 400)
+
+        async def broken_retry(_log_id):
+            raise RuntimeError("retry boom")
+
+        with mock.patch.object(self.plugin.scheduler, "retry_log", new=broken_retry):
+            resp = await self.plugin._web_delivery_retry()
+        self.assertEqual(resp.status_code, 500)
+        web_api.request._json_payload = None
+
+    async def test_poster_engine_api_install_and_remove(self):
+        web_api.request._json_payload = {"mirror": "official"}
+        with (
+            mock.patch.object(engine_install, "is_installing", return_value=False),
+            mock.patch.object(
+                engine_install, "start_install", return_value=True
+            ) as start_mock,
+        ):
+            resp = await self.plugin._web_poster_engine_install()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(self._json(resp)["started"])
+        start_mock.assert_called_once_with(self.plugin.data_dir, mirror="official")
+
+        with mock.patch.object(engine_install, "is_installing", return_value=True):
+            resp = await self.plugin._web_poster_engine_install()
+        self.assertEqual(resp.status_code, 409)
+
+        fake = {"ok": True, "removed": ["vendor"], "errors": [], "freed_mb": 0.0}
+        with (
+            mock.patch.object(engine_install, "is_installing", return_value=False),
+            mock.patch.object(
+                engine_install, "uninstall_engine_files", return_value=fake
+            ) as uninstall_mock,
+        ):
+            resp = await self.plugin._web_poster_engine_remove()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["removed"], ["vendor"])
+        uninstall_mock.assert_called_once_with(self.plugin.data_dir)
+
+        with (
+            mock.patch.object(engine_install, "is_installing", return_value=False),
+            mock.patch.object(
+                engine_install,
+                "uninstall_engine_files",
+                return_value={"ok": False, "removed": [], "errors": ["boom"]},
+            ),
+        ):
+            resp = await self.plugin._web_poster_engine_remove()
+        self.assertEqual(resp.status_code, 500)
+        web_api.request._json_payload = None
+
     async def test_poster_preview_api_returns_data_uri(self):
         import base64
         from unittest import mock
@@ -373,7 +631,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             fh.write(png_bytes)
         web_api.request.query = {"style": "红色促销"}
         with mock.patch(
-            "astrbot_plugin_push_hub.main._poster_preview_path",
+            "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path",
             return_value=preview_path,
         ) as path_mock:
             resp = await self.plugin._web_oil_price_poster_preview()
@@ -393,7 +651,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         missing_path = os.path.join(self.tmp.name, "not_created_yet.png")
         web_api.request.query = {"style": "晴空卡通"}
         with mock.patch(
-            "astrbot_plugin_push_hub.main._poster_preview_path",
+            "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path",
             return_value=missing_path,
         ) as path_mock:
             resp = await self.plugin._web_oil_price_poster_preview()
@@ -407,7 +665,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         # 未知自定义风格解析为 red_promo，但预览文件仍不存在时只返回 ok=False 不抛错
         web_api.request.query = {"style": "自定义赛博风格"}
         with mock.patch(
-            "astrbot_plugin_push_hub.main._poster_preview_path",
+            "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path",
             return_value=missing_path,
         ):
             resp = await self.plugin._web_oil_price_poster_preview()
@@ -417,9 +675,17 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         from unittest import mock
 
         with mock.patch(
-            "astrbot_plugin_push_hub.main._poster_preview_path"
+            "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path"
         ) as path_mock:
-            for bad in ("", "   ", "x" * 65, "../../etc/passwd", "a/b", "a\\b", "红色\n促销"):
+            for bad in (
+                "",
+                "   ",
+                "x" * 65,
+                "../../etc/passwd",
+                "a/b",
+                "a\\b",
+                "红色\n促销",
+            ):
                 web_api.request.query = {"style": bad}
                 resp = await self.plugin._web_oil_price_poster_preview()
                 self.assertEqual(resp.status_code, 200)

@@ -307,9 +307,7 @@ class ButtonRendererTest(unittest.TestCase):
         )
         rows = self.renderer.render(step)
         self.assertEqual(len(rows), 3)
-        self.assertEqual(
-            [b["data"]["c"] for b in rows[1]], ["ok", "clear", "all"]
-        )
+        self.assertEqual([b["data"]["c"] for b in rows[1]], ["ok", "clear", "all"])
         self.assertEqual([b["data"]["c"] for b in rows[2]], ["quit"])
 
     def test_pending_and_selected_marking(self):
@@ -325,9 +323,7 @@ class ButtonRendererTest(unittest.TestCase):
             default=["公告"],
         )
         rows = self.renderer.render(step, pending=["公告", "日报"])
-        option_map = {
-            b["label"]: b["style"] for row in rows[:2] for b in row
-        }
+        option_map = {b["label"]: b["style"] for row in rows[:2] for b in row}
         self.assertEqual(option_map["✅ 公告"], "success")
         self.assertEqual(option_map["活动"], "default")
         self.assertEqual(option_map["✅ 日报"], "success")
