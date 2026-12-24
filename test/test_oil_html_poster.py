@@ -518,6 +518,71 @@ class BuildPosterHtmlTest(unittest.TestCase):
         self.assertIn('class="no-bg red_promo rows-2 trend-down has-days no-advice"', html)
         self.assertIn("radial-gradient(ellipse 120% 80% at 50% -10%", html)
 
+    def test_countdown_today_hides_days_and_uses_today_copy(self):
+        base = _new_style_data()
+        today_countdown = {
+            "text_main": "江苏：今天 24 时调价（12月24日）",
+            "text_sub": "",
+            "days": None,
+        }
+        # countdown.days 为空，prediction.days_to_window=0 覆盖 falsy-zero 回填路径
+        today_data = _new_style_data(
+            countdown=today_countdown,
+            prediction=dict(base["prediction"], days_to_window=0),
+        )
+        for style, _ in STYLE_KEYS:
+            html = poster_html.build_poster_html(
+                today_data, style_name=style, date_str="2026-12-24"
+            )
+            self.assertNotIn("0 天", html, style)
+            self.assertNotIn("T-0D", html, style)
+            self.assertNotIn("尚有 0 日", html, style)
+            self.assertNotIn("{{", html, style)
+            self.assertNotIn("}}", html, style)
+        for style, _ in OLD_STYLE_KEYS:
+            html = poster_html.build_poster_html(
+                today_data, style_name=style, date_str="2026-12-24"
+            )
+            self.assertIn("no-days", html, style)
+            self.assertNotIn("has-days", html, style)
+            self.assertIn('<div class="cd-line1">江苏：今天 24 时调价</div>', html, style)
+            self.assertIn('<div class="cd-line2">（12月24日）</div>', html, style)
+            self.assertIn('<span class="cd-num"></span>', html, style)
+            self.assertIn('<span class="cd-unit"></span>', html, style)
+
+        planner = poster_html.build_poster_html(
+            today_data, style_name="手账种草风", date_str="2026-12-24"
+        )
+        self.assertIn("<span>调价窗口就在</span><b>今天 24 时</b>", planner)
+        self.assertNotIn("距离调价窗口还有", planner)
+
+        # 平时（days=2）planner 文案保持原样
+        normal_planner = poster_html.build_poster_html(
+            _new_style_data(), style_name="手账种草风", date_str="2026-12-22"
+        )
+        self.assertIn("<span>距离调价窗口还有</span><b>2 天</b>", normal_planner)
+
+        magazine = poster_html.build_poster_html(
+            today_data, style_name="汽车杂志风", date_str="2026-12-24"
+        )
+        self.assertIn("今天<br><span>12月24日24时</span>", magazine)
+        self.assertIn(">TODAY<", magazine)
+
+        livelihood = poster_html.build_poster_html(
+            today_data, style_name="民生提醒风", date_str="2026-12-24"
+        )
+        self.assertIn(">今天24时调价<", livelihood)
+
+        ink = poster_html.build_poster_html(
+            today_data, style_name="国潮水墨风", date_str="2026-12-24"
+        )
+        self.assertIn("调价窗口就在今天", ink)
+
+        commute = poster_html.build_poster_html(
+            today_data, style_name="通勤插画风格", date_str="2026-12-24"
+        )
+        self.assertIn("今天 24 时调价", commute)
+
 
 def _new_style_data(**overrides):
     data = {

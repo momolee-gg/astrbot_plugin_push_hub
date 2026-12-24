@@ -682,6 +682,20 @@ class OilPosterDataTest(unittest.TestCase):
         self.assertEqual(data["countdown"]["text_sub"], "天")
         self.assertEqual(data["countdown"]["days"], 2)
 
+    def test_countdown_today_text_and_no_days(self):
+        meta = _regular_meta()
+        data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 24))
+        self.assertEqual(
+            data["countdown"]["text_main"],
+            "江苏：今天 24 时调价（12月24日）",
+        )
+        self.assertEqual(data["countdown"]["text_sub"], "")
+        self.assertIsNone(data["countdown"]["days"])
+        # 窗口日已过：保持默认待定文案
+        past = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 25))
+        self.assertEqual(past["countdown"]["text_main"], "下次调价窗口待定")
+        self.assertIsNone(past["countdown"]["days"])
+
     def test_empty_prices_gives_empty_fuels(self):
         meta = _regular_meta(prices={"fuels": {}}, fuels=["92"])
         data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 22))

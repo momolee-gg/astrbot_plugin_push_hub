@@ -869,18 +869,34 @@ def _extended_replacements(
     else:
         per_liter_range_text = "待定"
 
-    days_num = str(countdown.get("days") or "").strip()
-    if not days_num and has_pred:
+    # 先算出整数天数：countdown.days 优先（避免 days=0 被 falsy 吃掉），
+    # 为空时再用 prediction.days_to_window 回填（范围 0..99）。
+    days_int: int | None = None
+    raw_days = countdown.get("days")
+    if raw_days is not None and not isinstance(raw_days, bool):
+        try:
+            days_int = int(raw_days)
+        except (TypeError, ValueError):
+            days_int = None
+    if days_int is None and has_pred:
         days_to_window = prediction.get("days_to_window")
         if (
             isinstance(days_to_window, (int, float))
             and not isinstance(days_to_window, bool)
             and 0 <= int(days_to_window) <= 99
         ):
-            days_num = str(int(days_to_window))
-    days_text = f"{days_num} 天" if days_num else "待定"
-    days_plain = f"{days_num}天" if days_num else "待定"
-    days_clause = f"距调价窗口还有 {days_num} 天" if days_num else "调价窗口时间待定"
+            days_int = int(days_to_window)
+    is_today = days_int == 0
+    if is_today:
+        days_num = ""
+        days_text = "今天 24 时"
+        days_plain = "今天24时"
+        days_clause = "今天 24 时调价"
+    else:
+        days_num = str(days_int) if days_int is not None else ""
+        days_text = f"{days_num} 天" if days_num else "待定"
+        days_plain = f"{days_num}天" if days_num else "待定"
+        days_clause = f"距调价窗口还有 {days_num} 天" if days_num else "调价窗口时间待定"
 
     fuel_order = [str(r.get("fuel")) for r in rows if str(r.get("fuel") or "")]
     labels_map = {
@@ -940,6 +956,7 @@ def _extended_replacements(
         "days_num": _escape(days_num or "--"),
         "days_text": _escape(days_text),
         "days_plain": _escape(days_plain),
+        "days_prefix": _escape("调价窗口就在" if is_today else "距离调价窗口还有"),
         "advice_headline": _escape(advice_headline),
         "advice_body": advice_body_esc,
         "advice_body_html": advice_body_html,
@@ -1062,7 +1079,9 @@ def _extended_replacements(
         "official": "官方调整幅度",
         "neutral": "调价预测幅度",
     }[copy_kind]
-    if days_num:
+    if is_today:
+        magazine_metric2_html = f"今天<br><span>{win_short}</span>"
+    elif days_num:
         magazine_metric2_html = (
             f"{days_num_esc} <span>天</span><br><span>{win_short}</span>"
         )
@@ -1078,7 +1097,9 @@ def _extended_replacements(
     out["magazine_metric1_label"] = _escape(magazine_metric1_label)
     out["magazine_metric2_html"] = magazine_metric2_html
     out["magazine_advice_html"] = magazine_advice_html
-    out["magazine_count_days"] = _escape(f"T-{days_num}D" if days_num else "T--")
+    out["magazine_count_days"] = _escape(
+        "TODAY" if is_today else (f"T-{days_num}D" if days_num else "T--")
+    )
     out["magazine_count_window"] = _escape(window_texts["window_dot"])
 
     # ---------- 08 民生提醒风 ----------
@@ -1133,7 +1154,9 @@ def _extended_replacements(
     out["livelihood_h1_main"] = livelihood_h1_main
     out["livelihood_h1_sub"] = _escape(livelihood_h1_sub)
     out["livelihood_now_sub"] = _escape(livelihood_now_sub)
-    out["livelihood_future_sub"] = _escape(f"还有{days_plain}" if days_num else "窗口待定")
+    out["livelihood_future_sub"] = _escape(
+        "今天24时调价" if is_today else (f"还有{days_plain}" if days_num else "窗口待定")
+    )
     out["livelihood_forecast_lab"] = _escape(livelihood_forecast_lab)
     out["livelihood_forecast_num_html"] = livelihood_forecast_num_html
     out["livelihood_badge_text"] = _escape(f"{livelihood_arrow} {livelihood_badge_word}")
@@ -1195,7 +1218,11 @@ def _extended_replacements(
             "flat": '本轮油价<span class="amber">搁浅</span>',
             "neutral": '油价走势<span class="muted">待定</span>',
         }[copy_kind]
-    ink_days_clause = f"距调价窗口尚有 {days_num} 日" if days_num else "调价窗口待定"
+    ink_days_clause = (
+        "调价窗口就在今天"
+        if is_today
+        else (f"距调价窗口尚有 {days_num} 日" if days_num else "调价窗口待定")
+    )
     if copy_kind in ("down", "up"):
         word = "下调" if copy_kind == "down" else "上调"
         ink_sub = (

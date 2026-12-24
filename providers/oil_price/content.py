@@ -234,12 +234,19 @@ def _resolve_window_date(prediction: Any, province_prices: Any) -> date | None:
     return coerce_date(getattr(province_prices, "window_date", None))
 
 
+def _window_today_line(window_date: date) -> str:
+    """调价窗口当天（days == 0）的统一文案，供正文与 /调价窗口 复用。"""
+    return f"📅 今天 24 时调价（{window_date.month} 月 {window_date.day} 日）"
+
+
 def _window_line(window_date: date | None, today: date) -> str:
     if window_date is None:
         return ""
     days = (window_date - today).days
     if days < 0:
         return ""
+    if days == 0:
+        return _window_today_line(window_date)
     return (
         f"📅 距下次调价窗口（{window_date.month} 月 {window_date.day} 日 24 时）"
         f"还有 {days} 天"
@@ -762,7 +769,9 @@ def build_window_query_text(prediction: Any, *, today: Any = None) -> str:
                 days_int = int(days)
             except (TypeError, ValueError):
                 days_int = -1
-            if days_int >= 0:
+            if days_int == 0:
+                lines.append(_window_today_line(window_date))
+            elif days_int > 0:
                 lines.append(
                     f"📅 距下次调价窗口（{window_date.month} 月 {window_date.day} 日 24 时）"
                     f"还有 {days_int} 天"

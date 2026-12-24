@@ -72,6 +72,51 @@ class RegularTextTest(unittest.TestCase):
             ),
         )
 
+    def test_window_today_line(self):
+        pred = Prediction(
+            tier="range",
+            source="inst",
+            window_date=WINDOW,
+            direction="down",
+            per_ton=-315.0,
+            per_ton_min=-330.0,
+            per_ton_max=-300.0,
+            per_liter={"92": -0.25},
+            in_window=True,
+            days_to_window=0,
+        )
+        text = format_regular_text(
+            province="江苏",
+            today=date(2026, 12, 24),
+            fuels=["92"],
+            province_prices=make_prices(),
+            prediction=pred,
+            show_forecast=True,
+        )
+        self.assertIn("📅 今天 24 时调价（12 月 24 日）", text)
+        self.assertNotIn("还有 0 天", text)
+
+        # 窗口日已过：保持不输出倒计时行
+        expired = format_regular_text(
+            province="江苏",
+            today=date(2026, 12, 25),
+            fuels=["92"],
+            province_prices=make_prices(),
+            prediction=Prediction(
+                tier="range",
+                source="inst",
+                window_date=WINDOW,
+                direction="down",
+                per_ton=-315.0,
+                per_liter={"92": -0.25},
+                in_window=False,
+                days_to_window=-1,
+            ),
+            show_forecast=True,
+        )
+        self.assertNotIn("📅", expired)
+        self.assertNotIn("今天 24 时", expired)
+
     def test_in_window_point_down_exact(self):
         pred = Prediction(
             tier="range",
@@ -924,7 +969,8 @@ class QueryTextTest(unittest.TestCase):
         self.assertIn("官方公告：每吨下调 320 元（12月25日生效）", official_text)
         self.assertIn("来源：发改委", official_text)
         self.assertIn("以发改委公告为准", official_text)
-        self.assertIn("还有 0 天", official_text)
+        self.assertIn("📅 今天 24 时调价（12 月 24 日）", official_text)
+        self.assertNotIn("还有 0 天", official_text)
 
         range_text = build_window_query_text(self._pred(), today=date(2026, 12, 22))
         self.assertIn("当前档位：区间预测", range_text)
@@ -961,6 +1007,40 @@ class QueryTextTest(unittest.TestCase):
         self.assertIn("来源：暂无机构预测数据", countdown_text)
         self.assertNotIn("预测：", countdown_text)
         self.assertIn("以发改委公告为准", countdown_text)
+
+    def test_window_query_today_and_price_query(self):
+        today_text = build_window_query_text(
+            self._pred(
+                tier="countdown",
+                direction=None,
+                per_ton=None,
+                per_ton_min=None,
+                per_ton_max=None,
+                per_liter={},
+                sources=[],
+                days_to_window=0,
+            ),
+            today=date(2026, 12, 24),
+        )
+        self.assertIn("📅 今天 24 时调价（12 月 24 日）", today_text)
+        self.assertNotIn("还有 0 天", today_text)
+
+        # 窗口日已过：保持不输出倒计时行
+        past_text = build_window_query_text(
+            self._pred(days_to_window=-1), today=date(2026, 12, 25)
+        )
+        self.assertNotIn("📅", past_text)
+        self.assertNotIn("今天 24 时", past_text)
+
+        # /油价 查询复用同一当天文案
+        price_text = build_price_query_text(
+            province="江苏",
+            today=date(2026, 12, 24),
+            province_prices=make_prices(),
+            prediction=self._pred(days_to_window=0),
+        )
+        self.assertIn("📅 今天 24 时调价（12 月 24 日）", price_text)
+        self.assertNotIn("还有 0 天", price_text)
 
     def test_window_query_flat_and_point(self):
         flat = build_window_query_text(

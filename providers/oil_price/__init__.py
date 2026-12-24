@@ -1401,7 +1401,16 @@ class OilPriceProvider:
         }
         if window_date is not None:
             days_int = (window_date - day).days
-            if days_int >= 0:
+            if days_int == 0:
+                countdown = {
+                    "text_main": (
+                        f"{province_text}：今天 24 时调价"
+                        f"（{window_date.month}月{window_date.day}日）"
+                    ),
+                    "text_sub": "",
+                    "days": None,
+                }
+            elif days_int > 0:
                 countdown = {
                     "text_main": (
                         f"{province_text}：距下次调价窗口"
