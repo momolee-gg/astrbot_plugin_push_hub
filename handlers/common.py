@@ -263,7 +263,7 @@ class HandlerCommonMixin:
         if content is None:
             return None, "内容源未产出内容"
         try:
-            rendered = await self.renderer.render(provider, content)
+            rendered = await self.renderer.render(provider, content, ctx)
         except Exception as exc:
             logger.warning(f"[推送中心] 渲染失败 provider={provider.id}: {exc}")
             return None, f"渲染失败：{exc}"

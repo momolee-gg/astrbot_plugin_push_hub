@@ -34,25 +34,6 @@ from astrbot_plugin_push_hub.providers.oil_price.params import (
 )
 
 
-def _fake_render_poster(
-    data, *, background_path=None, out_dir="", style_name="", date_str=""
-):
-    os.makedirs(out_dir, exist_ok=True)
-    day = date_str or str(data.get("date") or "day")
-    prov = str(data.get("province") or "province")
-    path = os.path.join(out_dir, f"poster_{day}_{prov}_fake.png")
-    with open(path, "wb") as handle:
-        handle.write(b"fake-poster-" + str(style_name).encode("utf-8"))
-    return path
-
-
-def _write_temp_file(directory, name, payload=b"fake-background-bytes"):
-    path = os.path.join(directory, name)
-    with open(path, "wb") as handle:
-        handle.write(payload)
-    return path
-
-
 def _reply_text(reply):
     """兼容命令返回纯文本 str 与 CommandReply 两种形态，取出文本。"""
     text = getattr(reply, "text", None)
@@ -61,28 +42,47 @@ def _reply_text(reply):
 
 _HTML_POSTER_PATCHER = None
 _ENGINE_READY_PATCHER = None
+_IMAGEGEN_AVAILABLE_PATCHER = None
+_IMAGEGEN_GENERATE_PATCHER = None
 
 
 def setUpModule():
-    # 本文件既有用例重点验证 Pillow 回退链路：统一让 HTML 渲染返回 None
+    # 默认让 HTML 海报渲染失败（返回 None）：命令路径回退纯文字；
+    # 需要出图的用例自己 patch poster_html.render_poster_html。
     global _HTML_POSTER_PATCHER, _ENGINE_READY_PATCHER
+    global _IMAGEGEN_AVAILABLE_PATCHER, _IMAGEGEN_GENERATE_PATCHER
     _HTML_POSTER_PATCHER = mock.patch(
         "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
         new=mock.AsyncMock(return_value=None),
     )
     _HTML_POSTER_PATCHER.start()
-    # 默认认为渲染引擎就绪（HTML 优先用例按既有链路验证；引擎未就绪回退见 test_oil_poster）
+    # 默认认为渲染引擎就绪（引擎未就绪回退见 test_oil_poster）
     _ENGINE_READY_PATCHER = mock.patch(
         "astrbot_plugin_push_hub.hub.htmlshot.engine_ready", return_value=True
     )
     _ENGINE_READY_PATCHER.start()
+    # 重构后油价海报不再调生图模型：全模块禁止触碰 imagegen
+    _IMAGEGEN_AVAILABLE_PATCHER = mock.patch(
+        "astrbot_plugin_push_hub.hub.imagegen.image_available",
+        side_effect=AssertionError("重构后不应再检查生图服务"),
+    )
+    _IMAGEGEN_AVAILABLE_PATCHER.start()
+    _IMAGEGEN_GENERATE_PATCHER = mock.patch(
+        "astrbot_plugin_push_hub.hub.imagegen.generate_image",
+        new=mock.AsyncMock(side_effect=AssertionError("重构后不应再调用生图")),
+    )
+    _IMAGEGEN_GENERATE_PATCHER.start()
 
 
 def tearDownModule():
-    if _HTML_POSTER_PATCHER is not None:
-        _HTML_POSTER_PATCHER.stop()
-    if _ENGINE_READY_PATCHER is not None:
-        _ENGINE_READY_PATCHER.stop()
+    for patcher in (
+        _HTML_POSTER_PATCHER,
+        _ENGINE_READY_PATCHER,
+        _IMAGEGEN_AVAILABLE_PATCHER,
+        _IMAGEGEN_GENERATE_PATCHER,
+    ):
+        if patcher is not None:
+            patcher.stop()
 
 
 class OilPriceDeclarationTest(unittest.TestCase):
@@ -110,9 +110,9 @@ class OilPriceDeclarationTest(unittest.TestCase):
         params = self.provider.params
         self.assertEqual(
             [spec.name for spec in params],
-            ["kind", "province", "fuels", "show_forecast", "image"],
+            ["kind", "province", "fuels", "send_mode"],
         )
-        kind, province, fuels, show_forecast, image = params
+        kind, province, fuels, send_mode = params
         self.assertEqual(kind.type, "multiselect")
         self.assertEqual(
             [opt["value"] for opt in kind.options],
@@ -146,14 +146,21 @@ class OilPriceDeclarationTest(unittest.TestCase):
         self.assertEqual(fuels.default, ["92", "95", "98"])
         self.assertTrue(fuels.required)
 
-        self.assertEqual(show_forecast.type, "bool")
-        self.assertTrue(show_forecast.default)
-        self.assertFalse(show_forecast.required)
-
-        self.assertEqual(image.type, "bool")
-        self.assertTrue(image.default)
-        self.assertEqual(image.label, "海报图片")
-        self.assertIn("油价海报", image.hint)
+        # 消息形态：select（both / text / image），缺省 both，非必填
+        self.assertEqual(send_mode.type, "select")
+        self.assertEqual(
+            [opt["value"] for opt in send_mode.options], ["both", "text", "image"]
+        )
+        self.assertEqual(
+            [opt["label"] for opt in send_mode.options],
+            ["文字 + 海报", "仅文字", "仅海报"],
+        )
+        self.assertEqual(send_mode.default, "both")
+        self.assertFalse(send_mode.required)
+        self.assertEqual(send_mode.label, "消息形态")
+        # 旧的 show_forecast / image 订阅参数已下线
+        self.assertNotIn("show_forecast", [spec.name for spec in params])
+        self.assertNotIn("image", [spec.name for spec in params])
 
     def test_kind_official_declares_event_trigger(self):
         kind = self.provider.params[0]
@@ -177,9 +184,10 @@ class OilPriceDeclarationTest(unittest.TestCase):
                 "event_poll_seconds",
                 "gen_styles",
                 "gen_style_mode",
-                "ai_background_enable",
             ],
         )
+        # ai_background_enable 配置项已下线
+        self.assertNotIn("ai_background_enable", names)
         by_name = {f.name: f for f in fields}
         self.assertEqual(by_name["app_key"].type, "string")
         self.assertTrue(by_name["app_key"].secret)
@@ -235,9 +243,11 @@ class OilPriceDeclarationTest(unittest.TestCase):
         self.assertNotIn("gen_prompt_template", by_name)
         styles_field = by_name["gen_styles"]
         self.assertEqual(styles_field.type, "objects")
-        self.assertEqual(styles_field.default, [])
-        self.assertIn("悬停", styles_field.hint)
+        self.assertEqual(styles_field.default, [dict(item) for item in DEFAULT_GEN_STYLES])
+        self.assertIn("内置唯一风格「油价牌价」", styles_field.hint)
+        self.assertIn("750px 宽", styles_field.hint)
         self.assertIn("上传自定义 HTML 模板", styles_field.hint)
+        self.assertIn("旧版 10 套风格已下线", styles_field.hint)
         self.assertIn("恢复默认风格", styles_field.hint)
         for banned in ("旧 5 套", "新 5 套", "AI 背景", "缓存", "prompt", "留空"):
             self.assertNotIn(banned, styles_field.hint)
@@ -246,16 +256,6 @@ class OilPriceDeclarationTest(unittest.TestCase):
         self.assertEqual(mode.type, "select")
         self.assertEqual(mode.options, list(GEN_STYLE_MODES))
         self.assertEqual(mode.default, "rotate")
-        ai_bg = by_name["ai_background_enable"]
-        self.assertEqual(ai_bg.type, "bool")
-        self.assertTrue(ai_bg.default)
-        self.assertEqual(ai_bg.label, "模型生成海报背景")
-        self.assertEqual(ai_bg.section, "海报")
-        self.assertIn(
-            "关闭后海报只走模板生成（内置 HTML / Pillow 模板与自带装饰背景），"
-            "不调用生图模型",
-            ai_bg.hint,
-        )
         for field in fields:
             self.assertTrue(field.label)
             self.assertTrue(field.hint)
@@ -296,23 +296,10 @@ class OilPriceDeclarationTest(unittest.TestCase):
             {"92": 0.00079, "95": 0.00084, "98": 0.00084, "0": 0.00085},
         )
         self.assertEqual(EVENT_OFFICIAL, "oil_adjust_official")
-        self.assertEqual(len(DEFAULT_GEN_STYLES), 10)
+        # 唯一内置风格「油价牌价」
+        self.assertEqual(len(DEFAULT_GEN_STYLES), 1)
         names = [item["name"] for item in DEFAULT_GEN_STYLES]
-        self.assertEqual(
-            names,
-            [
-                "红色促销",
-                "晴空卡通",
-                "米白简约",
-                "暖彩水彩",
-                "深蓝夜色",
-                "手账种草风",
-                "汽车杂志风",
-                "民生提醒风",
-                "通勤插画风格",
-                "国潮水墨风",
-            ],
-        )
+        self.assertEqual(names, ["油价牌价"])
         for item in DEFAULT_GEN_STYLES:
             self.assertTrue(item["enabled"])
             self.assertTrue(item["prompt"])
@@ -336,7 +323,8 @@ class OilPriceValidateConfigTest(unittest.TestCase):
         self.assertEqual(clean["window_days"], 4)
         self.assertEqual(clean["query_daily_limit"], 10)
         self.assertEqual(clean["event_poll_seconds"], 600)
-        self.assertEqual(clean["gen_styles"], [])
+        # 风格表留空时回退内置唯一风格，避免空数组导致无风格可用
+        self.assertEqual(clean["gen_styles"], [dict(item) for item in DEFAULT_GEN_STYLES])
         self.assertEqual(clean["gen_style_mode"], "rotate")
 
     def test_valid_values_and_inst_sources(self):
@@ -466,6 +454,7 @@ class OilPriceValidateConfigTest(unittest.TestCase):
             self.assertEqual(clean["event_poll_seconds"], 600, bad)
 
     def test_invalid_options_and_styles(self):
+        fallback = [dict(item) for item in DEFAULT_GEN_STYLES]
         clean, errors = self.provider.validate_config({"gen_style_mode": "random"})
         self.assertEqual(len(errors), 1)
         self.assertTrue(any("风格选择方式" in item for item in errors))
@@ -473,10 +462,11 @@ class OilPriceValidateConfigTest(unittest.TestCase):
         clean, errors = self.provider.validate_config({"gen_styles": "清爽蓝"})
         self.assertEqual(len(errors), 1)
         self.assertIn("海报风格", errors[0])
-        self.assertEqual(clean["gen_styles"], [])
+        # 全部非法 / 留空时回退内置唯一风格
+        self.assertEqual(clean["gen_styles"], fallback)
         clean, errors = self.provider.validate_config({"gen_styles": ["ok", 1]})
         self.assertEqual(errors, [])
-        self.assertEqual(clean["gen_styles"], [])
+        self.assertEqual(clean["gen_styles"], fallback)
 
     def test_unknown_keys_ignored_and_empty_app_key_allowed(self):
         clean, errors = self.provider.validate_config(
@@ -509,20 +499,69 @@ class OilPriceValidateConfigTest(unittest.TestCase):
         self.assertEqual(clean["app_key"], "")
         self.assertFalse(clean["inst_verify"])
         self.assertFalse(clean["forecast_enable"])
-        self.assertEqual(clean["gen_styles"], [])
+        self.assertEqual(clean["gen_styles"], [dict(item) for item in DEFAULT_GEN_STYLES])
 
-    def test_ai_background_enable_validation(self):
-        clean, errors = self.provider.validate_config({})
-        self.assertEqual(errors, [])
-        self.assertTrue(clean["ai_background_enable"])
-        for value in ("false", 0, "0", "off"):
-            clean, errors = self.provider.validate_config({"ai_background_enable": value})
-            self.assertEqual(errors, [], value)
-            self.assertFalse(clean["ai_background_enable"], value)
-        for value in (True, "true", 1, "on"):
-            clean, errors = self.provider.validate_config({"ai_background_enable": value})
-            self.assertEqual(errors, [], value)
-            self.assertTrue(clean["ai_background_enable"], value)
+    def test_normalize_config_values_drops_legacy_styles(self):
+        legacy = [
+            "红色促销",
+            "晴空卡通",
+            "米白简约",
+            "暖彩水彩",
+            "深蓝夜色",
+            "手账种草风",
+            "汽车杂志风",
+            "民生提醒风",
+            "通勤插画风格",
+            "国潮水墨风",
+            "red_promo",
+            "sky_cartoon",
+            "cream_minimal",
+            "warm_watercolor",
+            "deep_night",
+            "planner_journal",
+            "auto_magazine",
+            "livelihood_notice",
+            "commute_illustration",
+            "ink_guochao",
+        ]
+        values = {
+            "app_key": "k",
+            "gen_styles": [
+                {"name": name, "prompt": "旧", "enabled": True} for name in legacy
+            ]
+            + [
+                {"name": "我的模板", "prompt": "自定义", "enabled": True},
+                {"name": "油价牌价", "prompt": "内置", "enabled": True},
+                {"name": "  ", "prompt": "空名应丢弃"},
+                "不是对象",
+            ],
+        }
+        out = self.provider.normalize_config_values(values)
+        # 旧 10 套内置风格（显示名 + key）被剔除，其余条目原样保留
+        self.assertEqual(
+            [item["name"] for item in out["gen_styles"]], ["我的模板", "油价牌价"]
+        )
+        self.assertEqual(out["gen_styles"][0]["prompt"], "自定义")
+        # 不改写入参，也不影响其它配置键
+        self.assertEqual(len(values["gen_styles"]), len(legacy) + 4)
+        self.assertEqual(out["app_key"], "k")
+
+        # 清空后回退内置唯一风格
+        for raw in ([], None, "不是列表", [{"name": "红色促销", "prompt": "旧"}]):
+            out = self.provider.normalize_config_values({"gen_styles": raw})
+            self.assertEqual(
+                out["gen_styles"], [dict(item) for item in DEFAULT_GEN_STYLES], raw
+            )
+        # 非 dict 入参安全回退
+        self.assertEqual(
+            self.provider.normalize_config_values(None)["gen_styles"],
+            [dict(item) for item in DEFAULT_GEN_STYLES],
+        )
+        # 无 gen_styles 键时补内置风格
+        self.assertEqual(
+            self.provider.normalize_config_values({})["gen_styles"],
+            [dict(item) for item in DEFAULT_GEN_STYLES],
+        )
 
 
 class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
@@ -727,7 +766,9 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
         meta = render.await_args.args[0]
         self.assertFalse(meta["in_window"])
         data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 24))
-        self.assertEqual(data["fuels"][0]["badge"], "公告 ↓降约 0.25")
+        self.assertEqual(data["fuels"][0]["badge"], "0.25")
+        self.assertEqual(data["fuels"][0]["badge_kind"], "down")
+        self.assertEqual(data["fuels"][0]["badge_text"], "公告 ↓降约 0.25")
         self.assertEqual(data["forecast_text"], "官方公告：每吨下调 320 元（12月24日生效）")
 
     def _oil_fixtures(self):
@@ -754,99 +795,13 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
             get_sender_id=lambda: "u1",
         )
 
-    async def test_oil_command_returns_text_image_reply_when_enabled(self):
-        from astrbot_plugin_push_hub.hub.commands import CommandReply
-
-        pred, prices = self._oil_fixtures()
-        prefs = SimpleNamespace(
-            image_settings=lambda: {
-                "enable": True,
-                "service": "svc",
-                "aspect_ratio": "3:4",
-                "timeout": 30,
-            }
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            bg_file = _write_temp_file(tmp, "ai-bg.png")
-            cctx = self._oil_cctx(
-                config={
-                    "ai_background_enable": True,
-                    "gen_styles": [
-                        {
-                            "name": "极简红",
-                            "prompt": "极简红：{province}\n{content}",
-                            "enabled": True,
-                        }
-                    ],
-                    "gen_style_mode": "fixed",
-                },
-                prefs=prefs,
-                data_dir=tmp,
-            )
-            handler = self.provider.commands()[0].handler
-            with (
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                    new=mock.AsyncMock(return_value=(pred, prices)),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=True,
-                ) as available,
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(return_value=bg_file),
-                ) as generate,
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ) as render,
-            ):
-                reply = await handler(self._oil_event(), "", cctx)
-            self.assertIsInstance(reply, CommandReply)
-            self.assertIn("江苏油价", reply.text)
-            self.assertTrue(reply.image_path)
-            self.assertTrue(os.path.isfile(reply.image_path))
-            self.assertIn("poster_2026-12-18_江苏_", os.path.basename(reply.image_path))
-            self.assertIn(
-                os.path.join("provider_data", "oil_price", "posters"),
-                reply.image_path,
-            )
-            available.assert_called_once_with(None, "svc")
-            generate.assert_awaited_once()
-            args, kwargs = generate.call_args
-            prompt = args[1]
-            self.assertIn("只画背景和装饰插画", prompt)
-            self.assertIn("绝对不要出现任何文字", prompt)
-            self.assertIn("极简红：{province}", prompt)
-            self.assertNotIn("{content}", prompt)
-            self.assertNotIn(reply.text, prompt)
-            self.assertEqual(kwargs["aspect_ratio"], "3:4")
-            self.assertEqual(kwargs["timeout"], 30)
-            self.assertEqual(kwargs["service_hint"], "svc")
-            self.assertEqual(kwargs["umo"], "telegram:GroupMessage:1")
-            render.assert_called_once()
-
-    async def test_oil_command_prefers_html_poster_when_available(self):
+    async def test_oil_command_returns_text_image_reply_via_html_template(self):
+        """命令路径出图：HTML 模板 + Chromium（不再有 Pillow 兜底 / 生图背景）。"""
         from astrbot_plugin_push_hub.hub.commands import CommandReply
 
         pred, prices = self._oil_fixtures()
         prefs = SimpleNamespace(image_settings=lambda: {"enable": True})
         with tempfile.TemporaryDirectory() as tmp:
-            cctx = self._oil_cctx(
-                config={
-                    "gen_styles": [
-                        {
-                            "name": "极简红",
-                            "prompt": "极简红：{province}\n{content}",
-                            "enabled": True,
-                        }
-                    ],
-                    "gen_style_mode": "fixed",
-                },
-                prefs=prefs,
-                data_dir=tmp,
-            )
             posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
             os.makedirs(posters_dir, exist_ok=True)
             html_path = os.path.join(
@@ -854,72 +809,12 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
             )
             with open(html_path, "wb") as handle:
                 handle.write(b"html-png")
-            handler = self.provider.commands()[0].handler
-            with (
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                    new=mock.AsyncMock(return_value=(pred, prices)),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=False,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(side_effect=AssertionError("无生图服务不应调用")),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
-                    new=mock.AsyncMock(return_value=html_path),
-                ) as html_render,
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=AssertionError("HTML 成功不应回退 Pillow"),
-                ) as pillow,
-            ):
-                reply = await handler(self._oil_event(), "", cctx)
-            self.assertIsInstance(reply, CommandReply)
-            self.assertEqual(reply.image_path, html_path)
-            html_render.assert_awaited_once()
-            pillow.assert_not_called()
-            kwargs = html_render.call_args.kwargs
-            self.assertEqual(kwargs["style_name"], "极简红")
-            self.assertEqual(kwargs["date_str"], "2026-12-18")
-            self.assertIn(os.path.join("provider_data", "oil_price"), kwargs["data_dir"])
-            self.assertEqual(kwargs["out_dir"], posters_dir)
-
-    async def test_oil_command_sends_wait_message_before_generating_image(self):
-        from astrbot_plugin_push_hub.hub.commands import CommandReply
-
-        pred, prices = self._oil_fixtures()
-        prefs = SimpleNamespace(
-            image_settings=lambda: {
-                "enable": True,
-                "service": "svc",
-                "aspect_ratio": "3:4",
-                "timeout": 30,
-            }
-        )
-        order = []
-        sent = []
-
-        async def fake_send(chain):
-            order.append("send")
-            sent.append(chain)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            bg_file = _write_temp_file(tmp, "ai-bg.png")
-
-            async def fake_generate(*args, **kwargs):
-                order.append("generate")
-                return bg_file
-
             cctx = self._oil_cctx(
                 config={
                     "gen_styles": [
                         {
                             "name": "极简红",
-                            "prompt": "极简红：{province}\n{content}",
+                            "prompt": "极简红：{province}",
                             "enabled": True,
                         }
                     ],
@@ -928,11 +823,6 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
                 prefs=prefs,
                 data_dir=tmp,
             )
-            event = SimpleNamespace(
-                unified_msg_origin="telegram:GroupMessage:1",
-                get_sender_id=lambda: "u1",
-                send=fake_send,
-            )
             handler = self.provider.commands()[0].handler
             with (
                 mock.patch(
@@ -940,59 +830,28 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
                     new=mock.AsyncMock(return_value=(pred, prices)),
                 ),
                 mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=True,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=fake_generate,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ),
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=html_path),
+                ) as html_render,
             ):
-                reply = await handler(event, "", cctx)
+                reply = await handler(self._oil_event(), "", cctx)
             self.assertIsInstance(reply, CommandReply)
-            self.assertTrue(reply.image_path)
-            self.assertEqual(order, ["send", "generate"])
-            self.assertEqual(len(sent), 1)
-            wait_text = sent[0].chain[0].text
-            self.assertIn("收到喵", wait_text)
-            self.assertIn("正在查询江苏油价并生成海报", wait_text)
-            self.assertIn("请稍等", wait_text)
-            # 背景当天已缓存：第二次请求不再发等待提示也不再调用 AI 生图
-            bg_cache = os.path.join(
-                tmp, "provider_data", "oil_price", "posters", "bg_red_promo_2026-12-18.png"
-            )
-            self.assertTrue(os.path.isfile(bg_cache))
-            with (
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                    new=mock.AsyncMock(return_value=(pred, prices)),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=True,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(
-                        side_effect=AssertionError("缓存命中不应再生成背景")
-                    ),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ),
-            ):
-                reply2 = await handler(event, "", cctx)
-            self.assertIsInstance(reply2, CommandReply)
-            self.assertEqual(order, ["send", "generate"])
+            self.assertIn("江苏油价", reply.text)
+            self.assertEqual(reply.image_path, html_path)
+            self.assertTrue(os.path.isfile(reply.image_path))
+            html_render.assert_awaited_once()
+            kwargs = html_render.call_args.kwargs
+            self.assertEqual(kwargs["style_name"], "极简红")
+            self.assertEqual(kwargs["date_str"], "2026-12-18")
+            self.assertEqual(kwargs["out_dir"], posters_dir)
+            self.assertIn(os.path.join("provider_data", "oil_price"), kwargs["data_dir"])
+            # 海报数据走新模板字段
+            data = html_render.call_args.args[0]
+            self.assertEqual(data["kind"], "daily")
+            self.assertEqual(data["province"], "江苏")
 
-    async def test_oil_command_no_wait_message_when_image_service_unavailable(self):
-        from astrbot_plugin_push_hub.hub.commands import CommandReply
-
+    async def test_oil_command_never_sends_wait_message(self):
+        """重构后命令路径同步出图：不再有「收到喵…请稍等」等待提示，也不再调生图。"""
         pred, prices = self._oil_fixtures()
         prefs = SimpleNamespace(image_settings=lambda: {"enable": True})
         sent = []
@@ -1008,40 +867,27 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
         handler = self.provider.commands()[0].handler
         with tempfile.TemporaryDirectory() as tmp:
             cctx = self._oil_cctx(prefs=prefs, data_dir=tmp)
-            with (
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                    new=mock.AsyncMock(return_value=(pred, prices)),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=False,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(side_effect=AssertionError("无生图服务不应调用")),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ) as render,
+            with mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, prices)),
             ):
                 reply = await handler(event, "", cctx)
-            self.assertIsInstance(reply, CommandReply)
-            self.assertIn("江苏油价", reply.text)
-            self.assertTrue(reply.image_path)
-            self.assertTrue(os.path.isfile(reply.image_path))
-            self.assertEqual(sent, [])
-            render.assert_called_once()
-            self.assertIsNone(render.call_args.kwargs["background_path"])
+        self.assertEqual(sent, [])
+        self.assertIn("江苏油价", _reply_text(reply))
 
-    async def test_oil_command_uses_fallback_poster_when_image_unavailable(self):
+    async def test_oil_command_ignores_platform_image_settings(self):
+        """平台生图设置不再影响油价海报：海报只由 HTML 模板渲染。"""
         from astrbot_plugin_push_hub.hub.commands import CommandReply
 
         pred, prices = self._oil_fixtures()
-        prefs = SimpleNamespace(image_settings=lambda: {"enable": True})
+        prefs = SimpleNamespace(image_settings=lambda: {"enable": False})
         handler = self.provider.commands()[0].handler
         with tempfile.TemporaryDirectory() as tmp:
+            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
+            os.makedirs(posters_dir, exist_ok=True)
+            html_path = os.path.join(posters_dir, "poster_html_x.png")
+            with open(html_path, "wb") as handle:
+                handle.write(b"png")
             cctx = self._oil_cctx(prefs=prefs, data_dir=tmp)
             with (
                 mock.patch(
@@ -1049,169 +895,14 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
                     new=mock.AsyncMock(return_value=(pred, prices)),
                 ),
                 mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=False,
-                ) as available,
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(side_effect=AssertionError("无生图服务不应调用")),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ) as render,
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=html_path),
+                ) as html_render,
             ):
                 reply = await handler(self._oil_event(), "", cctx)
-            self.assertIsInstance(reply, CommandReply)
-            self.assertIn("江苏油价", reply.text)
-            self.assertTrue(reply.image_path)
-            self.assertTrue(os.path.isfile(reply.image_path))
-            available.assert_called_once()
-            render.assert_called_once()
-            self.assertIsNone(render.call_args.kwargs["background_path"])
-            bg_cache = os.path.join(
-                tmp,
-                "provider_data",
-                "oil_price",
-                "posters",
-                "bg_red_promo_2026-12-18.png",
-            )
-            self.assertFalse(os.path.isfile(bg_cache))
-
-    async def test_oil_command_ai_background_disabled_uses_template_only(self):
-        from astrbot_plugin_push_hub.hub.commands import CommandReply
-
-        pred, prices = self._oil_fixtures()
-        prefs = SimpleNamespace(
-            image_settings=lambda: {
-                "enable": True,
-                "service": "svc",
-                "aspect_ratio": "3:4",
-                "timeout": 30,
-            }
-        )
-        handler = self.provider.commands()[0].handler
-        with tempfile.TemporaryDirectory() as tmp:
-            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
-            os.makedirs(posters_dir, exist_ok=True)
-            cached_bg = _write_temp_file(posters_dir, "bg_red_promo_2026-12-18.png")
-            cctx = self._oil_cctx(
-                config={
-                    "ai_background_enable": False,
-                    "gen_styles": [
-                        {
-                            "name": "极简红",
-                            "prompt": "极简红：{province}\n{content}",
-                            "enabled": True,
-                        }
-                    ],
-                    "gen_style_mode": "fixed",
-                },
-                prefs=prefs,
-                data_dir=tmp,
-            )
-            with (
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                    new=mock.AsyncMock(return_value=(pred, prices)),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    side_effect=AssertionError("关闭模型背景时不应检查生图服务"),
-                ) as available,
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(
-                        side_effect=AssertionError("关闭模型背景时不应调用生图模型")
-                    ),
-                ) as generate,
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ) as render,
-            ):
-                reply = await handler(self._oil_event(), "", cctx)
-            self.assertIsInstance(reply, CommandReply)
-            self.assertIn("江苏油价", reply.text)
-            self.assertTrue(reply.image_path)
-            self.assertTrue(os.path.isfile(reply.image_path))
-            available.assert_not_called()
-            generate.assert_not_awaited()
-            render.assert_called_once()
-            self.assertIsNone(render.call_args.kwargs["background_path"])
-            self.assertTrue(os.path.isfile(cached_bg))
-            with open(cached_bg, "rb") as handle:
-                self.assertEqual(handle.read(), b"fake-background-bytes")
-
-    async def test_oil_command_skips_image_when_platform_image_disabled(self):
-        pred, prices = self._oil_fixtures()
-        prefs = SimpleNamespace(image_settings=lambda: {"enable": False})
-        cctx = self._oil_cctx(prefs=prefs)
-        handler = self.provider.commands()[0].handler
-        with (
-            mock.patch(
-                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                new=mock.AsyncMock(return_value=(pred, prices)),
-            ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                side_effect=AssertionError("平台关闭生图时不应检查服务"),
-            ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(side_effect=AssertionError("平台关闭生图时不应调用")),
-            ),
-        ):
-            reply = await handler(self._oil_event(), "", cctx)
-        self.assertIsInstance(reply, str)
-        self.assertIn("江苏油价", reply)
-
-    async def test_oil_command_ai_background_failure_still_returns_fallback_poster(self):
-        from astrbot_plugin_push_hub.hub.commands import CommandReply
-
-        pred, prices = self._oil_fixtures()
-        prefs = SimpleNamespace(image_settings=lambda: {"enable": True})
-        handler = self.provider.commands()[0].handler
-        for generate in (
-            mock.AsyncMock(return_value=None),
-            mock.AsyncMock(side_effect=RuntimeError("image timeout")),
-        ):
-            with tempfile.TemporaryDirectory() as tmp:
-                cctx = self._oil_cctx(prefs=prefs, data_dir=tmp)
-                with (
-                    mock.patch(
-                        "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
-                        new=mock.AsyncMock(return_value=(pred, prices)),
-                    ),
-                    mock.patch(
-                        "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                        return_value=True,
-                    ),
-                    mock.patch(
-                        "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                        new=generate,
-                    ),
-                    mock.patch(
-                        "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                        side_effect=_fake_render_poster,
-                    ) as render,
-                ):
-                    reply = await handler(self._oil_event(), "", cctx)
-                self.assertIsInstance(reply, CommandReply)
-                self.assertIn("江苏油价", reply.text)
-                self.assertTrue(reply.image_path)
-                generate.assert_awaited_once()
-                render.assert_called_once()
-                call_kwargs = render.call_args.kwargs
-                self.assertIsNone(call_kwargs["background_path"])
-                bg_cache = os.path.join(
-                    tmp,
-                    "provider_data",
-                    "oil_price",
-                    "posters",
-                    "bg_red_promo_2026-12-18.png",
-                )
-                self.assertFalse(os.path.isfile(bg_cache))
+        self.assertIsInstance(reply, CommandReply)
+        self.assertEqual(reply.image_path, html_path)
+        html_render.assert_awaited_once()
 
     async def test_oil_command_returns_text_only_when_poster_render_fails(self):
         pred, prices = self._oil_fixtures()
@@ -1219,27 +910,75 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
         handler = self.provider.commands()[0].handler
         with tempfile.TemporaryDirectory() as tmp:
             cctx = self._oil_cctx(prefs=prefs, data_dir=tmp)
+            with mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, prices)),
+            ):
+                reply = await handler(self._oil_event(), "", cctx)
+            self.assertIsInstance(reply, str)
+            self.assertIn("江苏油价", reply)
+
+    async def test_oil_command_forecast_enable_false_hides_forecast(self):
+        """预测展示改由内容源配置 forecast_enable 决定（不再是订阅参数）。"""
+        pred, prices = self._oil_fixtures()
+        handler = self.provider.commands()[0].handler
+        with tempfile.TemporaryDirectory() as tmp:
+            cctx = self._oil_cctx(
+                config={"forecast_enable": False}, data_dir=tmp, today="2026-12-18"
+            )
+            with mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, prices)),
+            ):
+                reply = await handler(self._oil_event(), "", cctx)
+        text = _reply_text(reply)
+        self.assertIn("92 号汽油：7.99 元/升", text)
+        self.assertNotIn("预测", text)
+
+    async def test_adjust_window_command_renders_window_poster(self):
+        """/调价窗口 也出海报（kind=window → 模板 data-kind=window）。"""
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+
+        pred, prices = self._oil_fixtures()
+        handler = self.provider.commands()[1].handler
+        with tempfile.TemporaryDirectory() as tmp:
+            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
+            os.makedirs(posters_dir, exist_ok=True)
+            html_path = os.path.join(posters_dir, "poster_html_window.png")
+            with open(html_path, "wb") as handle:
+                handle.write(b"png")
+            cctx = self._oil_cctx(data_dir=tmp, today="2026-12-18")
             with (
                 mock.patch(
                     "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
                     new=mock.AsyncMock(return_value=(pred, prices)),
                 ),
                 mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=True,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(return_value=None),
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    return_value=None,
-                ),
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=html_path),
+                ) as html_render,
             ):
                 reply = await handler(self._oil_event(), "", cctx)
-            self.assertIsInstance(reply, str)
-            self.assertIn("江苏油价", reply)
+            self.assertIsInstance(reply, CommandReply)
+            self.assertIn("调价窗口", reply.text)
+            self.assertEqual(reply.image_path, html_path)
+            data = html_render.call_args.args[0]
+            self.assertEqual(data["kind"], "window")
+            self.assertEqual(data["fuels"], [])
+            self.assertEqual(data["tail"], "以发改委公告为准")
+
+    async def test_adjust_window_command_text_only_when_render_fails(self):
+        pred, prices = self._oil_fixtures()
+        handler = self.provider.commands()[1].handler
+        with tempfile.TemporaryDirectory() as tmp:
+            cctx = self._oil_cctx(data_dir=tmp, today="2026-12-18")
+            with mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, prices)),
+            ):
+                reply = await handler(self._oil_event(), "", cctx)
+        self.assertIsInstance(reply, str)
+        self.assertIn("调价窗口", reply)
 
     def test_parse_fuels_fallback_keeps_92(self):
         self.assertEqual(OilPriceProvider._parse_fuels({}), ["92"])
@@ -1507,14 +1246,17 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
             {
                 "province": ["江苏"],
                 "fuels": ["92", "95", "98", "0"],
-                "show_forecast": True,
-                "image": True,
+                "send_mode": "both",
             },
         )
         actor = Actor(umo=umo, sender_id="u1", scope="group")
         handler = self.provider.commands()[0].handler
         with tempfile.TemporaryDirectory() as tmp:
-            bg_file = _write_temp_file(tmp, "bg.png")
+            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
+            os.makedirs(posters_dir, exist_ok=True)
+            html_path = os.path.join(posters_dir, "poster_html_query.png")
+            with open(html_path, "wb") as handle:
+                handle.write(b"png")
             cctx = self._cctx(
                 actor=actor,
                 db=self.db,
@@ -1528,17 +1270,9 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
                     new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
                 ),
                 mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=True,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(return_value=bg_file),
-                ) as generate,
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ) as render,
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=html_path),
+                ) as html_render,
             ):
                 reply = await handler(self._event(), "江苏", cctx)
             self.assertIsInstance(reply, CommandReply)
@@ -1547,24 +1281,23 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(label, reply.text)
             self.assertNotIn("89", reply.text)
             self.assertIn("（预测 ↓降约 0.24~0.26）", reply.text)
-            generate.assert_awaited_once()
-            prompt = generate.call_args.args[1]
-            self.assertIn("只画背景和装饰插画", prompt)
-            self.assertIn("绝对不要出现任何文字", prompt)
-            self.assertIn("极简红：{province}", prompt)
-            self.assertNotIn("89", prompt)
-            self.assertNotIn("0号柴油", prompt)
-            render.assert_called_once()
-            data = render.call_args.args[0]
+            html_render.assert_awaited_once()
+            data = html_render.call_args.args[0]
+            self.assertEqual(
+                [row["full_label"] for row in data["fuels"]],
+                ["92 号汽油", "95 号汽油", "98 号汽油", "0 号柴油"],
+            )
             self.assertEqual(
                 [row["label"] for row in data["fuels"]],
-                ["92号汽油", "95号汽油", "98号汽油", "0号柴油"],
+                ["汽油", "汽油", "汽油", "柴油"],
             )
             self.assertNotIn("89", [row["fuel"] for row in data["fuels"]])
-            self.assertEqual(data["fuels"][0]["badge"], "预测 ↓降约 0.24~0.26")
+            # 涨跌列文案只放数字，箭头 / 前缀由渲染层按 badge_kind 推导
+            self.assertEqual(data["fuels"][0]["badge"], "0.24~0.26")
             self.assertEqual(data["fuels"][0]["badge_kind"], "down")
-            self.assertEqual(data["fuels"][1]["badge"], "预测 ↓降约 0.25~0.28")
-            self.assertEqual(data["fuels"][3]["badge"], "预测 ↓降约 0.26~0.28")
+            self.assertEqual(data["fuels"][0]["badge_text"], "预测 ↓降约 0.24~0.26")
+            self.assertEqual(data["fuels"][1]["badge"], "0.25~0.28")
+            self.assertEqual(data["fuels"][3]["badge"], "0.26~0.28")
             self.assertIn("预计每吨下调约 300–330 元", data["forecast_text"])
             self.assertNotIn("⚡", data["forecast_text"])
             self.assertEqual(data["countdown"]["days"], 6)
@@ -1574,7 +1307,8 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(data["countdown"]["text_sub"], "天")
 
-    async def test_oil_query_hides_forecast_and_poster_forecast_when_disabled(self):
+    async def test_oil_query_hides_forecast_when_config_disables_it(self):
+        """预测展示改读内容源配置 forecast_enable（订阅参数 show_forecast 已下线）。"""
         from astrbot_plugin_push_hub.hub.commands import CommandReply
         from astrbot_plugin_push_hub.hub.permissions import Actor
 
@@ -1582,21 +1316,20 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         _insert_oil_item(
             self.db,
             umo,
-            {
-                "province": ["江苏"],
-                "fuels": ["92"],
-                "show_forecast": False,
-                "image": True,
-            },
+            {"province": ["江苏"], "fuels": ["92"], "send_mode": "both"},
         )
         actor = Actor(umo=umo, sender_id="u1", scope="group")
         handler = self.provider.commands()[0].handler
         with tempfile.TemporaryDirectory() as tmp:
-            bg_file = _write_temp_file(tmp, "bg.png")
+            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
+            os.makedirs(posters_dir, exist_ok=True)
+            html_path = os.path.join(posters_dir, "poster_html_query.png")
+            with open(html_path, "wb") as handle:
+                handle.write(b"png")
             cctx = self._cctx(
                 actor=actor,
                 db=self.db,
-                config=self._style_config(),
+                config=dict(self._style_config(), forecast_enable=False),
                 prefs=self._prefs(),
                 data_dir=tmp,
             )
@@ -1606,17 +1339,9 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
                     new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
                 ),
                 mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                    return_value=True,
-                ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(return_value=bg_file),
-                ) as generate,
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    side_effect=_fake_render_poster,
-                ) as render,
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=html_path),
+                ) as html_render,
             ):
                 reply = await handler(self._event(), "", cctx)
             self.assertIsInstance(reply, CommandReply)
@@ -1626,75 +1351,91 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("预计每吨", text)
             self.assertNotIn("预测", text)
             self.assertIn("📅 距下次调价窗口", text)
-            data = render.call_args.args[0]
+            data = html_render.call_args.args[0]
+            self.assertFalse(data["forecast_enable"])
             self.assertFalse(data["show_forecast"])
-            self.assertEqual([row["label"] for row in data["fuels"]], ["92号汽油"])
+            self.assertEqual([row["full_label"] for row in data["fuels"]], ["92 号汽油"])
             self.assertEqual(data["fuels"][0]["badge"], "")
+            self.assertEqual(data["fuels"][0]["badge_kind"], "neutral")
             self.assertEqual(data["forecast_text"], "未开启预测展示")
-            bg_prompt = generate.call_args.args[1]
-            self.assertIn("只画背景和装饰插画", bg_prompt)
-            self.assertNotIn("每吨", bg_prompt)
-            self.assertNotIn("预测", bg_prompt)
-        # 海报 fields 使用订阅项 show_forecast=False，且不输出预测数字
-        meta = {
-            "kind": "regular",
-            "province": "江苏",
-            "fuels": ["92"],
-            "show_forecast": False,
-            "prediction": self._pred().to_dict(),
-            "province_prices": self.provider._province_prices_meta(self._prices()),
-        }
-        content = Content(
-            provider_id="oil_price",
-            content_key="k",
-            date="2026-12-18",
-            text=text,
-            meta=meta,
-        )
-        fields = self.provider._poster_fields(content, meta)
-        self.assertEqual(fields["forecast"], "未开启预测展示")
-        self.assertNotIn("每吨", fields["forecast"])
-        fields_on = self.provider._poster_fields(content, dict(meta, show_forecast=True))
-        self.assertIn("每吨", fields_on["forecast"])
 
-    async def test_oil_query_returns_text_without_image_when_subscription_disables_image(
-        self,
-    ):
+    async def test_oil_query_send_mode_text_skips_poster(self):
+        """send_mode=text：命令路径不出图，直接返回纯文字。"""
         from astrbot_plugin_push_hub.hub.permissions import Actor
 
         umo = "telegram:GroupMessage:1"
         _insert_oil_item(
             self.db,
             umo,
-            {
-                "province": ["江苏"],
-                "fuels": ["92"],
-                "show_forecast": True,
-                "image": False,
-            },
+            {"province": ["江苏"], "fuels": ["92"], "send_mode": "text"},
         )
         actor = Actor(umo=umo, sender_id="u1", scope="group")
-        cctx = self._cctx(actor=actor, db=self.db, prefs=self._prefs(enable=True))
-        sent = []
         handler = self.provider.commands()[0].handler
+        window_handler = self.provider.commands()[1].handler
+        cctx = self._cctx(actor=actor, db=self.db, prefs=self._prefs())
         with (
             mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
                 new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
             ),
             mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                side_effect=AssertionError("订阅项关闭海报时不应检查服务"),
-            ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(side_effect=AssertionError("订阅项关闭海报时不应生图")),
-            ),
+                "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                new=mock.AsyncMock(
+                    side_effect=AssertionError("send_mode=text 不应出图")
+                ),
+            ) as html_render,
         ):
-            reply = await handler(self._event(sent), "", cctx)
+            reply = await handler(self._event(), "", cctx)
+            window_reply = await window_handler(self._event(), "", cctx)
         self.assertIsInstance(reply, str)
         self.assertIn("92 号汽油", reply)
-        self.assertEqual(sent, [])
+        self.assertIsInstance(window_reply, str)
+        self.assertIn("调价窗口", window_reply)
+        html_render.assert_not_awaited()
+
+    async def test_oil_query_send_mode_image_still_carries_text(self):
+        """send_mode=image：命令回执必须带非空文字（分发器会丢弃空文本回执）。"""
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+        from astrbot_plugin_push_hub.hub.permissions import Actor
+
+        umo = "telegram:GroupMessage:1"
+        _insert_oil_item(
+            self.db,
+            umo,
+            {"province": ["江苏"], "fuels": ["92"], "send_mode": "image"},
+        )
+        actor = Actor(umo=umo, sender_id="u1", scope="group")
+        handler = self.provider.commands()[0].handler
+        with tempfile.TemporaryDirectory() as tmp:
+            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
+            os.makedirs(posters_dir, exist_ok=True)
+            html_path = os.path.join(posters_dir, "poster_html_query.png")
+            with open(html_path, "wb") as handle:
+                handle.write(b"png")
+            cctx = self._cctx(
+                actor=actor,
+                db=self.db,
+                prefs=self._prefs(),
+                data_dir=tmp,
+            )
+            with (
+                mock.patch(
+                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                    new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+                ),
+                mock.patch(
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=html_path),
+                ) as html_render,
+            ):
+                reply = await handler(self._event(), "", cctx)
+            self.assertIsInstance(reply, CommandReply)
+            self.assertTrue(reply.text)
+            self.assertIn("92 号汽油", reply.text)
+            self.assertEqual(reply.image_path, html_path)
+            self.assertEqual(
+                html_render.call_args.args[0]["kind"], "daily"
+            )
 
     async def test_query_defaults_to_subscription_province_and_supports_arg_province(
         self,
@@ -1705,12 +1446,7 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         _insert_oil_item(
             self.db,
             umo,
-            {
-                "province": ["浙江"],
-                "fuels": ["92"],
-                "show_forecast": False,
-                "image": True,
-            },
+            {"province": ["浙江"], "fuels": ["92"], "send_mode": "text"},
         )
         actor = Actor(umo=umo, sender_id="u1", scope="group")
         cctx = self._cctx(actor=actor, db=self.db, prefs=self._prefs(enable=False))
@@ -1733,7 +1469,7 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         ) as run_mock:
             window_reply = await window_handler(self._event(), "", cctx)
             self.assertIn("调价窗口", window_reply)
-            # 主动查窗口明细不受 show_forecast=False 影响
+            # 主动查窗口明细不受 forecast_enable 影响
             self.assertIn("预测：每吨下调约 300–330 元", window_reply)
             self.assertEqual(run_mock.await_args.kwargs["province"], "浙江")
 
@@ -1771,8 +1507,7 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         query = self.provider._resolve_query_params(cctx, None)
         self.assertEqual(query["province"], "江苏")
         self.assertEqual(query["fuels"], ["92", "95", "98"])
-        self.assertTrue(query["show_forecast"])
-        self.assertTrue(query["image"])
+        self.assertEqual(query["send_mode"], "both")
 
         handler = self.provider.commands()[0].handler
         with mock.patch(
@@ -1794,23 +1529,13 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         _insert_oil_item(
             self.db,
             umo,
-            {
-                "province": ["广东"],
-                "fuels": ["92"],
-                "show_forecast": True,
-                "image": True,
-            },
+            {"province": ["广东"], "fuels": ["92"], "send_mode": "image"},
             visibility="group",
         )
         _insert_oil_item(
             self.db,
             umo,
-            {
-                "province": ["江苏"],
-                "fuels": ["92", "95", "98", "0"],
-                "show_forecast": False,
-                "image": False,
-            },
+            {"province": ["江苏"], "fuels": ["92", "95", "98", "0"], "send_mode": "text"},
             visibility="self_only",
             owner_sender_id="u1",
         )
@@ -1822,19 +1547,16 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         by_js = self.provider._resolve_query_params(cctx, "江苏")
         self.assertEqual(by_js["province"], "江苏")
         self.assertEqual(by_js["fuels"], ["92", "95", "98", "0"])
-        self.assertFalse(by_js["show_forecast"])
-        self.assertFalse(by_js["image"])
+        self.assertEqual(by_js["send_mode"], "text")
 
         by_gd = self.provider._resolve_query_params(cctx, "广东")
         self.assertEqual(by_gd["fuels"], ["92"])
-        self.assertTrue(by_gd["show_forecast"])
-        self.assertTrue(by_gd["image"])
+        self.assertEqual(by_gd["send_mode"], "image")
 
-        # 未传参按主项（self_only 优先）的省份与开关
+        # 未传参按主项（self_only 优先）的省份与消息形态
         default_query = self.provider._resolve_query_params(cctx, None)
         self.assertEqual(default_query["province"], "江苏")
-        self.assertFalse(default_query["show_forecast"])
-        self.assertFalse(default_query["image"])
+        self.assertEqual(default_query["send_mode"], "text")
 
         # 无订阅项 / 缺失 actor、db 时安全回退默认值
         self.assertEqual(self.provider._active_query_items(None), [])
@@ -1844,8 +1566,20 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         fallback = self.provider._resolve_query_params(None, "浙江")
         self.assertEqual(fallback["province"], "江苏")
         self.assertEqual(fallback["fuels"], ["92", "95", "98"])
-        self.assertTrue(fallback["show_forecast"])
-        self.assertTrue(fallback["image"])
+        self.assertEqual(fallback["send_mode"], "both")
+
+    def test_send_mode_falls_back_to_both_for_missing_or_invalid(self):
+        self.assertEqual(OilPriceProvider._send_mode({}), "both")
+        self.assertEqual(OilPriceProvider._send_mode(None), "both")
+        self.assertEqual(OilPriceProvider._send_mode({"send_mode": ""}), "both")
+        self.assertEqual(OilPriceProvider._send_mode({"send_mode": "  "}), "both")
+        self.assertEqual(OilPriceProvider._send_mode({"send_mode": "bogus"}), "both")
+        for mode in ("both", "text", "image"):
+            self.assertEqual(OilPriceProvider._send_mode({"send_mode": mode}), mode)
+        self.assertEqual(OilPriceProvider._form_for("both"), "text_then_image")
+        self.assertEqual(OilPriceProvider._form_for("text"), "text_only")
+        self.assertEqual(OilPriceProvider._form_for("image"), "image_only")
+        self.assertEqual(OilPriceProvider._form_for("bogus"), "text_then_image")
 
     def test_province_arg_and_resolve_province_compat(self):
         self.assertIsNone(OilPriceProvider._province_arg(""))
@@ -1861,23 +1595,23 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
 class OilPriceRegistryTest(unittest.TestCase):
     def test_registry_contains_oil_price_in_stable_order(self):
         registry = build_default_registry()
-        self.assertEqual(registry.ids(), ["demo", "oil_price"])
+        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope"])
         provider = registry.get("oil_price")
         self.assertIsInstance(provider, OilPriceProvider)
         self.assertEqual(provider.name, "油价")
-        self.assertEqual(len(registry), 2)
+        self.assertEqual(len(registry), 3)
 
     def test_build_builtin_providers_injects_context(self):
         context = object()
         providers = build_builtin_providers(context)
         self.assertEqual(
             [type(p).__name__ for p in providers],
-            ["TestSourceProvider", "OilPriceProvider"],
+            ["TestSourceProvider", "OilPriceProvider", "HoroscopeProvider"],
         )
         for provider in providers:
             self.assertIs(provider.context, context)
         no_ctx = build_builtin_providers()
-        self.assertEqual(len(no_ctx), 2)
+        self.assertEqual(len(no_ctx), 3)
         self.assertTrue(all(p.context is None for p in no_ctx))
 
 
@@ -1965,36 +1699,59 @@ class OilSubscribeExpandTest(unittest.TestCase):
         )
 
     def test_variant_summary_matches_legacy_copy(self):
+        """确认页摘要：播报类型｜省份｜消息形态｜调度。"""
         self.assertEqual(
             self.provider.variant_summary(
                 {"kind": "regular", "province": "江苏"}, "daily", [], "08:30"
             ),
-            "· 油价播报｜江苏｜每天 08:30",
+            "· 油价播报｜江苏｜文字 + 海报｜每天 08:30",
         )
         self.assertEqual(
             self.provider.variant_summary(
-                {"kind": "regular", "province": "江苏"}, "weekly", [1, 3], "08:30"
+                {"kind": "regular", "province": "江苏", "send_mode": "text"},
+                "weekly",
+                [1, 3],
+                "08:30",
             ),
-            "· 油价播报｜江苏｜每周一、三 08:30",
+            "· 油价播报｜江苏｜仅文字｜每周一、三 08:30",
+        )
+        self.assertEqual(
+            self.provider.variant_summary(
+                {"kind": "regular", "province": "江苏", "send_mode": "image"},
+                "daily",
+                [],
+                "08:30",
+            ),
+            "· 油价播报｜江苏｜仅海报｜每天 08:30",
+        )
+        # 缺省 / 非法 send_mode 回退「文字 + 海报」
+        self.assertEqual(
+            self.provider.variant_summary(
+                {"kind": "regular", "province": "江苏", "send_mode": "bogus"},
+                "daily",
+                [],
+                "08:30",
+            ),
+            "· 油价播报｜江苏｜文字 + 海报｜每天 08:30",
         )
         self.assertEqual(
             self.provider.variant_summary(
                 {"kind": "official", "province": "江苏"}, "event", [], "09:00"
             ),
-            "· 调价公告｜事件触发（公告发布时推送）",
+            "· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）",
         )
         self.assertEqual(
             self.provider.variant_summary(
                 {"kind": "monthly", "province": "江苏"}, "daily", [], "09:00"
             ),
-            "· 月度走势｜江苏｜每月 1 日 09:00",
+            "· 月度走势｜江苏｜文字 + 海报｜每月 1 日 09:00",
         )
         # 兼容列表/标量入参与缺失 kind（返回 None 交由内核通用摘要兜底）
         self.assertEqual(
             self.provider.variant_summary(
                 {"kind": ["regular"], "province": ["浙江"]}, "daily", [], "08:30"
             ),
-            "· 油价播报｜浙江｜每天 08:30",
+            "· 油价播报｜浙江｜文字 + 海报｜每天 08:30",
         )
         self.assertIsNone(self.provider.variant_summary({}, "daily", [], "09:00"))
 

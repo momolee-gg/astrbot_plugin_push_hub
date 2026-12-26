@@ -680,6 +680,34 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         # 转义后再包链接：只允许安全属性，不接受未转义 HTML
         self.assertIn("const safe = esc(url);", self.script)
 
+    def test_external_link_open_fallback(self):
+        # 插件页在受限 iframe 内，新标签页会被浏览器拦掉：点击必须走「先尝试打开 → 复制链接 → 兜底弹窗」
+        for token in (
+            "function bindExternalLinks",
+            "function openExternalUrl",
+            "function copyTextToClipboard",
+            "function legacyCopyText",
+            "function showExtLinkToast",
+            "function openExtLinkDialog",
+            "function closeExtLinkDialog",
+            't.closest("a[href]")',
+            'window.open(url, "_blank")',
+            "已复制链接，请粘贴到浏览器新标签页打开",
+            "在浏览器中打开链接",
+            'data-ext-link="1"',
+        ):
+            self.assertIn(token, self.script, f"缺少外链兜底实现：{token}")
+        self.assertIn("bindExternalLinks();", self.script)
+        self.assertIn("ext-link-toast", self.html)
+        ext = self._script_slice("function openExternalUrl", "function bindExternalLinks")
+        self.assertIn("copyTextToClipboard(url)", ext)
+        self.assertIn("showExtLinkToast(url)", ext)
+        self.assertIn("openExtLinkDialog(url)", ext)
+        # 只接管 http(s) 外链，站内 hash 链接不受影响
+        handler = self._script_slice("function bindExternalLinks", "function setStatus")
+        self.assertIn("/^https?:\\/\\//i.test(href)", handler)
+        self.assertIn("e.preventDefault();", handler)
+
     def test_poster_engine_card_and_polling(self):
         for token in (
             "HTML 渲染引擎（Chromium）",
@@ -800,7 +828,14 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "new Map()",
             "mouseover",
             "mouseout",
-            "oil-price/poster-preview",
+            "psApiPath",
+            "psEditorProvider",
+            "psRowProvider",
+            "psBuiltinStyleNames",
+            "psApplyStyleMeta",
+            "builtin_names",
+            "data-ps-provider",
+            'psApiPath(psRowProvider(row), "poster-preview")',
             "psPreviewPopover",
             'f.name === "gen_styles"',
             "data-poster-styles",
@@ -828,7 +863,6 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "收起",
             "风格名称",
             "风格描述",
-            "POSTER_BUILTIN_DEFAULTS",
             "setTimeout",
             "120",
             "200",
@@ -836,10 +870,17 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             self.assertIn(token, self.script, f"缺少海报风格列表/预览实现：{token}")
         # 新渲染器仅在 gen_styles 字段启用，其余 objects 字段仍走旧编辑器
         self.assertIn(
-            'if (f.name === "gen_styles") return posterStylesEditorHtml(f, value);',
+            'if (f.name === "gen_styles") return posterStylesEditorHtml(f, value, opts);',
             self.script,
         )
         self.assertIn("return objectsEditorHtml(f, value);", self.script)
+        # 内置风格默认表不再前端硬编码，由 poster-style-defaults 接口下发
+        self.assertNotIn("POSTER_BUILTIN_DEFAULTS", self.script)
+        self.assertNotIn("PS_BUILTIN_STYLE_NAMES", self.script)
+        self.assertIn(
+            "fieldHtml(f, values[f.name], { providerId: provider.id })",
+            self.script,
+        )
         # 默认折叠：行内编辑面板默认带 hidden，编辑字段仍在 [data-object-item] 内供收集
         row = self._script_slice(
             "function posterStyleRowHtml", "function posterStylesEditorHtml"
@@ -921,17 +962,14 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         modal_z = self.html.index("z-index: 10000")
         self.assertLess(preview_z, modal_z)
         for token in (
-            "oil-price/poster-style-defaults",
-            "oil-price/custom-style/upload",
-            "oil-price/custom-style/list",
-            "oil-price/custom-style/delete",
-            "oil-price/custom-style/example",
-            "PS_BUILTIN_STYLE_NAMES",
-            "手账种草风",
-            "汽车杂志风",
-            "民生提醒风",
-            "通勤插画风格",
-            "国潮水墨风",
+            "psApiPath",
+            'psApiPath(psEditorProvider(editor), "poster-style-defaults")',
+            'psApiPath(uploadProviderId, "custom-style/upload")',
+            'psApiPath(providerId, "custom-style/list")',
+            'psApiPath(psEditorProvider(editor), "custom-style/delete")',
+            'psApiPath(psActiveProviderId(), "custom-style/example")',
+            "psBuiltinStyleNames",
+            "builtin_names",
             "psCustomStyles",
             "loadCustomPosterStyles",
             "deleteCustomPosterTemplate",
@@ -964,7 +1002,11 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "function restoreBuiltinPosterStyles", "function psCustomStyleListEntry"
         )
         self.assertIn('armConfirm(trigger, "确认恢复默认？"', restore)
-        self.assertIn('bridge.apiGet("oil-price/poster-style-defaults")', restore)
+        self.assertIn(
+            'bridge.apiGet(psApiPath(psEditorProvider(editor), "poster-style-defaults"))',
+            restore,
+        )
+        self.assertIn("psApplyStyleMeta(res)", restore)
         self.assertIn("list.innerHTML = styles.map", restore)
         # 恢复默认风格仅重建列表，不再清空预览缓存（仅上传/删除自定义模板后清空）
         self.assertNotIn("psPreviewCache.clear()", restore)
@@ -978,7 +1020,10 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         upload_submit = self._script_slice(
             "async function psUploadSubmit", "function psPositionPreviewPopover"
         )
-        self.assertIn('bridge.apiPost("oil-price/custom-style/upload"', upload_submit)
+        self.assertIn(
+            'bridge.apiPost(psApiPath(uploadProviderId, "custom-style/upload")',
+            upload_submit,
+        )
         self.assertIn("width: dim.width", upload_submit)
         self.assertIn("height: dim.height", upload_submit)
         self.assertIn("source_filename: psUploadFileName", upload_submit)
@@ -989,21 +1034,33 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         download = self._script_slice(
             "async function psUploadDownloadExample", "function psUploadSelectedRatio"
         )
-        self.assertIn('bridge.apiGet("oil-price/custom-style/example")', download)
+        self.assertIn(
+            'bridge.apiGet(psApiPath(psActiveProviderId(), "custom-style/example"))',
+            download,
+        )
         self.assertIn("new Blob", download)
         self.assertIn("URL.createObjectURL", download)
         self.assertIn("custom_poster_example.html", download)
         load_custom = self._script_slice(
             "async function loadCustomPosterStyles", "function deleteCustomPosterTemplate"
         )
-        self.assertIn('bridge.apiGet("oil-price/custom-style/list")', load_custom)
+        self.assertIn(
+            'bridge.apiGet(psApiPath(providerId, "custom-style/list"))', load_custom
+        )
+        self.assertIn(
+            'bridge.apiGet(psApiPath(providerId, "poster-style-defaults"))', load_custom
+        )
+        self.assertIn("psApplyStyleMeta(meta)", load_custom)
         self.assertIn("catch (e)", load_custom)
         self.assertIn("loadCustomPosterStyles(app);", self.script)
         delete_tpl = self._script_slice(
             "function deleteCustomPosterTemplate", "function psUploadSetError"
         )
         self.assertIn('armConfirm(btn, "确认删除模板文件？"', delete_tpl)
-        self.assertIn('bridge.apiPost("oil-price/custom-style/delete"', delete_tpl)
+        self.assertIn(
+            'bridge.apiPost(psApiPath(psEditorProvider(editor), "custom-style/delete")',
+            delete_tpl,
+        )
         self.assertIn("psCustomStyles.delete(name)", delete_tpl)
         self.assertIn("psPreviewCache.clear()", delete_tpl)
         self.assertNotIn("row.parentNode.removeChild", delete_tpl)
@@ -1033,14 +1090,16 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn("ICON_SPRITE_IDS", icon_slice)
         self.assertIn("ICON_SPRITE_IDS.has(key)", icon_slice)
         self.assertIn('? key : "info"', icon_slice)
-        # 前后端限制值 / 默认风格来源注释已同步标注
+        # 前后端限制值注释已同步标注；默认风格表改由后端 poster-style-defaults 下发
         for token in (
             "custom_styles.MAX_HTML_BYTES",
             "custom_styles.MAX_NAME_LEN",
             "custom_styles.ALLOWED_CUSTOM_SIZES",
-            "params.DEFAULT_GEN_STYLES",
         ):
             self.assertIn(token, self.html)
+        self.assertNotIn("params.DEFAULT_GEN_STYLES", self.html)
+        self.assertNotIn("手账种草风", self.script)
+        self.assertIn("builtin_names", self.script)
 
     def test_provider_subpage_enable_checkbox_removed(self):
         self.assertNotIn("enableToggle", self.script)

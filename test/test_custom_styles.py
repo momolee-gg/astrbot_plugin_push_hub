@@ -4,7 +4,6 @@ import os
 import re
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 from astrbot.api import web as web_api
@@ -533,23 +532,29 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_data_dir_empty_keeps_builtin_behavior(self):
+        """无 data_dir / 未知风格 / 已下线旧风格：一律回退内置 oil_board。"""
         self._save(name="我的模板")
         builtin = poster_html.build_poster_html(
+            _sample_data(), style_name="油价牌价", date_str="2026-12-22"
+        )
+        self.assertIn('<article class="poster"', builtin)
+        self.assertNotIn("{{", builtin)
+        # 旧风格名宽松回退内置模板
+        legacy = poster_html.build_poster_html(
             _sample_data(), style_name="红色促销", date_str="2026-12-22"
         )
-        self.assertIn("red_promo", builtin)
-        self.assertNotIn("{{", builtin)
+        self.assertEqual(legacy, builtin)
         custom_without_dir = poster_html.build_poster_html(
             _sample_data(), style_name="我的模板", date_str="2026-12-22"
         )
-        self.assertIn("red_promo", custom_without_dir)
+        self.assertEqual(custom_without_dir, builtin)
         unknown = poster_html.build_poster_html(
             _sample_data(),
             style_name="完全未知风格",
             date_str="2026-12-22",
             data_dir=self.provider_dir,
         )
-        self.assertIn("red_promo", unknown)
+        self.assertEqual(unknown, builtin)
 
     def test_custom_template_ignores_background_path(self):
         self._save(
@@ -724,7 +729,7 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertNotEqual(os.path.basename(path_no_bg), os.path.basename(path_updated))
 
-    async def test_render_unknown_without_custom_falls_back_to_red_promo(self):
+    async def test_render_unknown_without_custom_falls_back_to_oil_board(self):
         captured = {}
 
         async def fake_render(
@@ -736,8 +741,12 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
             scale=1,
             data_dir="",
             timeout=45.0,
+            full_page=False,
         ):
             captured["html"] = html_text
+            captured["width"] = width
+            captured["height"] = height
+            captured["full_page"] = full_page
             with open(out_path, "wb") as fh:
                 fh.write(b"png")
             return True
@@ -754,7 +763,10 @@ class CustomStylePosterHtmlTest(unittest.IsolatedAsyncioTestCase):
                 data_dir=self.provider_dir,
             )
         self.assertIsNotNone(path)
-        self.assertIn("red_promo", captured["html"])
+        self.assertIn('<article class="poster"', captured["html"])
+        self.assertEqual(captured["width"], 750)
+        self.assertEqual(captured["height"], 750)
+        self.assertTrue(captured["full_page"])
 
 
 class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
@@ -780,7 +792,7 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
             "province": "江苏",
             "date": "2026-12-22",
             "fuels": ["92"],
-            "show_forecast": False,
+            "forecast_enable": False,
             "poster_style": style_name,
         }
 
@@ -792,7 +804,8 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
             "gen_style_mode": "fixed",
         }
 
-    async def test_custom_style_skips_ai_background_and_uses_html(self):
+    async def test_custom_style_uses_html_template(self):
+        """自定义模板：只走 HTML 模板 + Chromium，不查生图服务、不回退 Pillow。"""
         provider = self._make_provider("我的自定义")
         html_path = os.path.join(self.provider_dir, "posters", "custom-ok.png")
         os.makedirs(os.path.dirname(html_path), exist_ok=True)
@@ -805,84 +818,55 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
             ),
             mock.patch(
                 "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                side_effect=AssertionError("自定义模板不应查询 AI 生图"),
-            ),
+                side_effect=AssertionError("重构后不应查询 AI 生图"),
+            ) as available,
             mock.patch(
                 "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(side_effect=AssertionError("自定义模板不应生图")),
-            ),
+                new=mock.AsyncMock(side_effect=AssertionError("重构后不应生图")),
+            ) as generate,
             mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
                 new=mock.AsyncMock(return_value=html_path),
             ) as html_render,
-            mock.patch(
-                "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                side_effect=AssertionError("HTML 成功不应回退 Pillow"),
-            ),
         ):
             result = await provider._render_oil_poster(
                 self._meta("我的自定义"),
                 data_dir=self.provider_dir,
                 config=self._config("我的自定义"),
-                ctx_for_settings=SimpleNamespace(
-                    image_settings=lambda: {"enable": True, "service": "svc"}
-                ),
                 state=None,
             )
         self.assertEqual(result, html_path)
         html_render.assert_awaited_once()
         kwargs = html_render.call_args.kwargs
-        self.assertIsNone(kwargs["background_path"])
         self.assertEqual(kwargs["style_name"], "我的自定义")
         self.assertEqual(kwargs["data_dir"], self.provider_dir)
         self.assertIn(
             os.path.join("provider_data", "oil_price", "posters"), kwargs["out_dir"]
         )
+        available.assert_not_called()
+        generate.assert_not_awaited()
 
-    async def test_custom_style_html_failure_falls_back_to_pillow(self):
+    async def test_custom_style_html_failure_returns_none(self):
+        """HTML 渲染失败：不再有 Pillow 兜底，直接返回 None（调用方只发文字）。"""
         provider = self._make_provider("回退风格")
-        pillow_path = os.path.join(self.provider_dir, "posters", "pillow.png")
-
-        def fake_render_poster(
-            data, *, background_path=None, out_dir="", style_name="", date_str=""
-        ):
-            with open(pillow_path, "wb") as fh:
-                fh.write(b"pillow-png")
-            return pillow_path
-
         with (
             mock.patch(
                 "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
                 return_value=True,
             ),
             mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                side_effect=AssertionError("自定义模板不应查询 AI 生图"),
-            ),
-            mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
                 new=mock.AsyncMock(return_value=None),
             ) as html_render,
-            mock.patch(
-                "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                side_effect=fake_render_poster,
-            ) as pillow_mock,
         ):
             result = await provider._render_oil_poster(
                 self._meta("回退风格"),
                 data_dir=self.provider_dir,
                 config=self._config("回退风格"),
-                ctx_for_settings=SimpleNamespace(
-                    image_settings=lambda: {"enable": True, "service": "svc"}
-                ),
                 state=None,
             )
-        self.assertEqual(result, pillow_path)
+        self.assertIsNone(result)
         html_render.assert_awaited_once()
-        pillow_mock.assert_called_once()
-        kwargs = pillow_mock.call_args.kwargs
-        self.assertIsNone(kwargs["background_path"])
-        self.assertEqual(kwargs["style_name"], "回退风格")
 
 
 class CustomStyleApiTest(unittest.IsolatedAsyncioTestCase):
@@ -919,16 +903,39 @@ class CustomStyleApiTest(unittest.IsolatedAsyncioTestCase):
             "oil-price/custom-style/upload",
             "oil-price/custom-style/delete",
             "oil-price/custom-style/example",
+            "poster/oil_price/poster-preview",
+            "poster/oil_price/poster-style-defaults",
+            "poster/oil_price/custom-style/list",
+            "poster/oil_price/custom-style/upload",
+            "poster/oil_price/custom-style/delete",
+            "poster/oil_price/custom-style/example",
         ):
             self.assertIn("/" + PLUGIN_NAME + "/" + suffix, routes)
 
-    async def test_defaults_returns_deep_copied_ten_styles(self):
+    async def test_generic_poster_routes_serve_same_provider_data(self):
+        legacy = self._json(await self.plugin._web_oil_price_poster_style_defaults())
+        generic = self._json(await self.plugin._poster_style_defaults("oil_price"))
+        self.assertTrue(generic["ok"])
+        self.assertEqual(generic["styles"], legacy["styles"])
+        self.assertEqual(generic["builtin_names"], legacy["builtin_names"])
+        self.assertIn("油价牌价", generic["builtin_names"])
+        self.assertIn("oil_board", generic["builtin_names"])
+        # 已下线的旧风格名不再出现在内置风格表里
+        for legacy_name in ("手账种草风", "红色促销", "red_promo"):
+            self.assertNotIn(legacy_name, generic["builtin_names"])
+        handler = self.plugin._poster_route_handler("_poster_style_defaults", "oil_price")
+        resp = await handler()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._json(resp)["styles"], legacy["styles"])
+
+    async def test_defaults_returns_deep_copied_single_style(self):
         resp = await self.plugin._web_oil_price_poster_style_defaults()
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
         self.assertTrue(payload["ok"])
         styles = payload["styles"]
-        self.assertEqual(len(styles), 10)
+        # 唯一内置风格「油价牌价」
+        self.assertEqual(len(styles), 1)
         for item in styles:
             self.assertIn("name", item)
             self.assertIn("prompt", item)

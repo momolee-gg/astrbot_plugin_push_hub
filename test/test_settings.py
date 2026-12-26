@@ -296,8 +296,10 @@ class ProviderSettingsTest(unittest.TestCase):
 
     def test_list_providers(self):
         providers = settings.list_providers(self.registry, self.cfg)
-        self.assertEqual(len(providers), 2)
-        self.assertEqual([item["id"] for item in providers], ["demo", "oil_price"])
+        self.assertEqual(len(providers), 3)
+        self.assertEqual(
+            [item["id"] for item in providers], ["demo", "oil_price", "horoscope"]
+        )
         demo = providers[0]
         self.assertEqual(demo["id"], "demo")
         self.assertEqual(demo["name"], "测试订阅源")

@@ -1064,13 +1064,18 @@ class QueryTextTest(unittest.TestCase):
 
 class ContentKeyAndHelpersTest(unittest.TestCase):
     def test_keys(self):
+        # 常规播报内容键不再含「展示预测」维度：预测由内容源配置 forecast_enable 决定
         self.assertEqual(
-            make_regular_key("2026-12-18", "江苏", ["95", "92", "92"], True),
-            "oil:regular:2026-12-18:江苏:92+95:1",
+            make_regular_key("2026-12-18", "江苏", ["95", "92", "92"]),
+            "oil:regular:2026-12-18:江苏:92+95",
         )
         self.assertEqual(
-            make_regular_key("2026-12-18", "江苏", ["0", "92"], False),
-            "oil:regular:2026-12-18:江苏:0+92:0",
+            make_regular_key("2026-12-18", "江苏", ["0", "92"]),
+            "oil:regular:2026-12-18:江苏:0+92",
+        )
+        self.assertEqual(
+            make_regular_key("2026-12-18", "江苏", None),
+            "oil:regular:2026-12-18:江苏:",
         )
         self.assertEqual(
             make_forecast_key("2026-12-21", "江苏", ["95", "92"]),

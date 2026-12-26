@@ -106,75 +106,25 @@ PREDICTION_WINDOW_DAYS = 3  # 预测窗口期 = 调价窗口日 D 及前 3 天�
 DEFAULT_WINDOW_DAYS = PREDICTION_WINDOW_DAYS + 1
 PRICE_HISTORY_KEEP_DAYS = 60  # history:{province} 最多保留天数
 
-# 内置 10 套海报风格：
-# - 旧 5 套（红色促销 / 晴空卡通 / 米白简约 / 暖彩水彩 / 深蓝夜色）名称匹配
-#   poster.POSTER_PALETTES 配色模板，支持 AI 生成无文字背景与装饰插画；
-# - 新 5 套（手账种草风 / 汽车杂志风 / 民生提醒风 / 通勤插画风格 / 国潮水墨风）
-#   为内置自带背景 HTML 模板，不使用 AI 背景；prompt 仅作简短说明。
-# 配置 gen_styles 留空时使用。
+# 订阅项级消息形态（每个会话 / 订阅项独立选择，至少一种形态）
+SEND_MODE_BOTH = "both"
+SEND_MODE_TEXT = "text"
+SEND_MODE_IMAGE = "image"
+SEND_MODES: tuple[str, ...] = (SEND_MODE_BOTH, SEND_MODE_TEXT, SEND_MODE_IMAGE)
+SEND_MODE_OPTIONS: tuple[dict[str, str], ...] = (
+    {"value": SEND_MODE_BOTH, "label": "文字 + 海报"},
+    {"value": SEND_MODE_TEXT, "label": "仅文字"},
+    {"value": SEND_MODE_IMAGE, "label": "仅海报"},
+)
+SEND_MODE_LABELS: dict[str, str] = {
+    item["value"]: item["label"] for item in SEND_MODE_OPTIONS
+}
+
+# 唯一内置海报风格「油价牌价」（key=oil_board，750 宽、高度自适应，自带背景与装饰）；
+# 配置 gen_styles 留空 / 非法 / 残留旧风格时使用。
 DEFAULT_GEN_STYLES: tuple[dict[str, Any], ...] = (
     {
-        "name": "红色促销",
-        "enabled": True,
-        "prompt": (
-            "高饱和中国红渐变背景，顶部金色警灯与喇叭装饰，底部加油站与油枪剪影，"
-            "金色光斑与斜向射线点缀，醒目促销氛围，中部留白"
-        ),
-    },
-    {
-        "name": "晴空卡通",
-        "enabled": True,
-        "prompt": (
-            "明亮天蓝色天空渐变背景，顶部白色云朵与太阳，"
-            "底部卡通加油站、小汽车与绿树，圆润可爱的卡通插画风格，中部留白"
-        ),
-    },
-    {
-        "name": "米白简约",
-        "enabled": True,
-        "prompt": (
-            "米白色细腻纸感背景，极简留白，顶部与底部细线边框和少量暗红小圆点装饰，"
-            "干净克制的极简风格"
-        ),
-    },
-    {
-        "name": "暖彩水彩",
-        "enabled": True,
-        "prompt": (
-            "暖橙色水彩晕染背景，柔和笔触与浅黄、橘红水彩斑块，顶部暖色光晕，"
-            "底部淡雅绿植水彩插画，中部留白"
-        ),
-    },
-    {
-        "name": "深蓝夜色",
-        "enabled": True,
-        "prompt": (
-            "深蓝色夜空渐变背景，金色星点与柔和月光光晕，顶部金色警灯装饰，"
-            "底部城市剪影与加油站灯光插画，中部留白"
-        ),
-    },
-    {
-        "name": "手账种草风",
-        "enabled": True,
-        "prompt": "内置 HTML 模板，自带背景与装饰（不使用 AI 背景）",
-    },
-    {
-        "name": "汽车杂志风",
-        "enabled": True,
-        "prompt": "内置 HTML 模板，自带背景与装饰（不使用 AI 背景）",
-    },
-    {
-        "name": "民生提醒风",
-        "enabled": True,
-        "prompt": "内置 HTML 模板，自带背景与装饰（不使用 AI 背景）",
-    },
-    {
-        "name": "通勤插画风格",
-        "enabled": True,
-        "prompt": "内置 HTML 模板，自带背景与装饰（不使用 AI 背景）",
-    },
-    {
-        "name": "国潮水墨风",
+        "name": "油价牌价",
         "enabled": True,
         "prompt": "内置 HTML 模板，自带背景与装饰（不使用 AI 背景）",
     },

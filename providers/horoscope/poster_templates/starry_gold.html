@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{star}} · 星座运势</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #0a0e1a;
+    color: #e5e7eb;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---------- 海报本体：宽 750（手机竖屏适配），高随内容 ---------- */
+  .poster {
+    position: relative;
+    width: 750px;            /* 手机竖屏适配：375@2x 设计稿宽度 */
+    height: auto;            /* 关键：不设固定高度，内容多长海报就多高 */
+    min-height: 750px;
+    overflow: hidden;
+    isolation: isolate;
+    transform-origin: top left;
+    transform: scale(var(--s, 1));
+    color: var(--ink);
+    background:
+      radial-gradient(90% 48% at 82% -8%, var(--glow) 0%, transparent 62%),
+      radial-gradient(85% 46% at 6% 104%, var(--glow2) 0%, transparent 66%),
+      linear-gradient(168deg, var(--bg1) 0%, var(--bg2) 52%, var(--bg3) 100%);
+    font-family: "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+    /* 深色主题默认值，浅色主题在各自规则里覆盖 */
+    --ink: #ffffff;
+    --sub: rgba(255, 255, 255, .76);
+    --accent: #f4c76b;
+    --accent2: #ffe6ad;
+    --card: rgba(255, 255, 255, .07);
+    --line: rgba(255, 255, 255, .18);
+    --chip: rgba(255, 255, 255, .14);
+    --chip-ink: #ffffff;
+    --glow: rgba(255, 255, 255, .18);
+    --glow2: rgba(255, 255, 255, .14);
+    --band: rgba(255, 255, 255, .05);
+    --dot: rgba(255, 255, 255, .88);
+    --bar: rgba(255, 255, 255, .16);
+    --name-shadow: 0 6px 30px rgba(0, 0, 0, .28);
+  }
+
+  /* ---------- 背景装饰：全部铺满 .deco，随高度延伸 ---------- */
+  .deco { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+  .deco .dots {
+    position: absolute; inset: 0; opacity: .55;
+    background-image:
+      radial-gradient(2px 2px at 30px 40px, var(--dot), transparent),
+      radial-gradient(1.5px 1.5px at 120px 90px, var(--dot), transparent),
+      radial-gradient(2px 2px at 210px 30px, var(--dot), transparent),
+      radial-gradient(1.5px 1.5px at 300px 120px, var(--dot), transparent),
+      radial-gradient(2.5px 2.5px at 380px 60px, var(--dot), transparent),
+      radial-gradient(1.5px 1.5px at 70px 180px, var(--dot), transparent),
+      radial-gradient(2px 2px at 170px 210px, var(--dot), transparent),
+      radial-gradient(1.5px 1.5px at 260px 170px, var(--dot), transparent),
+      radial-gradient(2px 2px at 350px 230px, var(--dot), transparent),
+      radial-gradient(1.5px 1.5px at 40px 260px, var(--dot), transparent);
+    background-size: 420px 300px;   /* 平铺，海报再高也铺满 */
+  }
+  .deco .band {
+    position: absolute; inset: 0;
+    background: linear-gradient(118deg, transparent 32%, var(--band) 50%, transparent 68%);
+  }
+  .deco .glow-top {
+    position: absolute; top: -200px; right: -160px; width: 600px; height: 600px; border-radius: 50%;
+    background: radial-gradient(circle, var(--glow) 0%, transparent 66%);
+  }
+  .deco .glow-bottom {
+    position: absolute; bottom: -220px; left: -160px; width: 620px; height: 620px; border-radius: 50%;
+    background: radial-gradient(circle, var(--glow2) 0%, transparent 68%);
+  }
+  .deco .constellation {
+    position: absolute; top: 46px; right: 40px; width: 240px; height: 168px;
+    color: var(--accent); opacity: .62;
+  }
+  .deco .glyph {
+    position: absolute; bottom: 20px; right: 32px;
+    font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans", sans-serif;
+    font-size: 280px; line-height: .9; color: var(--accent); opacity: .08;
+  }
+
+  /* ---------- 内容层 ---------- */
+  .inner {
+    position: relative; z-index: 1;
+    display: flex; flex-direction: column; gap: 20px;
+    padding: 44px 40px 34px;
+  }
+
+  /* 顶部：星座识别 */
+  .hero { display: flex; flex-direction: column; gap: 8px; padding-right: 210px; }
+  .hero-meta {
+    font-size: 18px; font-weight: 700; letter-spacing: 3px; color: var(--accent);
+    font-family: "Segoe UI Symbol", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  }
+  .hero-name {
+    font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+    font-size: 66px; font-weight: 900; letter-spacing: 4px; line-height: 1.08;
+    text-shadow: var(--name-shadow);
+  }
+  .hero-date { font-size: 22px; letter-spacing: 2px; color: var(--sub); }
+  .hero-overall {
+    display: inline-flex; align-items: center; gap: 10px; align-self: flex-start;
+    padding: 8px 18px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--card);
+  }
+  .hero-overall .lbl { font-size: 18px; letter-spacing: 2px; color: var(--sub); }
+  .hero-overall .stars { font-size: 28px; font-weight: 800; letter-spacing: 2px; color: var(--accent); }
+
+  /* 段落卡片 */
+  .sec {
+    display: flex; flex-direction: column; gap: 14px;
+    padding: 22px 24px 24px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 22px;
+  }
+  .sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .sec-tag {
+    font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+    font-size: 28px; font-weight: 900; letter-spacing: 2px; color: var(--accent);
+  }
+  .sec-range { font-size: 18px; letter-spacing: 1px; color: var(--sub); }
+  .notice {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 12px 14px; border-radius: 12px; background: var(--chip);
+    font-size: 22px; line-height: 1.55;
+  }
+  .notice-lbl { flex: none; font-weight: 800; letter-spacing: 1px; color: var(--accent); }
+  .overall-row { display: flex; align-items: center; gap: 10px; }
+  .overall-row .lbl { font-size: 20px; font-weight: 800; letter-spacing: 2px; color: var(--sub); }
+  .overall-row .stars { font-size: 26px; font-weight: 800; letter-spacing: 2px; color: var(--accent); }
+  .txt { font-size: 25px; line-height: 1.62; color: var(--ink); opacity: .94; }
+  .txt b { color: var(--accent); font-weight: 800; margin-right: 8px; }
+  .dim {
+    display: flex; flex-direction: column; gap: 6px;
+    padding-top: 12px; border-top: 1px dashed var(--line);
+  }
+  .dim-head { display: flex; align-items: center; gap: 10px; }
+  .dim-lbl {
+    flex: none; padding: 4px 12px; border-radius: 999px;
+    background: var(--chip); color: var(--chip-ink);
+    font-size: 20px; font-weight: 800; letter-spacing: 2px;
+  }
+  .dim-stars { flex: none; font-size: 20px; letter-spacing: 2px; color: var(--accent); }
+  .dim-bar { flex: 1; height: 8px; border-radius: 999px; background: var(--bar); overflow: hidden; }
+  .dim-bar i {
+    display: block; height: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+  }
+  .extra { display: flex; flex-direction: column; gap: 8px; }
+  .lucky { display: grid; gap: 8px; }
+  .lucky-item {
+    display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center;
+    padding: 12px 6px; border-radius: 12px; background: var(--chip);
+  }
+  .lucky-lbl { font-size: 15px; letter-spacing: 0; color: var(--sub); white-space: nowrap; }
+  .lucky-val { font-size: 22px; font-weight: 800; color: var(--ink); white-space: nowrap; }
+
+  .footer {
+    display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center;
+    padding-top: 16px; border-top: 1px solid var(--line);
+    font-size: 15px; line-height: 1.5; color: var(--sub);
+  }
+
+  /* ---------- 12 套星座专属视觉 ---------- */
+  /* 白羊座 · 火象 · 熔岩红 */
+  .poster[data-sign="aries"] {
+    --bg1: #2b0909; --bg2: #7c1622; --bg3: #d8431f;
+    --accent: #ffb84d; --accent2: #ffe0a3; --ink: #fff5ec; --sub: rgba(255, 235, 220, .78);
+    --card: rgba(255, 255, 255, .08); --line: rgba(255, 220, 190, .26); --chip: rgba(255, 255, 255, .14);
+    --glow: rgba(255, 170, 80, .28); --dot: rgba(255, 240, 225, .9); --bar: rgba(255, 255, 255, .18);
+    --glow2: rgba(216, 67, 31, .34); --band: rgba(255, 196, 120, .10);
+  }
+  /* 金牛座 · 土象 · 墨绿鎏金 */
+  .poster[data-sign="taurus"] {
+    --bg1: #0c1f16; --bg2: #1c3d2b; --bg3: #44703f;
+    --accent: #e9c96f; --accent2: #f6e7b4; --ink: #f4f2e6; --sub: rgba(240, 238, 220, .76);
+    --card: rgba(255, 255, 255, .07); --line: rgba(233, 201, 111, .28); --chip: rgba(255, 255, 255, .12);
+    --glow: rgba(233, 201, 111, .22); --dot: rgba(245, 240, 215, .85); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(68, 112, 63, .36); --band: rgba(233, 201, 111, .08);
+  }
+  /* 双子座 · 风象 · 夜青明黄 */
+  .poster[data-sign="gemini"] {
+    --bg1: #06222b; --bg2: #0e4b58; --bg3: #1f8f8a;
+    --accent: #ffe169; --accent2: #fff3b8; --ink: #f0fcfc; --sub: rgba(220, 245, 245, .76);
+    --card: rgba(255, 255, 255, .07); --line: rgba(255, 225, 105, .26); --chip: rgba(255, 255, 255, .13);
+    --glow: rgba(255, 225, 105, .22); --dot: rgba(230, 250, 250, .88); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(31, 143, 138, .36); --band: rgba(255, 225, 105, .08);
+  }
+  /* 巨蟹座 · 水象 · 月光银蓝（浅色） */
+  .poster[data-sign="cancer"] {
+    --bg1: #eef3fb; --bg2: #ffffff; --bg3: #d7e3f6;
+    --accent: #4a6fc4; --accent2: #8fa9e6; --ink: #1b2a4a; --sub: rgba(27, 42, 74, .68);
+    --card: rgba(255, 255, 255, .78); --line: rgba(27, 42, 74, .14);
+    --chip: rgba(27, 42, 74, .06); --chip-ink: #1b2a4a;
+    --glow: rgba(74, 111, 196, .18); --dot: rgba(74, 111, 196, .5); --bar: rgba(27, 42, 74, .1);
+    --name-shadow: none;
+    --glow2: rgba(215, 227, 246, .72); --band: rgba(143, 169, 230, .16);
+  }
+  /* 狮子座 · 火象 · 皇金深紫 */
+  .poster[data-sign="leo"] {
+    --bg1: #170a2b; --bg2: #3a1566; --bg3: #7b2c8c;
+    --accent: #f6c768; --accent2: #ffe8b0; --ink: #fbf4e6; --sub: rgba(245, 235, 215, .76);
+    --card: rgba(255, 255, 255, .07); --line: rgba(246, 199, 104, .28); --chip: rgba(255, 255, 255, .13);
+    --glow: rgba(246, 199, 104, .24); --dot: rgba(250, 240, 215, .88); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(123, 44, 140, .38); --band: rgba(255, 224, 160, .10);
+  }
+  /* 处女座 · 土象 · 草木浅色（浅色） */
+  .poster[data-sign="virgo"] {
+    --bg1: #f4f8f0; --bg2: #ffffff; --bg3: #dcecd4;
+    --accent: #3f7d50; --accent2: #8fc29b; --ink: #213528; --sub: rgba(33, 53, 40, .68);
+    --card: rgba(255, 255, 255, .8); --line: rgba(33, 53, 40, .14);
+    --chip: rgba(33, 53, 40, .06); --chip-ink: #213528;
+    --glow: rgba(63, 125, 80, .18); --dot: rgba(63, 125, 80, .45); --bar: rgba(33, 53, 40, .1);
+    --name-shadow: none;
+    --glow2: rgba(220, 236, 212, .72); --band: rgba(143, 194, 155, .16);
+  }
+  /* 天秤座 · 风象 · 玫瑰雾粉（浅色） */
+  .poster[data-sign="libra"] {
+    --bg1: #fdf2f5; --bg2: #ffffff; --bg3: #f2dfeb;
+    --accent: #b8527a; --accent2: #e3a0bb; --ink: #382230; --sub: rgba(56, 34, 48, .68);
+    --card: rgba(255, 255, 255, .8); --line: rgba(56, 34, 48, .14);
+    --chip: rgba(56, 34, 48, .06); --chip-ink: #382230;
+    --glow: rgba(184, 82, 122, .18); --dot: rgba(184, 82, 122, .45); --bar: rgba(56, 34, 48, .1);
+    --name-shadow: none;
+    --glow2: rgba(242, 223, 235, .72); --band: rgba(227, 160, 187, .16);
+  }
+  /* 天蝎座 · 水象 · 暗夜紫红 */
+  .poster[data-sign="scorpio"] {
+    --bg1: #11051a; --bg2: #2c0b36; --bg3: #5c1044;
+    --accent: #ff6b9a; --accent2: #ffc0d3; --ink: #f8eaf3; --sub: rgba(245, 225, 238, .76);
+    --card: rgba(255, 255, 255, .07); --line: rgba(255, 107, 154, .28); --chip: rgba(255, 255, 255, .12);
+    --glow: rgba(255, 107, 154, .22); --dot: rgba(250, 230, 242, .85); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(92, 16, 68, .42); --band: rgba(255, 107, 154, .08);
+  }
+  /* 射手座 · 火象 · 远行蓝紫 */
+  .poster[data-sign="sagittarius"] {
+    --bg1: #0a0f33; --bg2: #232b6e; --bg3: #5d42ab;
+    --accent: #ff9d42; --accent2: #ffd3a1; --ink: #f3f1ff; --sub: rgba(228, 224, 255, .78);
+    --card: rgba(255, 255, 255, .07); --line: rgba(255, 157, 66, .28); --chip: rgba(255, 255, 255, .13);
+    --glow: rgba(255, 157, 66, .22); --dot: rgba(235, 230, 255, .88); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(93, 66, 171, .36); --band: rgba(255, 157, 66, .08);
+  }
+  /* 摩羯座 · 土象 · 石墨古铜 */
+  .poster[data-sign="capricorn"] {
+    --bg1: #131518; --bg2: #272b32; --bg3: #3e444d;
+    --accent: #cfa873; --accent2: #ecd4ae; --ink: #eeece8; --sub: rgba(230, 226, 218, .74);
+    --card: rgba(255, 255, 255, .06); --line: rgba(207, 168, 115, .28); --chip: rgba(255, 255, 255, .11);
+    --glow: rgba(207, 168, 115, .2); --dot: rgba(235, 230, 220, .8); --bar: rgba(255, 255, 255, .15);
+    --glow2: rgba(62, 68, 77, .46); --band: rgba(207, 168, 115, .08);
+  }
+  /* 水瓶座 · 风象 · 极光青 */
+  .poster[data-sign="aquarius"] {
+    --bg1: #051a2e; --bg2: #0b3c5f; --bg3: #137d8b;
+    --accent: #5ff2d8; --accent2: #b5fff2; --ink: #eafcff; --sub: rgba(215, 245, 250, .78);
+    --card: rgba(255, 255, 255, .07); --line: rgba(95, 242, 216, .28); --chip: rgba(255, 255, 255, .12);
+    --glow: rgba(95, 242, 216, .22); --dot: rgba(225, 250, 255, .88); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(19, 125, 139, .36); --band: rgba(95, 242, 216, .08);
+  }
+  /* 双鱼座 · 水象 · 海雾蓝粉紫 */
+  .poster[data-sign="pisces"] {
+    --bg1: #0c1b3b; --bg2: #2b417d; --bg3: #6d5bab;
+    --accent: #ffa3cf; --accent2: #ffd6ea; --ink: #f4f1ff; --sub: rgba(232, 226, 255, .78);
+    --card: rgba(255, 255, 255, .07); --line: rgba(255, 163, 207, .28); --chip: rgba(255, 255, 255, .13);
+    --glow: rgba(255, 163, 207, .22); --dot: rgba(240, 235, 255, .88); --bar: rgba(255, 255, 255, .16);
+    --glow2: rgba(109, 91, 171, .36); --band: rgba(255, 163, 207, .08);
+  }
+
+  /* ---------- 打印 ---------- */
+  @media print {
+    body { background: #fff; display: block; }
+    .poster { transform: none !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<article class="poster" data-sign="{{sign_key}}" data-scene="{{scene_key}}" data-style="{{style_key}}">
+  <div class="deco"><div class="dots"></div><div class="band"></div><div class="glow-top"></div><div class="glow-bottom"></div>{{constellation_svg}}<div class="glyph">{{glyph}}</div></div>
+  <div class="inner">
+    <header class="hero">
+      <div class="hero-meta">{{glyph}} {{sign_en}} · {{sign_element}} · {{sign_range}}</div>
+      <h1 class="hero-name">{{star}}</h1>
+      <div class="hero-date">{{date_ymd}} · {{weekday}}</div>
+      <div class="hero-overall"><span class="lbl">今日综合</span><span class="stars">{{summary_stars}}</span></div>
+    </header>
+    {{sections_html}}
+    <footer class="footer">
+      <div>数据来源：{{source_text}} ｜ 数据时间：{{data_time}}</div>
+      <div>{{disclaimer}}</div>
+    </footer>
+  </div>
+</article>
+</body>
+</html>

@@ -25,14 +25,18 @@ from .hub.config import Prefs
 from .hub.db import Database
 from .hub.delivery import DeliveryService
 from .hub.flow import SubscriptionFlow
+from .hub.lark_patch import install as _install_lark_card_patch
 from .hub.lark_probe import LarkGroupAdminProbe
 from .hub.permissions import PermissionGuard
+from .hub.poster import registry as poster_registry
 from .hub.provider import build_default_registry
 from .hub.render import Renderer
 from .hub.scheduler import Scheduler
 from .hub.state import ProviderState
 from .hub.subscription import SubscriptionService
 from .hub.transports import build_default_transports
+from .providers.horoscope import poster_kit as horoscope_poster_kit
+from .providers.oil_price import poster_kit as oil_poster_kit
 from .webapi import (
     OilPriceWebMixin,
     WebApiCommonMixin,
@@ -47,7 +51,10 @@ from .webapi import (
 from .webapi.common import CLOSED_ERROR_MESSAGE as CLOSED_ERROR_MESSAGE
 
 PLUGIN_NAME = "astrbot_plugin_push_hub"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
+
+# 兼容 lark-oapi 1.7.5 的 WebSocket CARD 帧丢弃缺陷：启用卡片回调分发
+_install_lark_card_patch()
 
 __all__ = [
     "CLOSED_ERROR_MESSAGE",
@@ -316,6 +323,51 @@ class PushHubPlugin(
             ["GET"],
             "oil_price_custom_style_example",
         )
+        # 海报公共路由：按已注册内容源参数化（前缀 / 默认风格表 / 模板与预览目录）
+        oil_poster_kit.ensure_registered()
+        horoscope_poster_kit.ensure_registered()
+        for poster_spec in poster_registry.poster_specs():
+            base = f"/{PLUGIN_NAME}/{poster_spec.route_base}"
+            pid = poster_spec.provider_id
+            for suffix, method, handler_name, route_name in (
+                ("poster-preview", "GET", "_poster_preview", f"poster_{pid}_preview"),
+                (
+                    "poster-style-defaults",
+                    "GET",
+                    "_poster_style_defaults",
+                    f"poster_{pid}_style_defaults",
+                ),
+                (
+                    "custom-style/list",
+                    "GET",
+                    "_poster_custom_style_list",
+                    f"poster_{pid}_custom_style_list",
+                ),
+                (
+                    "custom-style/upload",
+                    "POST",
+                    "_poster_custom_style_upload",
+                    f"poster_{pid}_custom_style_upload",
+                ),
+                (
+                    "custom-style/delete",
+                    "POST",
+                    "_poster_custom_style_delete",
+                    f"poster_{pid}_custom_style_delete",
+                ),
+                (
+                    "custom-style/example",
+                    "GET",
+                    "_poster_custom_style_example",
+                    f"poster_{pid}_custom_style_example",
+                ),
+            ):
+                context.register_web_api(
+                    f"{base}/{suffix}",
+                    self._poster_route_handler(handler_name, pid),
+                    [method],
+                    route_name,
+                )
         logger.info(
             f"[推送中心] 已加载 v{PLUGIN_VERSION}：内容源 {self.registry.ids()}，"
             f"数据目录 {self.data_dir}"

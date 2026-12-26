@@ -300,6 +300,7 @@ async def _render_page(
     width: int,
     height: int,
     scale: int,
+    full_page: bool = False,
 ) -> None:
     page = await browser.new_page(
         viewport={"width": int(width), "height": int(height)},
@@ -314,7 +315,7 @@ async def _render_page(
             )
         except Exception:
             pass
-        await page.screenshot(path=tmp_path, type="png", full_page=False)
+        await page.screenshot(path=tmp_path, type="png", full_page=bool(full_page))
     finally:
         close = getattr(page, "close", None)
         if callable(close):
@@ -389,6 +390,7 @@ async def _capture(
     height: int,
     scale: int,
     data_dir: str,
+    full_page: bool = False,
 ) -> None:
     vendor_dir, browsers_dir = discover_assets(data_dir)
     if vendor_dir and vendor_dir not in sys.path:
@@ -420,6 +422,7 @@ async def _capture(
                 width=width,
                 height=height,
                 scale=scale,
+                full_page=full_page,
             )
         except asyncio.CancelledError:
             # 超时取消可能让页面/浏览器处于不确定状态：回收浏览器，下次重新启动
@@ -483,8 +486,12 @@ async def render_html_to_png(
     scale: int = 1,
     data_dir: str = "",
     timeout: float = DEFAULT_TIMEOUT,
+    full_page: bool = False,
 ) -> bool:
-    """把完整 HTML 渲染为 PNG 并写入 out_path；失败返回 False（不抛出）。"""
+    """把完整 HTML 渲染为 PNG 并写入 out_path；失败返回 False（不抛出）。
+
+    full_page=True 时按内容实际高度整页截图（配合 body min-height:100vh 不撑高画布）。
+    """
     target = _clean(out_path)
     if not html or not target:
         logger.warning("[推送中心][htmlshot] HTML 或输出路径为空，跳过截图")
@@ -505,6 +512,7 @@ async def render_html_to_png(
                 height=height,
                 scale=scale,
                 data_dir=data_dir,
+                full_page=full_page,
             ),
             timeout=limit,
         )

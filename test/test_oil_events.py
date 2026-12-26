@@ -276,6 +276,96 @@ class OilPollEventsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(track["predicted"])
         self.assertEqual(track["actual"], 120.0)
 
+    async def test_effective_day_reissues_missed_window_event(self):
+        provider = OilPriceProvider()
+        state = FakeState()
+        ctx = make_ctx(date="2026-12-25", state=state)
+        records = [OfficialAdjustment(date(2026, 12, 25), -275.0, -270.0)]
+        with mock.patch.object(sources, "fetch_official_adjustments", return_value=records):
+            events = await provider.poll_events(ctx)
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event.name, EVENT_OFFICIAL)
+        self.assertEqual(event.content_key, "oil:official:2026-12-24")
+        self.assertEqual(
+            event.payload,
+            {
+                "window_date": "2026-12-24",
+                "effective_date": "2026-12-25",
+                "gas_per_ton": -275.0,
+                "diesel_per_ton": -270.0,
+            },
+        )
+
+    async def test_window_day_preferred_when_both_dates_hit(self):
+        provider = OilPriceProvider()
+        state = FakeState()
+        ctx = make_ctx(date="2026-12-24", state=state)
+        records = [
+            OfficialAdjustment(date(2026, 12, 25), -275.0, -270.0),
+            OfficialAdjustment(date(2026, 12, 24), -100.0, -100.0),
+        ]
+        with mock.patch.object(sources, "fetch_official_adjustments", return_value=records):
+            events = await provider.poll_events(ctx)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].content_key, "oil:official:2026-12-24")
+        self.assertEqual(events[0].payload["effective_date"], "2026-12-25")
+        self.assertEqual(events[0].payload["gas_per_ton"], -275.0)
+
+
+class OilOfficialCacheTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cache_refetched_when_missing_today_and_tomorrow(self):
+        provider = OilPriceProvider()
+        state = FakeState()
+        today = date(2026, 12, 25)
+        state.set(
+            "oil_price",
+            "official_cache:2026-12-25",
+            [{"effective_date": "2026-12-11", "gas_per_ton": 0.0, "diesel_per_ton": 0.0}],
+        )
+        fresh = [
+            OfficialAdjustment(date(2026, 12, 25), -275.0, -270.0),
+            OfficialAdjustment(date(2026, 12, 11), 0.0, 0.0),
+        ]
+        with mock.patch.object(
+            sources, "fetch_official_adjustments", return_value=fresh
+        ) as fetch:
+            records = await provider._load_official_records(state, today)
+        fetch.assert_called_once()
+        self.assertEqual(
+            [record.effective_date for record in records],
+            [date(2026, 12, 25), date(2026, 12, 11)],
+        )
+        cached = state.get("oil_price", "official_cache:2026-12-25")
+        self.assertEqual(cached[0]["effective_date"], "2026-12-25")
+
+    async def test_cache_reused_when_today_or_tomorrow_present(self):
+        today = date(2026, 12, 25)
+        for target_date in (date(2026, 12, 25), date(2026, 12, 26)):
+            with self.subTest(target=target_date):
+                provider = OilPriceProvider()
+                state = FakeState()
+                state.set(
+                    "oil_price",
+                    "official_cache:2026-12-25",
+                    [
+                        {
+                            "effective_date": target_date.isoformat(),
+                            "gas_per_ton": -100.0,
+                            "diesel_per_ton": -90.0,
+                        }
+                    ],
+                )
+                with mock.patch.object(
+                    sources,
+                    "fetch_official_adjustments",
+                    side_effect=AssertionError("should use cache"),
+                ):
+                    records = await provider._load_official_records(state, today)
+                self.assertEqual(
+                    [record.effective_date for record in records], [target_date]
+                )
+
 
 class OilOfficialBuildTest(unittest.IsolatedAsyncioTestCase):
     async def test_official_without_event_returns_none(self):
@@ -320,7 +410,9 @@ class OilOfficialBuildTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content.provider_id, "oil_price")
         self.assertEqual(content.content_key, "oil:official:2026-12-23")
         self.assertEqual(content.date, "2026-12-23")
-        self.assertEqual(content.meta["form"], "text_only")
+        # 公告事件同样按 send_mode 出形态（缺省 both → 文字 + 海报）
+        self.assertEqual(content.meta["form"], "text_then_image")
+        self.assertEqual(content.meta["send_mode"], "both")
         self.assertEqual(content.meta["kind"], "official")
         self.assertEqual(content.meta["window_date"], "2026-12-23")
         self.assertEqual(content.meta["effective_date"], "2026-12-24")
@@ -344,7 +436,7 @@ class OilOfficialEventSchedulerTest(unittest.IsolatedAsyncioTestCase):
                 "kind": "official",
                 "province": "江苏",
                 "fuels": ["92"],
-                "show_forecast": True,
+                "send_mode": "both",
             },
             frequency="event",
         )
@@ -379,6 +471,46 @@ class OilOfficialEventSchedulerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(transport.calls), 1)
             self.assertEqual(len(log_rows(db)), 1)
             self.assertEqual(fetch.call_count, 1)
+
+    async def test_event_not_delivered_again_on_effective_day(self):
+        db = make_db()
+        sub_id = add_subscription(db)
+        item_id = add_item(
+            db,
+            sub_id,
+            params={"kind": "official", "province": "江苏", "fuels": ["92"]},
+            frequency="event",
+        )
+        provider = OilPriceProvider()
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        config = {"providers": {"oil_price": {"event_poll_seconds": 60}}}
+        scheduler, transport = make_scheduler(db, provider, config=config, data_dir=tmp)
+        records = [OfficialAdjustment(date(2026, 12, 25), -275.0, -270.0)]
+        window_day = datetime(2026, 12, 24, 10, 0)
+        effective_day = datetime(2026, 12, 25, 10, 0)
+        with mock.patch.object(
+            sources, "fetch_official_adjustments", return_value=records
+        ) as fetch:
+            summary = await scheduler.tick(window_day)
+            self.assertEqual(summary["sent"], 1, summary)
+            self.assertEqual(len(transport.calls), 1)
+            self.assertIn("📢 油价调整公告", transport.calls[0][2])
+            self.assertIn("下调 275 元", transport.calls[0][2])
+            rows = log_rows(db)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["item_id"], item_id)
+            self.assertEqual(rows[0]["content_key"], "oil:official:2026-12-24")
+            self.assertEqual(rows[0]["scheduled_date"], "2026-12-24")
+
+            # 生效日当天 poll_events 会再次给出同一 content_key 的补发事件，
+            # 调度器按 (item_id, content_key) 跨日判重：不得重复投递
+            summary2 = await scheduler.tick(effective_day)
+            self.assertEqual(summary2["sent"], 0, summary2)
+            self.assertGreaterEqual(summary2["skipped"], 1)
+            self.assertEqual(len(transport.calls), 1)
+            self.assertEqual(len(log_rows(db)), 1)
+            self.assertEqual(fetch.call_count, 2)
 
 
 if __name__ == "__main__":

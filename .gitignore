@@ -28,6 +28,9 @@ config.local.json
 *.bak.*
 .bak/
 
+# 本地渲染自检产物（不入库）
+test/_render_check/
+
 # 需求文档 / 测试报告：仅本地保留，不入库
 /docs/requirements/
 /docs/reports/

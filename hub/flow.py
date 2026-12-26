@@ -138,9 +138,10 @@ _MAX_SEEN_INTERACTIONS = 500
 # 原位刷新开关：打开时优先对同一张卡片做 CardKit 原位更新，
 # 达到单卡上限或失败时回退发送新卡片。
 _CARD_INPLACE_UPDATE_ENABLED = True
-# 单张卡片最多原位更新次数：飞书侧同一张卡片更新约 5~6 次后，后续按钮点击不再投递；
-# 达到上限就发送一张新卡片继续（新卡片计数从 0 开始）。
-_MAX_CARD_UPDATES_PER_CARD = 3
+# 单张卡片最多原位更新次数：仅作异常兜底（极多步操作时防止无限累积）。
+# 之前设为 3 会导致每 4 次点击就新建一张卡片，群聊刷屏并触发飞书「操作太频繁」；
+# CardKit 实体卡通过递增 sequence 可连续原位刷新，普通流程 50 次足够走完全程。
+_MAX_CARD_UPDATES_PER_CARD = 50
 # 同一按钮（同一会话+发送人+相同 data）连点去重窗口（秒）
 _BUTTON_DEDUP_WINDOW_SECONDS = 1.2
 _MAX_RECENT_CLICKS = 500
@@ -506,6 +507,16 @@ class SubscriptionFlow:
         triggers = self._selected_triggers(provider, params)
         return bool(triggers) and all(item == "event" for item in triggers)
 
+    @staticmethod
+    def _fixed_frequency(provider: Any) -> str:
+        """内容源声明的固定推送频率（可选属性 fixed_frequency）；未声明返回空串。
+
+        声明后向导跳过「推送频率」与「推送日」步骤，只保留「推送时间」步骤，
+        落库频率固定为该值。仅接受 daily / weekly；off / event / 未知值按未声明处理。
+        """
+        value = str(getattr(provider, "fixed_frequency", "") or "").strip().lower()
+        return value if value in ("daily", "weekly") else ""
+
     def _frequency_options(self, provider: Any, draft: Draft | None = None) -> list[dict]:
         options = [
             {"label": "每天", "value": "daily"},
@@ -554,16 +565,19 @@ class SubscriptionFlow:
         if self._is_event_only(provider, draft.params):
             # 所选值全部为事件触发：无需频率/周几/时间步骤
             return []
-        steps = [
-            Step(
-                key=STEP_FREQ,
-                prompt="推送频率",
-                kind="frequency",
-                options=self._frequency_options(provider, draft),
-                default=draft.frequency,
+        fixed = self._fixed_frequency(provider)
+        steps: list[Step] = []
+        if not fixed:
+            steps.append(
+                Step(
+                    key=STEP_FREQ,
+                    prompt="推送频率",
+                    kind="frequency",
+                    options=self._frequency_options(provider, draft),
+                    default=draft.frequency,
+                )
             )
-        ]
-        if draft.frequency == "weekly":
+        if not fixed and draft.frequency == "weekly":
             default_days = list(draft.weekdays) if draft.weekdays else [1, 2, 3, 4, 5]
             steps.append(
                 Step(
@@ -578,7 +592,7 @@ class SubscriptionFlow:
                     meta={"required": True},
                 )
             )
-        if draft.frequency in ("daily", "weekly"):
+        if (fixed or draft.frequency) in ("daily", "weekly"):
             if draft.mode == "buttons":
                 times = list(_COMMON_TIMES)
                 current = normalize_time_hhmm(draft.time_hhmm)
@@ -743,8 +757,11 @@ class SubscriptionFlow:
                 kind="confirm",
                 options=[],
             )
+        fixed = self._fixed_frequency(provider)
         if self._is_event_only(provider, draft.params):
             freq_text = "仅事件触发"
+        elif fixed:
+            freq_text = format_schedule(fixed, [], draft.time_hhmm)
         else:
             freq_text = format_schedule(draft.frequency, draft.weekdays, draft.time_hhmm)
         lines = [
@@ -2190,9 +2207,13 @@ class SubscriptionFlow:
         frequency = str(draft.frequency or "daily")
         if frequency not in FREQUENCIES:
             frequency = "daily"
+        fixed = self._fixed_frequency(provider)
         if self._is_event_only(provider, draft.params):
             # 所选值全部为事件触发
             frequency = "event"
+        elif fixed:
+            # 内容源声明固定频率：忽略草稿频率，按声明值落库
+            frequency = fixed
         weekdays = list(draft.weekdays or []) if frequency == "weekly" else []
         time_hhmm = str(draft.time_hhmm or "08:00")
         try:
@@ -2267,6 +2288,9 @@ class SubscriptionFlow:
         frequency, weekdays, time_hhmm, error = self._execute_schedule(draft)
         if error:
             return FlowResult("finish", text=error)
+        fixed = self._fixed_frequency(provider)
+        if fixed:
+            frequency, weekdays = fixed, []
         if (
             self._params_semantically_equal(provider, params, item.params)
             and frequency == item.frequency
@@ -2334,6 +2358,9 @@ class SubscriptionFlow:
         frequency, weekdays, time_hhmm, error = self._execute_schedule(draft)
         if error:
             return FlowResult("finish", text=error)
+        fixed = self._fixed_frequency(provider)
+        if fixed:
+            frequency, weekdays = fixed, []
         updated = self._updated_item(
             item,
             params=params,
@@ -2476,6 +2503,10 @@ class SubscriptionFlow:
                 lines.append(f"{spec.label}：{old_text} → {new_text}")
         old_freq = str(original.get("frequency") or "daily")
         new_freq = str(draft.frequency or "daily")
+        fixed = self._fixed_frequency(provider)
+        if fixed:
+            # 与执行期一致：声明固定频率的内容源按固定频率展示差异，而非草稿频率
+            new_freq = fixed
         old_freq_text = _FREQ_LABELS.get(old_freq, old_freq)
         new_freq_text = _FREQ_LABELS.get(new_freq, new_freq)
         if old_freq == new_freq:
@@ -3017,6 +3048,7 @@ class SubscriptionFlow:
         message_id = self._response_field(send_response, "message_id")
         draft.ui_state["card_id"] = card_id
         draft.ui_state["card_message_id"] = message_id
+        draft.ui_state["card_seq"] = 0
         self._save_draft(draft)
         logger.info(
             f"[推送中心][flow] 已发送实体卡片 card_id={card_id} message_id={message_id}"
@@ -3073,35 +3105,63 @@ class SubscriptionFlow:
         # 同一张卡片的 CardKit 更新串行并限速，避免连点并发更新被飞书限流丢弃
         lock = self._card_update_lock(card_id)
         async with lock:
-            current = int(self._card_sequences.get(card_id, 0))
+            stored = self._card_sequences.get(card_id)
+            if stored is None:
+                # 内存丢失（插件热重载 / 新实例）时回退到草稿中持久化的 sequence
+                stored = (draft.ui_state or {}).get("card_seq") or 0
+            current = int(stored)
             if not force and current >= _MAX_CARD_UPDATES_PER_CARD:
                 return False
             await self._wait_card_update_interval(card_id)
+
+            async def _send_update(sequence: int):
+                try:
+                    card_obj = Card.builder().type("card_json").data(card_json).build()
+                    body = (
+                        UpdateCardRequestBody.builder()
+                        .card(card_obj)
+                        .sequence(sequence)
+                        .uuid(str(uuid.uuid4()))
+                        .build()
+                    )
+                    request = (
+                        UpdateCardRequest.builder()
+                        .card_id(card_id)
+                        .request_body(body)
+                        .build()
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"[推送中心][flow] 构建卡片更新请求异常，回退发送新消息: {exc}"
+                    )
+                    return None
+                try:
+                    return await card_api.aupdate(request)
+                except Exception as exc:
+                    logger.warning(
+                        f"[推送中心][flow] 原位刷新卡片异常，回退发送新消息: {exc}"
+                    )
+                    return None
+                finally:
+                    self._card_update_last[card_id] = time.monotonic()
+
             sequence = current + 1
-            try:
-                card_obj = Card.builder().type("card_json").data(card_json).build()
-                body = (
-                    UpdateCardRequestBody.builder()
-                    .card(card_obj)
-                    .sequence(sequence)
-                    .uuid(str(uuid.uuid4()))
-                    .build()
-                )
-                request = (
-                    UpdateCardRequest.builder().card_id(card_id).request_body(body).build()
-                )
-            except Exception as exc:
-                logger.warning(
-                    f"[推送中心][flow] 构建卡片更新请求异常，回退发送新消息: {exc}"
-                )
+            response = await _send_update(sequence)
+            if response is None:
                 return False
-            try:
-                response = await card_api.aupdate(request)
-            except Exception as exc:
-                logger.warning(f"[推送中心][flow] 原位刷新卡片异常，回退发送新消息: {exc}")
-                return False
-            finally:
-                self._card_update_last[card_id] = time.monotonic()
+            if (
+                not self._response_ok(response)
+                and getattr(response, "code", None) == 300317
+            ):
+                # 飞书实体卡仍记录着更大的 sequence（如热重载后从 0 重来）：
+                # 以秒级时间戳为下限重试一次，保证严格递增。
+                retry_sequence = max(sequence + 1, int(time.time()))
+                await self._wait_card_update_interval(card_id)
+                response = await _send_update(retry_sequence)
+                if response is None:
+                    return False
+                if self._response_ok(response):
+                    sequence = retry_sequence
             if not self._response_ok(response):
                 logger.warning(
                     "[推送中心][flow] 原位刷新卡片失败，回退发送新消息: "
@@ -3111,6 +3171,7 @@ class SubscriptionFlow:
                 return False
             # 仅成功响应才提交 sequence，失败不消耗单卡更新额度
             self._card_sequences[card_id] = sequence
+            draft.ui_state["card_seq"] = sequence
         logger.info(f"[推送中心][flow] 原位刷新卡片成功 card_id={card_id}")
         return True
 

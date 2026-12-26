@@ -1,15 +1,21 @@
-"""Web API：油价海报风格预览与自定义模板。"""
+"""Web API：海报风格预览与自定义模板（按内容源参数化 + 油价兼容路由）。
+
+- PosterWebMixin：通用实现，方法接收 provider_id，按内容源参数查 hub.poster 注册表；
+- OilPriceWebMixin：油价旧路由（oil-price/*）薄封装，保持路径 / 响应完全兼容；
+- 路由前缀（poster/<provider_id> 与旧 oil-price）在 main.py 注册。
+"""
 
 from __future__ import annotations
 
-import copy
 import os
-import re
 
 from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
 
 from ..hub import htmlshot
+from ..hub.poster import preview as poster_preview
+from ..hub.poster.custom import CustomStyleError
+from ..hub.poster.template import read_custom_template
 from ..hub.state import ensure_provider_data_dir
 from .common import _read_data_uri, _web_endpoint
 
@@ -17,70 +23,57 @@ from .common import _read_data_uri, _web_endpoint
 OIL_PRICE_PROVIDER_ID = "oil_price"
 POSTER_PREVIEW_MAX_STYLE_LEN = 64
 POSTER_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
-# 内置海报风格预览图 data URI 内存缓存：键为 (路径, mtime_ns, size)，文件变化自动失效
-_BUILTIN_PREVIEW_CACHE: dict[tuple[str, int, int], str] = {}
 
 
-def _poster_preview_path(key: str) -> str:
+def _poster_kit(provider_id: str):
+    """按内容源 id 取公共海报 Kit（未注册时抛 KeyError）。"""
+    from ..hub.poster.registry import get_poster_kit
+
+    return get_poster_kit(provider_id)
+
+
+def _poster_preview_path(key: str, provider_id: str = OIL_PRICE_PROVIDER_ID) -> str:
     """插件包内预置海报风格预览图路径（key 必须已通过白名单校验）。"""
-    base_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "views",
-        "config",
-        "poster_previews",
-    )
-    return os.path.join(base_dir, f"{key}.png")
+    if provider_id == OIL_PRICE_PROVIDER_ID:
+        base_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "views",
+            "config",
+            "poster_previews",
+        )
+        return os.path.join(base_dir, f"{key}.png")
+    return _poster_kit(provider_id).builtin_preview_path(key)
 
 
 def _builtin_preview_data_uri(path: str) -> str:
     """内置预览图 data URI（带内存缓存）；返回内容与逐次读取逐字节一致。"""
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return ""
-    cache_key = (path, stat.st_mtime_ns, stat.st_size)
-    cached = _BUILTIN_PREVIEW_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    data_uri = _read_data_uri(path, max_bytes=POSTER_PREVIEW_MAX_BYTES, mime="image/png")
-    if not data_uri:
-        return ""
-    for stale_key in [
-        key for key in _BUILTIN_PREVIEW_CACHE if key[0] == path and key != cache_key
-    ]:
-        _BUILTIN_PREVIEW_CACHE.pop(stale_key, None)
-    _BUILTIN_PREVIEW_CACHE[cache_key] = data_uri
-    return data_uri
+    return poster_preview.read_builtin_preview_data_uri(
+        path, max_bytes=POSTER_PREVIEW_MAX_BYTES
+    )
 
 
 def _poster_preview_style_key(style: str) -> str:
     """把风格名/别名解析为内置海报模板 key；非法或不在白名单返回空串。"""
-    from ..providers.oil_price import poster as oil_poster
-
-    strict_resolver = getattr(oil_poster, "resolve_poster_style_key_strict", None)
-    resolver = getattr(oil_poster, "resolve_poster_style_key", None)
-    if callable(strict_resolver):
-        key = strict_resolver(style)
-        if not key:
-            return ""
-    elif callable(resolver):
-        key = resolver(style)
-    else:
-        palette = oil_poster.resolve_palette(style)
-        key = palette.get("key") if isinstance(palette, dict) else ""
-    key = str(key or "").strip()
-    allowed = tuple(getattr(oil_poster, "POSTER_STYLE_KEYS", ()) or ())
-    if not key or (allowed and key not in allowed):
-        return ""
-    if not re.fullmatch(r"[a-z0-9_]+", key):
-        return ""
-    return key
+    return _poster_kit(OIL_PRICE_PROVIDER_ID).preview_style_key(style)
 
 
-class OilPriceWebMixin:
-    def _oil_price_provider_dir(self) -> str:
-        """油价 provider 专属数据目录（与 _render_oil_poster 的 data_dir 一致）。"""
-        return ensure_provider_data_dir(self.data_dir, OIL_PRICE_PROVIDER_ID)
+class PosterWebMixin:
+    """海报 Web API 通用实现：每个方法按 provider_id 参数化。"""
+
+    def _poster_route_handler(self, handler_name: str, provider_id: str):
+        """生成绑定 provider_id 的无参路由处理器（供 main 注册通用路由）。"""
+        method = getattr(self, handler_name)
+
+        async def handler():
+            return await method(provider_id)
+
+        handler.__name__ = f"{handler_name.lstrip('_')}_{provider_id}"
+        handler.__qualname__ = handler.__name__
+        return handler
+
+    def _poster_provider_dir(self, provider_id: str) -> str:
+        """内容源专属数据目录（与渲染时的 data_dir 口径一致）。"""
+        return ensure_provider_data_dir(self.data_dir, provider_id)
 
     @staticmethod
     def _public_custom_style(entry: dict) -> dict:
@@ -101,51 +94,35 @@ class OilPriceWebMixin:
     @staticmethod
     def _downscale_preview_png(path: str, target_width: int = 420) -> None:
         """Pillow 可用时把预览图缩至目标宽度；Pillow 不可用或失败保持原图。"""
-        tmp_path = path + ".resize.png"
-        try:
-            from PIL import Image
-
-            with Image.open(path) as image:
-                width, height = image.size
-                if width <= target_width or width <= 0:
-                    return
-                new_height = max(1, int(round(height * target_width / width)))
-                resized = image.convert("RGB").resize(
-                    (target_width, new_height), Image.LANCZOS
-                )
-                resized.save(tmp_path, format="PNG")
-            os.replace(tmp_path, path)
-        except Exception:
-            try:
-                if os.path.isfile(tmp_path):
-                    os.remove(tmp_path)
-            except OSError:
-                pass
+        poster_preview.downscale_png(path, target_width)
 
     @_web_endpoint
-    async def _web_oil_price_poster_style_defaults(self):
-        """内置默认风格列表（供配置页「恢复默认风格」）。"""
+    async def _poster_style_defaults(self, provider_id: str):
+        """内置默认风格列表（供配置页「恢复默认风格」与内置风格名白名单）。"""
         try:
-            from ..providers.oil_price import params as oil_params
-
-            styles = copy.deepcopy([dict(item) for item in oil_params.DEFAULT_GEN_STYLES])
+            kit = _poster_kit(provider_id)
+            styles = kit.default_styles()
+            payload = {"ok": True, "styles": styles}
+            builtin_names = list(kit.builtin_style_names())
+            if builtin_names:
+                payload["builtin_names"] = builtin_names
         except Exception as exc:
             return self._server_error("读取默认海报风格失败", exc)
-        return json_response({"ok": True, "styles": styles})
+        return json_response(payload)
 
     @_web_endpoint
-    async def _web_oil_price_custom_style_list(self):
+    async def _poster_custom_style_list(self, provider_id: str):
         """自定义海报模板列表。"""
         try:
-            from ..providers.oil_price import custom_styles
+            kit = _poster_kit(provider_id)
         except Exception as exc:
             logger.warning(f"[推送中心][web] 加载自定义海报模板模块失败: {exc}")
             return error_response("读取自定义模板列表失败", status_code=500)
         try:
-            provider_dir = self._oil_price_provider_dir()
+            provider_dir = self._poster_provider_dir(provider_id)
             styles = [
                 self._public_custom_style(entry)
-                for entry in custom_styles.list_styles(provider_dir)
+                for entry in kit.list_custom_styles(provider_dir)
             ]
         except Exception as exc:
             logger.warning(f"[推送中心][web] 读取自定义海报模板列表失败: {exc}")
@@ -153,10 +130,10 @@ class OilPriceWebMixin:
         return json_response({"ok": True, "styles": styles})
 
     @_web_endpoint
-    async def _web_oil_price_custom_style_upload(self):
+    async def _poster_custom_style_upload(self, provider_id: str):
         """上传/覆盖自定义海报模板（JSON：name/html/width?/height?/source_filename?）。"""
         try:
-            from ..providers.oil_price import custom_styles
+            kit = _poster_kit(provider_id)
         except Exception as exc:
             logger.warning(f"[推送中心][web] 加载自定义海报模板模块失败: {exc}")
             return error_response("保存自定义模板失败", status_code=500)
@@ -164,8 +141,8 @@ class OilPriceWebMixin:
         if invalid is not None:
             return invalid
         try:
-            provider_dir = self._oil_price_provider_dir()
-            style = custom_styles.save_style(
+            provider_dir = self._poster_provider_dir(provider_id)
+            style = kit.save_custom_style(
                 provider_dir,
                 name=payload.get("name"),
                 html=payload.get("html"),
@@ -173,7 +150,7 @@ class OilPriceWebMixin:
                 height=payload.get("height"),
                 source_filename=payload.get("source_filename"),
             )
-        except custom_styles.CustomStyleError as exc:
+        except CustomStyleError as exc:
             return error_response(exc.message, status_code=exc.status_code)
         except Exception as exc:
             logger.warning(f"[推送中心][web] 保存自定义海报模板失败: {exc}")
@@ -188,10 +165,10 @@ class OilPriceWebMixin:
         )
 
     @_web_endpoint
-    async def _web_oil_price_custom_style_delete(self):
+    async def _poster_custom_style_delete(self, provider_id: str):
         """按名称删除自定义海报模板（JSON：name）。"""
         try:
-            from ..providers.oil_price import custom_styles
+            kit = _poster_kit(provider_id)
         except Exception as exc:
             logger.warning(f"[推送中心][web] 加载自定义海报模板模块失败: {exc}")
             return error_response("删除自定义模板失败", status_code=500)
@@ -203,8 +180,8 @@ class OilPriceWebMixin:
             return error_response("缺少风格名称", status_code=400)
         name_text = name.strip()
         try:
-            provider_dir = self._oil_price_provider_dir()
-            deleted = custom_styles.delete_style(provider_dir, name_text)
+            provider_dir = self._poster_provider_dir(provider_id)
+            deleted = kit.delete_custom_style(provider_dir, name_text)
         except Exception as exc:
             logger.warning(f"[推送中心][web] 删除自定义海报模板失败: {exc}")
             return error_response("删除自定义模板失败", status_code=500)
@@ -213,29 +190,29 @@ class OilPriceWebMixin:
         return json_response({"ok": True})
 
     @_web_endpoint
-    async def _web_oil_price_custom_style_example(self):
+    async def _poster_custom_style_example(self, provider_id: str):
         """返回起步示例模板 HTML。"""
         try:
-            from ..providers.oil_price import custom_styles
-
-            html = custom_styles.example_html()
+            kit = _poster_kit(provider_id)
+            html = kit.example_html()
         except Exception as exc:
             return self._server_error("读取示例模板失败", exc)
         if not html:
             return error_response("读取示例模板失败", status_code=500)
         return json_response({"ok": True, "html": html})
 
-    async def _custom_style_preview_payload(self, style: str):
+    async def _custom_style_preview_payload(
+        self, style: str, provider_id: str = OIL_PRICE_PROVIDER_ID
+    ):
         """自定义模板预览：首次/模板变化时渲染缓存并返回 data URI，失败不抛 500。"""
         try:
-            from ..providers.oil_price import custom_styles, poster_html
-
-            provider_dir = self._oil_price_provider_dir()
+            kit = _poster_kit(provider_id)
+            provider_dir = self._poster_provider_dir(provider_id)
             if not provider_dir:
                 return json_response({"ok": False, "error": "暂无预览", "style": ""})
-            entry = custom_styles.get_style(provider_dir, style)
+            entry = kit.get_custom_style(provider_dir, style)
             if entry is None:
-                entry = custom_styles.get_style_by_key(provider_dir, style)
+                entry = kit.get_custom_style_by_key(provider_dir, style)
             if entry is None:
                 return json_response({"ok": False, "error": "暂无预览", "style": ""})
             key = str(entry.get("key") or "")
@@ -251,46 +228,33 @@ class OilPriceWebMixin:
                         "style": key,
                     }
                 )
-            preview_file = custom_styles.preview_path(provider_dir, key)
+            preview_file = kit.custom_preview_path(provider_dir, key)
             if not preview_file:
                 return json_response({"ok": False, "error": "预览生成失败", "style": key})
             template_path = str(entry.get("path") or "")
-            cache_ok = False
-            try:
-                if (
-                    os.path.isfile(preview_file)
-                    and os.path.getsize(preview_file) > 0
-                    and os.path.getmtime(preview_file) >= os.path.getmtime(template_path)
-                ):
-                    cache_ok = True
-            except OSError:
-                cache_ok = False
+            cache_ok = poster_preview.preview_cache_ready(preview_file, template_path)
             if not cache_ok:
                 os.makedirs(os.path.dirname(preview_file), exist_ok=True)
-                template_text = ""
-                try:
-                    with open(template_path, "r", encoding="utf-8") as fh:
-                        template_text = fh.read()
-                except OSError:
-                    template_text = ""
+                template_text = read_custom_template(template_path)
                 if not template_text:
                     return json_response(
                         {"ok": False, "error": "预览生成失败", "style": key}
                     )
                 try:
-                    sample = custom_styles.sample_preview_data()
-                    html_text = poster_html.build_custom_poster_html(
+                    sample = kit.sample_preview_data()
+                    html_text = kit.build_custom_preview_html(
                         template_text,
                         sample,
                         style_key=key,
                         style_name=str(entry.get("name") or style),
                         date_str=str(sample.get("date") or ""),
                     )
+                    canvas_w, canvas_h = kit.canvas_size
                     ok = await htmlshot.render_html_to_png(
                         html_text,
                         preview_file,
-                        width=int(entry.get("width") or 1080),
-                        height=int(entry.get("height") or 1440),
+                        width=int(entry.get("width") or canvas_w),
+                        height=int(entry.get("height") or canvas_h),
                         data_dir=provider_dir,
                     )
                 except Exception as exc:
@@ -316,12 +280,18 @@ class OilPriceWebMixin:
             return json_response({"ok": False, "error": "预览生成失败", "style": ""})
 
     @_web_endpoint
-    async def _web_oil_price_poster_preview(self):
+    async def _poster_preview(self, provider_id: str):
         """海报风格预览图（只读）：内置读预置文件，自定义按需生成；异常只返回 ok=False。"""
         style = str(request.query.get("style", "") or "").strip()
+        try:
+            kit = _poster_kit(provider_id)
+            max_len = int(kit.max_preview_style_len or POSTER_PREVIEW_MAX_STYLE_LEN)
+        except Exception as exc:
+            logger.warning(f"[推送中心][web] 加载海报配置失败: {exc}")
+            return json_response({"ok": False, "error": "暂无预览", "style": ""})
         if (
             not style
-            or len(style) > POSTER_PREVIEW_MAX_STYLE_LEN
+            or len(style) > max_len
             or "/" in style
             or os.sep in style
             or ".." in style
@@ -329,14 +299,58 @@ class OilPriceWebMixin:
         ):
             return json_response({"ok": False, "error": "暂无预览", "style": ""})
         try:
-            key = _poster_preview_style_key(style)
+            if provider_id == OIL_PRICE_PROVIDER_ID:
+                key = _poster_preview_style_key(style)
+            else:
+                key = kit.preview_style_key(style)
         except Exception as exc:
             logger.warning(f"[推送中心][web] 解析海报风格预览失败: {exc}")
             key = ""
         if not key:
-            return await self._custom_style_preview_payload(style)
-        path = _poster_preview_path(key)
+            return await self._custom_style_preview_payload(style, provider_id)
+        if provider_id == OIL_PRICE_PROVIDER_ID:
+            path = _poster_preview_path(key)
+        else:
+            path = _poster_preview_path(key, provider_id)
         data_uri = _builtin_preview_data_uri(path)
         if not data_uri:
             return json_response({"ok": False, "error": "暂无预览", "style": key})
         return json_response({"ok": True, "style": key, "data_uri": data_uri})
+
+
+class OilPriceWebMixin(PosterWebMixin):
+    """油价海报 Web API（保留 oil-price/* 旧路由与入口方法名兼容）。"""
+
+    def _oil_price_provider_dir(self) -> str:
+        """油价 provider 专属数据目录（与 _render_oil_poster 的 data_dir 一致）。"""
+        return self._poster_provider_dir(OIL_PRICE_PROVIDER_ID)
+
+    @_web_endpoint
+    async def _web_oil_price_poster_style_defaults(self):
+        """内置默认风格列表（供配置页「恢复默认风格」）。"""
+        return await self._poster_style_defaults(OIL_PRICE_PROVIDER_ID)
+
+    @_web_endpoint
+    async def _web_oil_price_custom_style_list(self):
+        """自定义海报模板列表。"""
+        return await self._poster_custom_style_list(OIL_PRICE_PROVIDER_ID)
+
+    @_web_endpoint
+    async def _web_oil_price_custom_style_upload(self):
+        """上传/覆盖自定义海报模板（JSON：name/html/width?/height?/source_filename?）。"""
+        return await self._poster_custom_style_upload(OIL_PRICE_PROVIDER_ID)
+
+    @_web_endpoint
+    async def _web_oil_price_custom_style_delete(self):
+        """按名称删除自定义海报模板（JSON：name）。"""
+        return await self._poster_custom_style_delete(OIL_PRICE_PROVIDER_ID)
+
+    @_web_endpoint
+    async def _web_oil_price_custom_style_example(self):
+        """返回起步示例模板 HTML。"""
+        return await self._poster_custom_style_example(OIL_PRICE_PROVIDER_ID)
+
+    @_web_endpoint
+    async def _web_oil_price_poster_preview(self):
+        """海报风格预览图（只读）：内置读预置文件，自定义按需生成；异常只返回 ok=False。"""
+        return await self._poster_preview(OIL_PRICE_PROVIDER_ID)

@@ -294,8 +294,7 @@ def provider_raw_section(config: Any, provider_id: str) -> dict:
     return dict(section) if isinstance(section, dict) else {}
 
 
-def provider_values(provider: Any, config: Any) -> dict:
-    """当前生效值（默认值合并 raw section，secret 不掩码；仅供服务端内部使用）。"""
+def _provider_values_raw(provider: Any, config: Any) -> dict:
     raw = provider_raw_section(config, provider.id)
     values: dict = {}
     for field_meta in provider_fields(provider):
@@ -304,16 +303,30 @@ def provider_values(provider: Any, config: Any) -> dict:
     return values
 
 
+def _normalize_provider_values(provider: Any, values: dict) -> dict:
+    """内容源读取期归一化（可选钩子 normalize_config_values）：不改写已存配置。"""
+    normalize = getattr(provider, "normalize_config_values", None)
+    if not callable(normalize):
+        return values
+    try:
+        cleaned = normalize(dict(values))
+    except Exception:
+        return values
+    return cleaned if isinstance(cleaned, dict) else values
+
+
+def provider_values(provider: Any, config: Any) -> dict:
+    """当前生效值（默认值合并 raw section，secret 不掩码；仅供服务端内部使用）。"""
+    return _normalize_provider_values(provider, _provider_values_raw(provider, config))
+
+
 def provider_values_masked(provider: Any, config: Any) -> dict:
     """当前值（secret 字段非空时返回掩码 SECRET_MASK）。"""
-    raw = provider_raw_section(config, provider.id)
-    values: dict = {}
+    values = _normalize_provider_values(provider, _provider_values_raw(provider, config))
     for field_meta in provider_fields(provider):
         name = field_meta["name"]
-        value = raw.get(name, field_meta.get("default"))
-        if field_meta.get("secret") and value not in (None, ""):
-            value = SECRET_MASK
-        values[name] = value
+        if field_meta.get("secret") and values.get(name) not in (None, ""):
+            values[name] = SECRET_MASK
     return values
 
 

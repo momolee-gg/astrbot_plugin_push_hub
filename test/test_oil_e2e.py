@@ -29,7 +29,8 @@ _HTML_POSTER_PATCHER = None
 
 
 def setUpModule():
-    # 本文件验证确定性海报与 Pillow 回退链路：统一禁用 HTML 截图
+    # 调度链路用例只验证文字投递：统一让 HTML 海报渲染失败（渲染层回退纯文字）；
+    # 需要出图的用例自己 patch poster_html.render_poster_html。
     global _HTML_POSTER_PATCHER
     _HTML_POSTER_PATCHER = mock.patch(
         "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
@@ -50,7 +51,7 @@ REGULAR_PARAMS = {
     "kind": "regular",
     "province": "江苏",
     "fuels": ["92"],
-    "show_forecast": True,
+    "send_mode": "both",
 }
 
 
@@ -246,7 +247,7 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("⚡", text)
             rows = log_rows(db)
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["content_key"], "oil:regular:2026-12-18:江苏:92:1")
+            self.assertEqual(rows[0]["content_key"], "oil:regular:2026-12-18:江苏:92")
             self.assertEqual(rows[0]["status"], "sent")
 
             again = await scheduler.tick(now + timedelta(seconds=30))
@@ -280,7 +281,7 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("📅 距下次调价窗口（12 月 24 日 24 时）还有 2 天", text)
         rows = log_rows(db)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["content_key"], "oil:regular:2026-12-22:江苏:92:1")
+        self.assertEqual(rows[0]["content_key"], "oil:regular:2026-12-22:江苏:92")
 
     async def test_official_event_announcement_and_dedup(self):
         db = make_db()
@@ -293,7 +294,7 @@ class OilE2ESchedulerTest(unittest.IsolatedAsyncioTestCase):
                 "kind": "official",
                 "province": "江苏",
                 "fuels": ["92"],
-                "show_forecast": True,
+                "send_mode": "both",
             },
             frequency="event",
         )
@@ -488,7 +489,7 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
             data_dir=self.tmp.name,
         )
 
-    async def test_renderer_uses_deterministic_poster_and_cached_background(self):
+    async def test_renderer_uses_html_poster_and_rotates_styles(self):
         state = FakeState()
         provider = OilPriceProvider(context=SimpleNamespace())
         ctx = self.make_ctx("2026-12-22", state)
@@ -500,15 +501,13 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content.meta["form"], "text_then_image")
         self.assertIsNone(provider.build_prompt(content, ctx))
 
-        def fake_render(
-            data, *, background_path=None, out_dir="", style_name="", date_str=""
-        ):
+        async def fake_html_render(data, *, out_dir="", style_name="", date_str="", **kw):
             os.makedirs(out_dir, exist_ok=True)
             path = os.path.join(
-                out_dir, f"poster_{date_str}_{data.get('province')}_{style_name}.png"
+                out_dir, f"poster_html_{date_str}_{data.get('province')}.png"
             )
             with open(path, "wb") as handle:
-                handle.write(b"poster:" + str(background_path).encode("utf-8"))
+                handle.write(b"html-png")
             return path
 
         renderer = Renderer(
@@ -522,42 +521,34 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
         )
         with (
             mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
+                "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
                 return_value=True,
             ),
             mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(return_value=self.image_path),
-            ) as generate,
+                "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                new=mock.AsyncMock(side_effect=fake_html_render),
+            ) as html_render,
             mock.patch(
-                "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                side_effect=fake_render,
-            ) as render,
+                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
+                new=mock.AsyncMock(
+                    side_effect=AssertionError("油价海报不应走公共生图")
+                ),
+            ),
         ):
             rendered = await renderer.render(provider, content, ctx)
         self.assertFalse(rendered.degraded)
         self.assertIsNotNone(rendered.image_path)
         self.assertIn(
-            os.path.join("posters", "poster_2026-12-22_江苏_清爽蓝.png"),
+            os.path.join("posters", "poster_html_2026-12-22_江苏.png"),
             rendered.image_path,
         )
         self.assertIsNone(rendered.prompt)
         self.assertEqual(provider._selected_style, "清爽蓝")
         self.assertEqual(content.meta["poster_style"], "清爽蓝")
         self.assertEqual(state.get("oil_price", "last_style"), "清爽蓝")
-        generate.assert_awaited_once()
-        args, kwargs = generate.call_args
-        bg_prompt = args[1]
-        self.assertIn("只画背景和装饰插画", bg_prompt)
-        self.assertIn("绝对不要出现任何文字", bg_prompt)
-        self.assertIn("清爽蓝配色", bg_prompt)
-        self.assertNotIn("92 号汽油：7.99 元/升", bg_prompt)
-        self.assertNotIn(content.text, bg_prompt)
-        self.assertEqual(kwargs["aspect_ratio"], "3:4")
-        # 推送侧 BuildContext 无 prefs，超时按默认 120 秒（查询侧才读 prefs）
-        self.assertEqual(kwargs["timeout"], 120)
-        render.assert_called_once()
-        self.assertTrue(
+        html_render.assert_awaited_once()
+        # 不再生成 AI 背景缓存
+        self.assertFalse(
             os.path.isfile(
                 os.path.join(self.tmp.name, "posters", "bg_red_promo_2026-12-22.png")
             )
@@ -571,49 +562,53 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
             content2 = await provider.build(ctx2)
         with (
             mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
+                "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
                 return_value=True,
             ),
             mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(return_value=self.image_path),
-            ) as generate2,
-            mock.patch(
-                "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                side_effect=fake_render,
+                "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                new=mock.AsyncMock(side_effect=fake_html_render),
             ),
         ):
             path2 = await provider.render_image(content2, ctx2)
         self.assertTrue(path2 and os.path.isfile(path2))
+        # rotate 模式：两个配置风格轮换
         self.assertEqual(provider._selected_style, "暖阳橙")
         self.assertEqual(state.get("oil_price", "last_style"), "暖阳橙")
-        generate2.assert_awaited_once()
-        bg_prompt2 = generate2.call_args.args[1]
-        self.assertIn("暖色主调", bg_prompt2)
-        self.assertNotIn("蓝色主调", bg_prompt2)
 
-    async def test_render_image_skipped_when_disabled_or_outside_window(self):
+    async def test_render_image_respects_send_mode_and_renders_outside_window(self):
         state = FakeState()
         provider = OilPriceProvider(context=SimpleNamespace())
-        ctx = self.make_ctx("2026-12-22", state)
-        ctx.params = {**ctx.params, "image": False}
+
+        async def fake_html_render(data, *, out_dir="", style_name="", date_str="", **kw):
+            os.makedirs(out_dir, exist_ok=True)
+            path = os.path.join(out_dir, f"poster_html_{date_str}.png")
+            with open(path, "wb") as handle:
+                handle.write(b"html-png")
+            return path
+
+        # send_mode=text：不出图
+        ctx_text = self.make_ctx("2026-12-22", state)
+        ctx_text.params = {**ctx_text.params, "send_mode": "text"}
         with mock.patch(
             "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
             new=mock.AsyncMock(return_value=(window_prediction(days=2), make_prices())),
         ):
-            content = await provider.build(ctx)
+            content = await provider.build(ctx_text)
         self.assertEqual(content.meta["form"], "text_only")
-        self.assertIsNone(await provider.render_image(content, ctx))
+        self.assertIsNone(await provider.render_image(content, ctx_text))
 
+        # 非窗口期：现在同样出海报（send_mode=both）
         ctx_out = self.make_ctx("2026-12-18", state)
         with mock.patch(
             "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
             new=mock.AsyncMock(return_value=(outside_prediction(), make_prices())),
         ):
             content_out = await provider.build(ctx_out)
-        self.assertEqual(content_out.meta["form"], "text_only")
-        self.assertIsNone(await provider.render_image(content_out, ctx_out))
+        self.assertEqual(content_out.meta["form"], "text_then_image")
+        self.assertFalse(content_out.meta["in_window"])
 
+        # 窗口期：同样出海报
         ctx_in = self.make_ctx("2026-12-22", state)
         with mock.patch(
             "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
@@ -626,30 +621,27 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
             image_settings={"enable": False},
         )
 
-        def fake_render(
-            data, *, background_path=None, out_dir="", style_name="", date_str=""
-        ):
-            os.makedirs(out_dir, exist_ok=True)
-            path = os.path.join(out_dir, f"poster_{date_str}_{data.get('province')}.png")
-            with open(path, "wb") as handle:
-                handle.write(b"poster")
-            return path
-
         # provider 自绘海报不依赖公共生图；平台公共生图关闭也不会发起生图调用
         with (
+            mock.patch(
+                "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
+                return_value=True,
+            ),
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                new=mock.AsyncMock(side_effect=fake_html_render),
+            ),
             mock.patch(
                 "astrbot_plugin_push_hub.hub.imagegen.generate_image",
                 new=mock.AsyncMock(side_effect=AssertionError("公共生图已关闭")),
             ),
-            mock.patch(
-                "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                side_effect=fake_render,
-            ),
         ):
-            rendered = await renderer.render(provider, content_in, ctx_in)
-        self.assertFalse(rendered.degraded)
-        self.assertEqual(rendered.form, "text_then_image")
-        self.assertTrue(rendered.image_path and os.path.isfile(rendered.image_path))
+            rendered_out = await renderer.render(provider, content_out, ctx_out)
+            rendered_in = await renderer.render(provider, content_in, ctx_in)
+        for rendered in (rendered_out, rendered_in):
+            self.assertFalse(rendered.degraded)
+            self.assertEqual(rendered.form, "text_then_image")
+            self.assertTrue(rendered.image_path and os.path.isfile(rendered.image_path))
 
 
 if __name__ == "__main__":

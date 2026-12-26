@@ -551,8 +551,8 @@
     --grid-line: rgba(15, 23, 42, .055);
     --row-hover-a: rgba(34, 211, 238, .12);
     --row-hover-b: rgba(139, 92, 246, .07);
-    --th-bg: rgba(255, 255, 255, .88);
-    --topbar-bg: rgba(255, 255, 255, .72);
+    --th-bg: rgba(255, 255, 255, .98);
+    --topbar-bg: rgba(255, 255, 255, .97);
     --ghost-bg: rgba(255, 255, 255, .55);
     --ease: cubic-bezier(.2, .8, .2, 1);
   }
@@ -594,8 +594,8 @@
     --grid-line: rgba(148, 163, 255, .065);
     --row-hover-a: rgba(34, 211, 238, .12);
     --row-hover-b: rgba(139, 92, 246, .09);
-    --th-bg: rgba(10, 16, 34, .84);
-    --topbar-bg: rgba(8, 13, 28, .68);
+    --th-bg: rgba(10, 16, 34, .98);
+    --topbar-bg: rgba(8, 13, 28, .97);
     --ghost-bg: rgba(148, 163, 255, .06);
   }
 
@@ -656,8 +656,7 @@
       radial-gradient(52vw 42vw at 10% 0%, var(--aurora-1), transparent 62%),
       radial-gradient(46vw 40vw at 92% 12%, var(--aurora-2), transparent 64%),
       radial-gradient(50vw 38vw at 50% 108%, var(--aurora-3), transparent 66%);
-    animation: auroraDrift 18s ease-in-out infinite alternate;
-    will-change: transform;
+    animation: none;
   }
   body::after {
     content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
@@ -687,8 +686,6 @@
     min-height: 58px; padding: 10px 22px; z-index: 30;
     background: var(--topbar-bg);
     border-bottom: 1px solid var(--line);
-    -webkit-backdrop-filter: blur(14px) saturate(150%);
-    backdrop-filter: blur(14px) saturate(150%);
   }
   .topbar::after {
     content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
@@ -763,8 +760,6 @@
     top: 58px; min-height: calc(100vh - 58px); width: 196px; flex: 0 0 196px;
     padding: 16px 12px; gap: 5px;
     background: var(--nav-bg);
-    -webkit-backdrop-filter: blur(12px) saturate(140%);
-    backdrop-filter: blur(12px) saturate(140%);
     border-right: 1px solid var(--line);
   }
   .sidenav a {
@@ -796,13 +791,12 @@
   }
   .page-head h1 .ic {
     width: 22px; height: 22px; color: var(--accent-1);
-    filter: drop-shadow(0 0 10px var(--glow));
   }
   .card h2 {
     display: flex; align-items: center; gap: 8px;
     font-size: 15px; font-weight: 800; letter-spacing: .01em;
   }
-  .card h2 .ic { width: 18px; height: 18px; color: var(--accent-1); filter: drop-shadow(0 0 8px var(--glow)); }
+  .card h2 .ic { width: 18px; height: 18px; color: var(--accent-1); }
   .card h2::after {
     content: ""; flex: 1 1 auto; height: 1px; margin-left: 4px;
     background: linear-gradient(90deg, var(--line), transparent);
@@ -817,10 +811,8 @@
     background:
       linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
       linear-gradient(135deg, var(--card-bd-1), var(--card-bd-2) 50%, var(--card-bd-1)) border-box;
-    -webkit-backdrop-filter: blur(10px) saturate(140%);
-    backdrop-filter: blur(10px) saturate(140%);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), var(--shadow-1);
-    transition: transform .18s var(--ease), box-shadow .22s var(--ease), background-color .2s ease;
+    transition: transform .18s var(--ease);
   }
   .sub-card {
     --card-bd-1: var(--line);
@@ -829,10 +821,8 @@
     background:
       linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
       linear-gradient(135deg, var(--card-bd-1), var(--card-bd-2) 50%, var(--card-bd-1)) border-box;
-    -webkit-backdrop-filter: blur(10px) saturate(140%);
-    backdrop-filter: blur(10px) saturate(140%);
     box-shadow: inset 3px 0 0 var(--line-strong), inset 0 1px 0 rgba(255, 255, 255, .07), var(--shadow-1);
-    transition: transform .18s var(--ease), box-shadow .22s var(--ease), background-color .2s ease;
+    transition: transform .18s var(--ease);
   }
   .card:hover, .stat-card:hover, .ps-row:hover, .object-card:hover, .provider-row:hover {
     --card-bd-1: var(--accent-1);
@@ -977,14 +967,11 @@
     width: 100%; overflow-x: auto; border-radius: 12px;
     border: 1px solid var(--line);
     background: var(--glass-bg);
-    -webkit-backdrop-filter: blur(8px);
-    backdrop-filter: blur(8px);
   }
   .data-table th, .data-table td { padding: 9px 11px; }
   .data-table thead th {
     position: sticky; top: 0; z-index: 1;
     background: var(--th-bg);
-    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
     color: var(--sub); font-size: 11px; font-weight: 700; letter-spacing: .06em;
     border-bottom: 1px solid var(--line-strong);
   }
@@ -1000,7 +987,6 @@
     display: flex; align-items: center; justify-content: space-between; gap: 10px 14px;
     flex-wrap: wrap; margin-top: 14px; padding: 10px 12px;
     border-radius: 12px; border: 1px solid var(--line); background: var(--glass-bg);
-    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
   .pager-info { display: inline-flex; align-items: center; gap: 7px; color: var(--sub); font-size: 12.5px; }
   .pager-info .ic { color: var(--accent-1); }
@@ -1029,8 +1015,6 @@
     background:
       linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
       linear-gradient(135deg, var(--accent-1), var(--accent-2)) border-box;
-    -webkit-backdrop-filter: blur(16px) saturate(150%);
-    backdrop-filter: blur(16px) saturate(150%);
     box-shadow: 0 22px 54px -14px rgba(0, 0, 0, .55), 0 0 0 1px var(--ring-soft), 0 0 34px -14px var(--glow);
   }
   .log-preview-pop { border-radius: 14px; }
@@ -1038,8 +1022,6 @@
   .preview-img { border-color: var(--line); }
   .ps-modal-overlay {
     background: rgba(3, 6, 16, .58);
-    -webkit-backdrop-filter: blur(5px);
-    backdrop-filter: blur(5px);
   }
   .ps-modal {
     border: 1px solid transparent;
@@ -1047,10 +1029,29 @@
       linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
       linear-gradient(135deg, var(--accent-1), var(--accent-2) 60%, var(--accent-1)) border-box;
     border-radius: 16px;
-    -webkit-backdrop-filter: blur(18px) saturate(150%);
-    backdrop-filter: blur(18px) saturate(150%);
     box-shadow: 0 28px 72px -18px rgba(0, 0, 0, .65), 0 0 0 1px var(--ring-soft), 0 0 44px -16px var(--glow);
     animation: psModalIn .22s var(--ease);
+  }
+  .ext-link-toast {
+    position: fixed; left: 50%; bottom: 26px; z-index: 10001;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    width: max-content; max-width: min(620px, calc(100vw - 32px));
+    padding: 11px 15px; border-radius: 14px;
+    border: 1px solid transparent;
+    background:
+      linear-gradient(var(--glass-bg), var(--glass-bg)) padding-box,
+      linear-gradient(135deg, var(--accent-1), var(--accent-2)) border-box;
+    box-shadow: 0 22px 54px -14px rgba(0, 0, 0, .55), 0 0 0 1px var(--ring-soft), 0 0 34px -14px var(--glow);
+    color: var(--text); font-size: 13px; line-height: 1.5;
+    opacity: 0; transform: translate(-50%, 14px) scale(.98); pointer-events: none;
+    transition: opacity .2s var(--ease), transform .2s var(--ease);
+  }
+  .ext-link-toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
+  .ext-link-toast .ic { color: var(--accent-1); }
+  .ext-link-toast-url {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
+    color: var(--chip-text); background: var(--chip); border-radius: 6px; padding: 2px 6px;
+    word-break: break-all; user-select: all;
   }
   .log-preview-pop { animation: popIn .18s var(--ease); }
 
@@ -1059,7 +1060,6 @@
   .toolbar input[type="text"], .toolbar select { border-radius: 10px; }
   .batch-bar {
     background: var(--chip); border: 1px solid var(--line-strong); border-radius: 12px;
-    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
   }
   .objects-empty, .ps-empty { display: flex; align-items: center; gap: 6px; }
   .engine-progress { background: var(--input-bg); border-color: var(--line); }
@@ -1074,7 +1074,7 @@
   .sub-members { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub-card .sub-head:hover { background: var(--nav-active); }
   .item-row { transition: background .16s ease, box-shadow .16s ease; }
-  .item-row:hover { background: var(--row-hover-a); box-shadow: inset 3px 0 0 var(--accent-1); border-radius: 10px; padding-left: 8px; padding-right: 8px; }
+  .item-row:hover { background: var(--row-hover-a); box-shadow: inset 3px 0 0 var(--accent-1); border-radius: 10px; }
   .item-row.item-cancelled:hover { background: var(--bg); box-shadow: none; }
   .info-shorts { border-color: var(--line); }
   .field { border-bottom-color: var(--line); }
@@ -1397,7 +1397,6 @@
   :root, html[data-theme="light"] { --panel-bg: #ffffff; --panel-bg-2: #f5f8fd; }
   html.dark, html[data-theme="dark"] { --panel-bg: #0f1730; --panel-bg-2: #151e3c; }
   .ms-panel, .cs-panel { background: var(--panel-bg); }
-  .ms-panel { backdrop-filter: none; -webkit-backdrop-filter: none; }
 </style>
 <script>
 (function () {
@@ -1723,6 +1722,8 @@
   let psPreviewGlobalsBound = false;
   const psPreviewCache = new Map();
   const psCustomStyles = new Map();
+  // 当前内容源内置风格名 / 别名集合：由海报接口返回，不再前端硬编码
+  const psBuiltinStyleNames = new Set();
   // 上传大小上限：与后端 custom_styles.MAX_HTML_BYTES（512*1024）保持一致，
   // 仅作前端预检，最终仍由后端校验；改动需两端同步。
   const PS_UPLOAD_MAX_BYTES = 512 * 1024;
@@ -1778,7 +1779,7 @@
       }
       if (url.length > "https://".length) {
         const safe = esc(url);
-        out += '<a href="' + safe + '" target="_blank" rel="noopener noreferrer">' + safe + "</a>";
+        out += '<a href="' + safe + '" target="_blank" rel="noopener noreferrer" data-ext-link="1" title="点击打开；浏览器限制时自动复制链接">' + safe + "</a>";
       } else {
         out += esc(url);
       }
@@ -1789,6 +1790,134 @@
     return out;
   }
 
+  // ---------- 外部链接 ----------
+  // 插件页运行在受限 iframe 内，浏览器会拦掉「在新标签页打开」。
+  // 统一接管点击：能打开就打开；被拦则复制链接并给出提示；复制也不可用时弹出可选中的地址。
+  function legacyCopyText(value) {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.setAttribute("readonly", "readonly");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    let ok = false;
+    try {
+      ta.focus();
+      ta.select();
+      ok = document.execCommand("copy");
+    } catch (e) {
+      ok = false;
+    }
+    ta.remove();
+    return !!ok;
+  }
+
+  function copyTextToClipboard(text) {
+    const value = String(text == null ? "" : text);
+    if (!value) return Promise.resolve(false);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        return navigator.clipboard.writeText(value).then(
+          function () { return true; },
+          function () { return legacyCopyText(value); }
+        );
+      }
+    } catch (e) {
+      // 落到下方兜底
+    }
+    return Promise.resolve(legacyCopyText(value));
+  }
+
+  let extLinkToastTimer = null;
+
+  function showExtLinkToast(url) {
+    let el = document.getElementById("extLinkToast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "extLinkToast";
+      el.className = "ext-link-toast";
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+      document.body.appendChild(el);
+    }
+    el.innerHTML = icon("check", "sm") +
+      '<span class="ext-link-toast-text">已复制链接，请粘贴到浏览器新标签页打开</span>' +
+      '<code class="ext-link-toast-url">' + esc(url) + "</code>";
+    el.classList.add("show");
+    if (extLinkToastTimer) clearTimeout(extLinkToastTimer);
+    extLinkToastTimer = setTimeout(function () { el.classList.remove("show"); }, 7000);
+  }
+
+  function closeExtLinkDialog() {
+    const overlay = document.getElementById("extLinkOverlay");
+    if (overlay) overlay.hidden = true;
+  }
+
+  function openExtLinkDialog(url) {
+    let overlay = document.getElementById("extLinkOverlay");
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.id = "extLinkOverlay";
+      overlay.className = "ps-modal-overlay";
+      overlay.hidden = true;
+      overlay.innerHTML =
+        '<div class="ps-modal" role="dialog" aria-modal="true" aria-labelledby="extLinkTitle">' +
+        '<div class="ps-modal-head"><h3 class="ps-modal-title" id="extLinkTitle">在浏览器中打开链接</h3>' +
+        '<button type="button" class="ps-icon-btn" data-ext-close aria-label="关闭"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"></use></svg></button></div>' +
+        '<div class="ps-modal-body"><div class="ps-modal-note">当前面板不支持直接打开外部链接，也无法自动复制。请复制下面的地址，在浏览器新标签页打开。</div>' +
+        '<label class="ps-modal-field" for="extLinkInput"><span class="ps-field-label">链接地址</span>' +
+        '<input type="text" id="extLinkInput" readonly></label></div>' +
+        '<div class="ps-modal-foot"><button type="button" class="btn" data-ext-close>知道了</button></div></div>';
+      document.body.appendChild(overlay);
+      overlay.addEventListener("click", function (e) {
+        const t = e.target;
+        if (t === overlay || (t && t.closest && t.closest("[data-ext-close]"))) closeExtLinkDialog();
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && !overlay.hidden) closeExtLinkDialog();
+      });
+    }
+    const input = overlay.querySelector("#extLinkInput");
+    input.value = url;
+    overlay.hidden = false;
+    try {
+      input.focus();
+      input.select();
+    } catch (e) {
+      // 选中失败不影响用户手动复制
+    }
+  }
+
+  function openExternalUrl(url) {
+    let win = null;
+    try {
+      win = window.open(url, "_blank");
+    } catch (e) {
+      win = null;
+    }
+    if (win) {
+      try { win.opener = null; } catch (e) { /* 忽略 */ }
+      return;
+    }
+    copyTextToClipboard(url).then(function (ok) {
+      if (ok) showExtLinkToast(url);
+      else openExtLinkDialog(url);
+    });
+  }
+
+  function bindExternalLinks() {
+    document.addEventListener("click", function (e) {
+      if (e.defaultPrevented || e.button !== 0) return;
+      const t = e.target;
+      const a = t && t.closest ? t.closest("a[href]") : null;
+      if (!a) return;
+      const href = a.getAttribute("href") || "";
+      if (!/^https?:\/\//i.test(href)) return;
+      e.preventDefault();
+      openExternalUrl(href);
+    });
+  }
   function setStatus(text, kind) {
     if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
     if (text) {
@@ -2035,7 +2164,6 @@
             const box = (allBtn || noneBtn).closest(".check-group-section") || group;
             box.querySelectorAll("input[data-opt]").forEach(function (i) {
               i.checked = !!allBtn;
-              i.dispatchEvent(new Event("change", { bubbles: true }));
             });
             refreshCheckGroup(group);
             return;
@@ -2047,7 +2175,6 @@
             group.querySelectorAll("input[data-opt]").forEach(function (i) {
               if (String(i.value) === val && i.checked) {
                 i.checked = false;
-                i.dispatchEvent(new Event("change", { bubbles: true }));
               }
             });
             refreshCheckGroup(group);
@@ -2070,14 +2197,25 @@
         });
         const search = group.querySelector("[data-ms-search]");
         if (search) {
-          search.addEventListener("input", function () {
-            const q = String(search.value || "").trim().toLowerCase();
-            group.querySelectorAll(".ms-option").forEach(function (lab) {
+          // 选项可搜索文本只在首次读取时计算一次，缓存在 label 元素上
+          const msOptionText = function (lab) {
+            if (lab._msText === undefined) {
               const labelEl = lab.querySelector(".ms-option-label");
               const input = lab.querySelector("input[data-opt]");
-              const text = ((labelEl ? labelEl.textContent : "") + " " + (input ? input.value : "")).toLowerCase();
-              lab.hidden = !!q && text.indexOf(q) < 0;
-            });
+              lab._msText = ((labelEl ? labelEl.textContent : "") + " " + (input ? input.value : "")).toLowerCase();
+            }
+            return lab._msText;
+          };
+          group.querySelectorAll(".ms-option").forEach(msOptionText);
+          search.addEventListener("input", function () {
+            if (group._msTimer) clearTimeout(group._msTimer);
+            group._msTimer = setTimeout(function () {
+              group._msTimer = null;
+              const q = String(search.value || "").trim().toLowerCase();
+              group.querySelectorAll(".ms-option").forEach(function (lab) {
+                lab.hidden = !!q && msOptionText(lab).indexOf(q) < 0;
+              });
+            }, 150);
           });
         }
         bindGlobalDismiss();
@@ -2142,21 +2280,8 @@
     empty.hidden = !!list.querySelector("[data-object-item]");
   }
 
-  // 与后端 providers/oil_price/params.py 的 DEFAULT_GEN_STYLES 前 5 套保持同步
-  // （名称 / prompt 文案）；新 5 套由接口返回，这里仅作旧 5 套兜底与内置判定。
-  const POSTER_BUILTIN_DEFAULTS = [
-    { name: "红色促销", prompt: "高饱和中国红渐变背景，顶部金色警灯与喇叭装饰，底部加油站与油枪剪影，金色光斑与斜向射线点缀，醒目促销氛围，中部留白" },
-    { name: "晴空卡通", prompt: "明亮天蓝色天空渐变背景，顶部白色云朵与太阳，底部卡通加油站、小汽车与绿树，圆润可爱的卡通插画风格，中部留白" },
-    { name: "米白简约", prompt: "米白色细腻纸感背景，极简留白，顶部与底部细线边框和少量暗红小圆点装饰，干净克制的极简风格" },
-    { name: "暖彩水彩", prompt: "暖橙色水彩晕染背景，柔和笔触与浅黄、橘红水彩斑块，顶部暖色光晕，底部淡雅绿植水彩插画，中部留白" },
-    { name: "深蓝夜色", prompt: "深蓝色夜空渐变背景，金色星点与柔和月光光晕，顶部金色警灯装饰，底部城市剪影与加油站灯光插画，中部留白" },
-  ];
   const PS_SWATCH_MAP = {
-    "红色促销": { c1: "#ef4444", c2: "#b91c1c", fg: "#ffffff" },
-    "晴空卡通": { c1: "#38bdf8", c2: "#2563eb", fg: "#ffffff" },
-    "米白简约": { c1: "#f5f0e6", c2: "#d6cfc2", fg: "#7f1d1d" },
-    "暖彩水彩": { c1: "#fbbf24", c2: "#fb7185", fg: "#ffffff" },
-    "深蓝夜色": { c1: "#1e3a8a", c2: "#0f172a", fg: "#fde68a" },
+    "油价牌价": { c1: "#12352a", c2: "#0e1219", fg: "#3ddc97" },
   };
   const PS_FALLBACK_SWATCHES = [
     { c1: "#6366f1", c2: "#4338ca", fg: "#ffffff" },
@@ -2178,18 +2303,44 @@
     return el ? String(el.value || "").trim() : "";
   }
 
-  // 内置 10 套风格名白名单：来源为后端 params.DEFAULT_GEN_STYLES，
-  // 新增 / 改名内置风格时需同步此列表（仅用于前端识别内置风格）。
-  const PS_BUILTIN_STYLE_NAMES = [
-    "红色促销", "晴空卡通", "米白简约", "暖彩水彩", "深蓝夜色",
-    "手账种草风", "汽车杂志风", "民生提醒风", "通勤插画风格", "国潮水墨风",
-  ];
+  // 海报接口按内容源参数化：前缀为 poster/<provider_id>，缺省回退旧 oil-price 路由
+  function psEditorProvider(editor) {
+    return editor && editor.getAttribute ? String(editor.getAttribute("data-ps-provider") || "").trim() : "";
+  }
+
+  function psActiveProviderId() {
+    const editor = document.querySelector('[data-poster-styles="1"][data-ps-provider]');
+    return editor ? psEditorProvider(editor) : "";
+  }
+
+  function psApiPath(providerId, suffix) {
+    const pid = String(providerId || "").trim();
+    if (pid) return "poster/" + encodeURIComponent(pid) + "/" + suffix;
+    return "oil-price/" + suffix;
+  }
+
+  function psRowProvider(row) {
+    const editor = row && row.closest ? row.closest('[data-poster-styles="1"]') : null;
+    return psEditorProvider(editor) || psActiveProviderId();
+  }
+
+  // 内置风格表由后端 style-defaults 接口返回（含内置名称 / 别名与默认列表）
+  function psApplyStyleMeta(res) {
+    if (!res || res.ok === false) return;
+    let names = Array.isArray(res.builtin_names) ? res.builtin_names : [];
+    if (!names.length && Array.isArray(res.styles)) {
+      names = res.styles.map(function (item) { return item && item.name; });
+    }
+    psBuiltinStyleNames.clear();
+    names.forEach(function (name) {
+      const text = String(name == null ? "" : name).trim();
+      if (text) psBuiltinStyleNames.add(text);
+    });
+  }
 
   function psIsBuiltinStyle(name) {
     const text = String(name || "").trim();
-    if (!text) return false;
-    if (POSTER_BUILTIN_DEFAULTS.some(function (item) { return item.name === text; })) return true;
-    return PS_BUILTIN_STYLE_NAMES.indexOf(text) >= 0;
+    return !!text && psBuiltinStyleNames.has(text);
   }
 
   function psCustomStyleFor(name) {
@@ -2300,9 +2451,10 @@
       '</div></div>';
   }
 
-  function posterStylesEditorHtml(f, value) {
+  function posterStylesEditorHtml(f, value, opts) {
     const items = normalizeObjectItems(value);
-    let html = '<div class="poster-styles" data-field="' + esc(f.name) + '" data-type="objects" data-poster-styles="1">';
+    const providerId = opts && opts.providerId ? String(opts.providerId) : "";
+    let html = '<div class="poster-styles" data-field="' + esc(f.name) + '" data-type="objects" data-poster-styles="1" data-ps-provider="' + esc(providerId) + '">';
     html += '<div class="ps-head"><div class="ps-head-main"><span class="ps-title">海报风格</span>' +
       '<span class="chip gray ps-count" data-ps-count>已启用 0 / 0</span></div>' +
       '<span class="ps-head-tip">悬停查看预览 · 点击展开编辑</span></div>';
@@ -2404,10 +2556,11 @@
       trigger.disabled = true;
       setStatus("正在读取默认风格…");
       try {
-        const res = await bridge.apiGet("oil-price/poster-style-defaults");
+        const res = await bridge.apiGet(psApiPath(psEditorProvider(editor), "poster-style-defaults"));
         if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "读取默认风格失败");
         const styles = Array.isArray(res.styles) ? res.styles : [];
         if (!styles.length) throw new Error("默认风格列表为空");
+        psApplyStyleMeta(res);
         const list = editor.querySelector("[data-ps-list]");
         if (!list) return;
         list.innerHTML = styles.map(function (item) {
@@ -2450,20 +2603,30 @@
 
   async function loadCustomPosterStyles(scope) {
     const seq = ++psCustomListSeq;
+    const root = scope || document;
+    const editor = root.querySelector ? root.querySelector('[data-poster-styles="1"]') : null;
+    const providerId = psEditorProvider(editor);
     let styles = [];
+    let meta = null;
     try {
-      const res = await bridge.apiGet("oil-price/custom-style/list");
+      const listRes = await bridge.apiGet(psApiPath(providerId, "custom-style/list"));
       if (seq !== psCustomListSeq) return;
-      if (res && res.ok !== false && Array.isArray(res.styles)) styles = res.styles;
+      if (listRes && listRes.ok !== false && Array.isArray(listRes.styles)) styles = listRes.styles;
+      const metaRes = await bridge.apiGet(psApiPath(providerId, "poster-style-defaults"));
+      if (seq !== psCustomListSeq) return;
+      meta = metaRes;
     } catch (e) {
       if (seq !== psCustomListSeq) return;
       styles = [];
+      meta = null;
     }
     psCustomStyles.clear();
     styles.forEach(function (style) {
       const entry = psCustomStyleListEntry(style, "");
       if (entry) psCustomStyles.set(entry.name, entry);
     });
+    if (meta) psApplyStyleMeta(meta);
+    else psBuiltinStyleNames.clear();
     psRefreshCustomStyleMarkers(scope);
   }
 
@@ -2477,7 +2640,7 @@
       btn.disabled = true;
       setStatus("正在删除模板文件…");
       try {
-        const res = await bridge.apiPost("oil-price/custom-style/delete", { name: name });
+        const res = await bridge.apiPost(psApiPath(psEditorProvider(editor), "custom-style/delete"), { name: name });
         if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "删除模板失败");
         psCustomStyles.delete(name);
         psPreviewCache.clear();
@@ -2640,7 +2803,7 @@
     if (btn) btn.disabled = true;
     psUploadSetError("");
     try {
-      const res = await bridge.apiGet("oil-price/custom-style/example");
+      const res = await bridge.apiGet(psApiPath(psActiveProviderId(), "custom-style/example"));
       if (!res || res.ok === false || !res.html) {
         throw new Error((res && (res.error || res.message)) || "获取示例模板失败");
       }
@@ -2740,7 +2903,8 @@
       submitBtn.textContent = "上传中…";
     }
     try {
-      const res = await bridge.apiPost("oil-price/custom-style/upload", {
+      const uploadProviderId = psEditorProvider(psUploadTargetEditor) || psActiveProviderId();
+      const res = await bridge.apiPost(psApiPath(uploadProviderId, "custom-style/upload"), {
         name: name,
         html: psUploadHtml,
         width: dim.width,
@@ -2817,6 +2981,11 @@
   function psSetPreviewState(state, name, dataUri, emptyText) {
     const pop = $("psPreviewPopover");
     if (!pop) return;
+    // 与上一次调用完全相同（且浮层仍可见）时跳过重复的 DOM 写入与重新定位
+    const last = pop._psLastState;
+    if (!pop.hidden && last && last.state === state && last.name === name &&
+        last.dataUri === dataUri && last.emptyText === emptyText && last.row === psPreviewAnchorRow) return;
+    pop._psLastState = { state: state, name: name, dataUri: dataUri, emptyText: emptyText, row: psPreviewAnchorRow };
     const loadingEl = pop.querySelector("[data-ps-preview-loading]");
     const emptyEl = pop.querySelector("[data-ps-preview-empty]");
     const img = pop.querySelector("[data-ps-preview-img]");
@@ -2871,7 +3040,7 @@
     const seq = psPreviewRequestSeq;
     psSetPreviewState("loading", name, null);
     Promise.resolve().then(function () {
-      return bridge.apiGet("oil-price/poster-preview", { style: name });
+      return bridge.apiGet(psApiPath(psRowProvider(row), "poster-preview"), { style: name });
     }).then(function (res) {
       const ok = !!(res && res.ok && res.data_uri);
       const errText = ok ? "" : String((res && (res.error || res.message)) || "");
@@ -2928,6 +3097,8 @@
     if (psPreviewGlobalsBound) return;
     psPreviewGlobalsBound = true;
     const dismiss = function () {
+      // 无预览打开、也无待触发的悬停定时器时直接返回，避免每次滚动都做 DOM 写入
+      if (!psPreviewPinnedRow && !psPreviewAnchorRow && !psPreviewShowTimer && !psPreviewHideTimer) return;
       if (psPreviewPinnedRow) psPreviewPinnedRow = null;
       psHidePreview();
     };
@@ -3021,7 +3192,6 @@
         const row = target.closest("[data-ps-row]");
         if (!row) return;
         psSyncPosterStyleRow(row);
-        if (psPreviewPinnedRow === row || psPreviewAnchorRow === row) psShowRowPreview(row, false);
       });
       editor.addEventListener("mouseover", function (e) {
         const target = e.target;
@@ -3259,7 +3429,7 @@
       return priorityListHtml(f, value);
     }
     if (typ === "objects") {
-      if (f.name === "gen_styles") return posterStylesEditorHtml(f, value);
+      if (f.name === "gen_styles") return posterStylesEditorHtml(f, value, opts);
       return objectsEditorHtml(f, value);
     }
     if (widget === "checkbox_group" || (typ === "list" && options.length)) {
@@ -3853,6 +4023,12 @@
     if (noteEl) {
       noteEl.textContent = "会话黑名单：勾选的会话不可订阅，已有订阅暂停；平台群管理员在群内订阅/操作时实时判定";
     }
+    // 会话 umo -> 会话对象，paint 内按已选 chip 取用（保留 find 的「首个匹配」语义）
+    const sessionByUmo = new Map();
+    sessions.forEach(function (s) {
+      const key = String(s.umo);
+      if (!sessionByUmo.has(key)) sessionByUmo.set(key, s);
+    });
     const paint = function () {
       const q = (searchEl && searchEl.value ? searchEl.value : "").trim().toLowerCase();
       const rows = sessions.filter(function (s) {
@@ -3866,7 +4042,7 @@
         ? rows.map(function (s) { return sessionRowHtml(s, selected.has(String(s.umo))); }).join("")
         : '<div class="hint">没有匹配的会话</div>';
       const chips = Array.from(selected).map(function (umo) {
-        const s = sessions.find(function (item) { return String(item.umo) === umo; });
+        const s = sessionByUmo.get(umo);
         const label = s ? String(s.label || umo) : umo;
         return '<span class="picker-tag" title="' + esc(label + " · " + umo) + '">' +
           '<span class="picker-tag-label">' + esc(label) + "</span>" +
@@ -4304,7 +4480,7 @@
     groups.forEach(function (g, idx) {
       html += '<section class="card" data-group="' + idx + '"><h2>' + icon(sectionIcon(g.section)) + "<span>" + esc(g.section) + "</span></h2>";
       g.fields.forEach(function (f) {
-        html += fieldHtml(f, values[f.name], {});
+        html += fieldHtml(f, values[f.name], { providerId: provider.id });
       });
       html += "</section>";
     });
@@ -4429,6 +4605,7 @@
   let logPreviewAnchor = null;
   let logPreviewPinned = false;
   let logPreviewHideTimer = null;
+  let logPreviewShowTimer = null;
   let logPreviewGlobalBound = false;
   const logImageCache = new Map();
   const logImageLoading = new Set();
@@ -4552,12 +4729,35 @@
     });
   }
 
+  // 只替换单个订阅主体卡片，避免整页重渲染（找不到卡片或订阅对象时回退整页渲染）
+  function replaceSubCard(sid) {
+    const id = String(sid == null ? "" : sid);
+    let card = null;
+    if (id) {
+      Array.prototype.forEach.call(document.querySelectorAll("#subPage .sub-card"), function (node) {
+        if (!card && node.getAttribute("data-sub-id") === id) card = node;
+      });
+    }
+    const sub = card
+      ? (subData.subscriptions || []).filter(function (s) { return String(s.id) === id; })[0]
+      : null;
+    if (!card || !sub || !card.parentNode) { renderSubscriptionsPage(""); return false; }
+    const tmp = document.createElement("div");
+    tmp.innerHTML = subscriptionCardHtml(sub);
+    const next = tmp.firstElementChild;
+    if (!next) { renderSubscriptionsPage(""); return false; }
+    card.parentNode.replaceChild(next, card);
+    enhanceSelects(next);
+    updateBatchBar();
+    return true;
+  }
+
   function toggleSubExpanded(subId) {
     const sid = String(subId == null ? "" : subId);
     if (!sid) return;
     if (expandedSubs.has(sid)) expandedSubs.delete(sid);
     else expandedSubs.add(sid);
-    renderSubscriptionsPage("");
+    replaceSubCard(sid);
   }
 
   // ---------------- 公共分页 ----------------
@@ -5037,9 +5237,10 @@
         return;
       }
       if (hit.scope.indexOf("subitems:") === 0) {
-        // 主体内分页仅重渲染订阅页，不重新请求接口，保留勾选与主体内其他卡片页码
-        subItemPages[hit.scope.slice("subitems:".length)] = hit.target;
-        renderSubscriptionsPage("");
+        // 主体内分页仅重渲染该卡片，不重新请求接口，保留勾选与主体内其他卡片页码
+        const subId = hit.scope.slice("subitems:".length);
+        subItemPages[subId] = hit.target;
+        replaceSubCard(subId);
         return;
       }
       return;
@@ -5144,7 +5345,7 @@
     subRenameDraft = draft;
     subRenameError = "";
     subRenameSaving = false;
-    renderSubscriptionsPage("");
+    replaceSubCard(sid);
     const input = document.querySelector("#subPage [data-sub-rename-input]");
     if (input) {
       input.focus();
@@ -5154,11 +5355,12 @@
 
   function cancelSubRename() {
     if (!subRenameId && !subRenameError) return;
+    const sid = subRenameId;
     subRenameId = "";
     subRenameDraft = "";
     subRenameError = "";
     subRenameSaving = false;
-    renderSubscriptionsPage("");
+    replaceSubCard(sid);
   }
 
   function onSubRenameInput(e) {
@@ -5500,7 +5702,9 @@
       html += '<div class="empty">' + icon("info", "empty-ic") + "<span>该内容源没有可配置参数</span></div>";
     } else {
       fields.forEach(function (p) {
-        html += editParamFieldHtml(p, itemParams[p.name]);
+        // 旧订阅项可能缺少新增参数（如消息形态）：回退展示声明默认值
+        const cur = itemParams[p.name] !== undefined ? itemParams[p.name] : p.default;
+        html += editParamFieldHtml(p, cur);
       });
     }
     html += "</section>";
@@ -5762,6 +5966,7 @@
     const rawId = cell.getAttribute("data-log-preview") || "";
     const log = findLogById(rawId);
     if (!log || !logHasPreview(log)) return;
+    if (logPreviewShowTimer) { clearTimeout(logPreviewShowTimer); logPreviewShowTimer = null; }
     if (logPreviewHideTimer) { clearTimeout(logPreviewHideTimer); logPreviewHideTimer = null; }
     const pop = getLogPreviewPop();
     logPreviewPinned = !!pinned;
@@ -5775,6 +5980,7 @@
   }
 
   function hideLogPreview() {
+    if (logPreviewShowTimer) { clearTimeout(logPreviewShowTimer); logPreviewShowTimer = null; }
     if (logPreviewHideTimer) { clearTimeout(logPreviewHideTimer); logPreviewHideTimer = null; }
     logPreviewPinned = false;
     logPreviewAnchor = null;
@@ -5812,8 +6018,14 @@
       if (e.key === "Escape" || e.key === "Esc" || e.keyCode === 27) hideLogPreview();
     });
     document.addEventListener("click", onLogPreviewDocClick);
-    window.addEventListener("scroll", function () { hideLogPreview(); }, true);
-    window.addEventListener("resize", function () { hideLogPreview(); });
+    window.addEventListener("scroll", function () {
+      if (!logPreviewAnchor && !logPreviewPinned && !logPreviewShowTimer && !logPreviewHideTimer) return;
+      hideLogPreview();
+    }, true);
+    window.addEventListener("resize", function () {
+      if (!logPreviewAnchor && !logPreviewPinned && !logPreviewShowTimer && !logPreviewHideTimer) return;
+      hideLogPreview();
+    });
   }
 
   function bindLogPreview(root) {
@@ -5822,8 +6034,18 @@
     root.querySelectorAll("[data-log-preview]").forEach(function (cell) {
       if (cell._previewBound) return;
       cell._previewBound = true;
-      cell.addEventListener("mouseenter", function () { showLogPreview(cell, false); });
-      cell.addEventListener("mouseleave", function () { scheduleHideLogPreview(); });
+      cell.addEventListener("mouseenter", function () {
+        if (logPreviewHideTimer) { clearTimeout(logPreviewHideTimer); logPreviewHideTimer = null; }
+        if (logPreviewShowTimer) { clearTimeout(logPreviewShowTimer); logPreviewShowTimer = null; }
+        logPreviewShowTimer = setTimeout(function () {
+          logPreviewShowTimer = null;
+          showLogPreview(cell, false);
+        }, 200);
+      });
+      cell.addEventListener("mouseleave", function () {
+        if (logPreviewShowTimer) { clearTimeout(logPreviewShowTimer); logPreviewShowTimer = null; }
+        scheduleHideLogPreview();
+      });
       cell.addEventListener("focus", function () { showLogPreview(cell, false); });
       cell.addEventListener("blur", function () { scheduleHideLogPreview(); });
       cell.addEventListener("click", function () {
@@ -6405,6 +6627,7 @@
       applyTheme(null);
       setStatus(e && e.message ? e.message : String(e), "err");
     }
+    bindExternalLinks();
     window.addEventListener("hashchange", route);
     if (!location.hash) {
       location.hash = "#/settings";

@@ -1157,8 +1157,7 @@ class OilWizardButtonTest(FlowTestBase):
             "kind": "regular",
             "province": "江苏",
             "fuels": ["92"],
-            "show_forecast": True,
-            "image": True,
+            "send_mode": "both",
         }
         params.update(overrides)
         return params
@@ -1190,8 +1189,7 @@ class OilWizardButtonTest(FlowTestBase):
                 "kind": ["regular"],
                 "province": ["江苏"],
                 "fuels": ["92"],
-                "show_forecast": True,
-                "image": True,
+                "send_mode": "both",
             },
             "frequency": "daily",
             "weekdays": [],
@@ -1485,9 +1483,13 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertIn("省份", chain_text(ev.sent[-1]))
         ev = await self.reply(sid, "江苏 浙江")
         self.assertIn("油号", chain_text(ev.sent[-1]))
-        await self.reply(sid, "1")  # 92
-        await self.reply(sid, "y")  # 展示预测
-        ev_freq = await self.reply(sid, "y")  # 海报图片 -> 频率步骤
+        ev_mode = await self.reply(sid, "1")  # 92 → 消息形态步骤（select）
+        mode_text = chain_text(ev_mode.sent[-1])
+        self.assertIn("消息形态", mode_text)
+        self.assertIn("1. 文字 + 海报", mode_text)
+        self.assertIn("2. 仅文字", mode_text)
+        self.assertIn("3. 仅海报", mode_text)
+        ev_freq = await self.reply(sid, "1")  # 文字 + 海报 -> 频率步骤
         freq_text = chain_text(ev_freq.sent[-1])
         self.assertIn("推送频率", freq_text)
         self.assertIn("1. 每天", freq_text)
@@ -1502,9 +1504,11 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertIn("参数：播报类型：油价播报、调价公告 ｜ 省份：江苏、浙江", confirm)
         self.assertIn("将包含 3 个推送内容：", confirm)
         self.assertNotIn("将创建", confirm)
-        self.assertIn("· 油价播报｜江苏｜每天 08:30", confirm)
-        self.assertIn("· 油价播报｜浙江｜每天 08:30", confirm)
-        self.assertIn("· 调价公告｜事件触发（公告发布时推送）", confirm)
+        self.assertIn("· 油价播报｜江苏｜文字 + 海报｜每天 08:30", confirm)
+        self.assertIn("· 油价播报｜浙江｜文字 + 海报｜每天 08:30", confirm)
+        self.assertIn(
+            "· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）", confirm
+        )
         ev = await self.reply(sid, "确认")
         result = chain_text(ev.sent[-1])
         self.assertIn("🎉 订阅成功（本会话第 1 项）", result)
@@ -1530,11 +1534,12 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertIn("省份", chain_text(ev.sent[-1]))
         await self.reply(sid, "1")  # 北京
         await self.reply(sid, "1")  # 92
-        await self.reply(sid, "y")
-        ev = await self.reply(sid, "y")
+        ev = await self.reply(sid, "1")  # 消息形态：文字 + 海报
         confirm = chain_text(ev.sent[-1])
         self.assertIn("确认订阅信息", confirm)
-        self.assertIn("· 调价公告｜事件触发（公告发布时推送）", confirm)
+        self.assertIn(
+            "· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）", confirm
+        )
         self.assertNotIn("推送频率", confirm)
         ev = await self.reply(sid, "确认")
         self.assertIn("🎉 订阅成功（本会话第 1 项）", chain_text(ev.sent[-1]))
@@ -1613,8 +1618,7 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertEqual(draft.params.get("province"), ["浙江"])
         self.assertIn("油号", chain_text(ev.sent[-1]))
         await self.reply(sid, "1")
-        await self.reply(sid, "y")
-        ev = await self.reply(sid, "y")
+        ev = await self.reply(sid, "1")  # 消息形态：文字 + 海报
         confirm = chain_text(ev.sent[-1])
         self.assertIn("确认修改订阅项", confirm)
         self.assertIn("播报类型：油价播报 → 油价播报、调价公告", confirm)
@@ -1647,7 +1651,7 @@ class OilWizardButtonTest(FlowTestBase):
         duplicate_prompt = flow.confirm_step(provider, duplicate_draft).prompt
         self.assertIn("参数：播报类型：油价播报 ｜ 省份：江苏", duplicate_prompt)
         self.assertIn("将包含 1 个推送内容：", duplicate_prompt)
-        self.assertIn("· 油价播报｜江苏｜每天 09:00", duplicate_prompt)
+        self.assertIn("· 油价播报｜江苏｜文字 + 海报｜每天 09:00", duplicate_prompt)
         self.assertIn("已订阅相同内容", duplicate_prompt)
         self.assertNotIn("将创建", duplicate_prompt)
 
@@ -1658,17 +1662,16 @@ class OilWizardButtonTest(FlowTestBase):
                 "kind": ["regular", "monthly"],
                 "province": ["江苏", "浙江"],
                 "fuels": ["92"],
-                "show_forecast": True,
-                "image": True,
+                "send_mode": "both",
             }
         )
         prompt = flow.confirm_step(provider, draft).prompt
         self.assertIn("参数：播报类型：油价播报、月度走势 ｜ 省份：江苏、浙江", prompt)
         self.assertIn("将包含 4 个推送内容：", prompt)
-        self.assertIn("· 油价播报｜江苏｜每天 09:00", prompt)
-        self.assertIn("· 油价播报｜浙江｜每天 09:00", prompt)
-        self.assertIn("· 月度走势｜江苏｜每月 1 日 09:00", prompt)
-        self.assertIn("· 月度走势｜浙江｜每月 1 日 09:00", prompt)
+        self.assertIn("· 油价播报｜江苏｜文字 + 海报｜每天 09:00", prompt)
+        self.assertIn("· 油价播报｜浙江｜文字 + 海报｜每天 09:00", prompt)
+        self.assertIn("· 月度走势｜江苏｜文字 + 海报｜每月 1 日 09:00", prompt)
+        self.assertIn("· 月度走势｜浙江｜文字 + 海报｜每月 1 日 09:00", prompt)
         self.assertIn(
             "⚠️ 超出本会话剩余额度（上限 2 项，当前 2 项），请返回减少选择或先退订",
             prompt,
@@ -1683,8 +1686,7 @@ class OilWizardButtonTest(FlowTestBase):
                 "kind": ["regular", "monthly"],
                 "province": ["江苏", "浙江"],
                 "fuels": ["92"],
-                "show_forecast": True,
-                "image": True,
+                "send_mode": "both",
             },
             frequency="weekly",
             weekdays=[1, 3],
@@ -1715,8 +1717,7 @@ class OilWizardButtonTest(FlowTestBase):
                 "kind": ["regular"],
                 "province": ["浙江"],
                 "fuels": ["92"],
-                "show_forecast": True,
-                "image": True,
+                "send_mode": "both",
             }
         )
         result = await flow._execute_subscribe(draft, self.make_actor())
@@ -1822,10 +1823,9 @@ class OilWizardButtonTest(FlowTestBase):
         await self.reply(sid, "1")
         ev = await self.reply(sid, "全部")
         self.assertIn("油号", chain_text(ev.sent[-1]))
-        await self.reply(sid, "1")
-        await self.reply(sid, "y")
-        await self.reply(sid, "y")
-        await self.reply(sid, "1")
+        await self.reply(sid, "1")  # 92
+        await self.reply(sid, "1")  # 消息形态：文字 + 海报
+        await self.reply(sid, "1")  # 每天
         ev = await self.reply(sid, "09:00")
         confirm = chain_text(ev.sent[-1])
         self.assertIn("将包含 31 个推送内容：", confirm)
@@ -1960,19 +1960,19 @@ class KernelProviderContractTest(FlowTestBase):
             flow._variant_summary_text(
                 oil, {"kind": "regular", "province": "江苏"}, "daily", [], "08:30"
             ),
-            "· 油价播报｜江苏｜每天 08:30",
+            "· 油价播报｜江苏｜文字 + 海报｜每天 08:30",
         )
         self.assertEqual(
             flow._variant_summary_text(
                 oil, {"kind": "official", "province": "江苏"}, "event", [], "09:00"
             ),
-            "· 调价公告｜事件触发（公告发布时推送）",
+            "· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）",
         )
         self.assertEqual(
             flow._variant_summary_text(
                 oil, {"kind": "monthly", "province": "江苏"}, "daily", [], "09:00"
             ),
-            "· 月度走势｜江苏｜每月 1 日 09:00",
+            "· 月度走势｜江苏｜文字 + 海报｜每月 1 日 09:00",
         )
         # 钩子返回 None（无 kind）时回退括号通用摘要
         self.assertEqual(
@@ -2196,8 +2196,7 @@ class GenericMultiselectAndTimeTest(FlowTestBase):
             "kind": "regular",
             "province": "浙江",
             "fuels": ["92", "95", "98"],
-            "show_forecast": True,
-            "image": True,
+            "send_mode": "both",
         }
         draft = Draft(
             flow_type="subscribe",
@@ -2943,6 +2942,7 @@ class CardInPlaceUpdateTest(FlowTestBase):
 
 
 class ButtonDebounceAndCardThrottleTest(FlowTestBase):
+    @mock.patch("astrbot_plugin_push_hub.hub.flow._MAX_CARD_UPDATES_PER_CARD", 3)
     async def test_same_button_within_window_ignored_other_buttons_processed(
         self,
     ):
@@ -3003,6 +3003,7 @@ class ButtonDebounceAndCardThrottleTest(FlowTestBase):
             self.assertEqual(draft.ui_state.get("card_id"), "card_debounce_new")
         delete_draft(self.db, PRIVATE_UMO, "ou_1")
 
+    @mock.patch("astrbot_plugin_push_hub.hub.flow._MAX_CARD_UPDATES_PER_CARD", 3)
     async def test_fourth_click_after_card_update_cap_creates_new_card(self):
         flow = self.make_flow(hub={"ui_mode": "auto"})
         api = _FakeCardKitApi(card_ids=["card_cap_1", "card_cap_2"])
@@ -3249,6 +3250,7 @@ class ReviewFixesTest(FlowTestBase):
         self.assertFalse(flow._is_duplicate_click(PRIVATE_UMO, "ou_1", data, "card_b|t1"))
         self.assertFalse(flow._is_duplicate_click(PRIVATE_UMO, "ou_1", data, "card_a|t2"))
 
+    @mock.patch("astrbot_plugin_push_hub.hub.flow._MAX_CARD_UPDATES_PER_CARD", 3)
     async def test_card_update_failure_not_counted_and_close_force(self):
         flow = self.make_flow(hub={"ui_mode": "auto"})
         api = _FakeCardKitApi(card_ids=["card_force"])
@@ -3295,6 +3297,62 @@ class ReviewFixesTest(FlowTestBase):
             )
             self.assertEqual(flow._card_sequences["card_force"], 4)
             self.assertEqual(api.calls[-1].request_body.sequence, 4)
+
+    async def test_card_sequence_persisted_and_300317_retries_with_timestamp(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+
+        class _SeqCardKitApi(_FakeCardKitApi):
+            def __init__(self):
+                super().__init__()
+                self.responses = []
+
+            async def aupdate(self, request):
+                self.calls.append(request)
+                if self.responses:
+                    return self.responses.pop(0)
+                return _ok_response()
+
+        api = _SeqCardKitApi()
+        bot = _fake_bot(api)
+        modules = _fake_card_modules([])
+        actor = self.make_actor()
+        draft = flow._new_draft("subscribe", "buttons", "src", "private", actor)
+        draft.ui_state["card_id"] = "card_seq"
+        draft.ui_state["card_seq"] = 2
+        components = [Plain("刷新")]
+        with mock.patch.dict(sys.modules, modules):
+            # 插件热重载后内存为空：沿用草稿里持久化的 sequence
+            ok = await flow._try_update_card(
+                _lark_card_event({}, self.next_iid(), bot=bot),
+                draft,
+                components,
+                "FriendMessage",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(api.calls[-1].request_body.sequence, 3)
+            self.assertEqual(draft.ui_state["card_seq"], 3)
+
+            # 草稿里也没有 sequence，且飞书侧已有更大值 → 300317 后用时间戳重试
+            flow._card_sequences.pop("card_seq", None)
+            draft.ui_state.pop("card_seq", None)
+            api.responses = [
+                _fail_response(code=300317, msg="ErrMsg: sequence number compare failed")
+            ]
+            before = int(time.time())
+            ok = await flow._try_update_card(
+                _lark_card_event({}, self.next_iid(), bot=bot),
+                draft,
+                components,
+                "FriendMessage",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(len(api.calls), 3)
+            self.assertEqual(api.calls[-2].request_body.sequence, 1)
+            self.assertGreaterEqual(api.calls[-1].request_body.sequence, before)
+            self.assertEqual(
+                flow._card_sequences["card_seq"],
+                api.calls[-1].request_body.sequence,
+            )
 
     async def test_handle_button_swallows_unexpected_errors(self):
         flow = self.make_flow(hub={"ui_mode": "auto"})

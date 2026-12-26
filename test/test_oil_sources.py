@@ -214,6 +214,7 @@ class OilSourceFetchTest(unittest.TestCase):
     def test_fetch_retries_once_and_wraps_errors(self):
         payload = _read("bendibao_schedule_2026.html").encode("utf-8")
         with (
+            mock.patch.object(sources, "fetch_ndrc_oil_price_adjustments", return_value=[]),
             mock.patch.object(
                 sources,
                 "discover_bendibao_schedule_url",

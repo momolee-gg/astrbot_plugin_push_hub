@@ -58,6 +58,12 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             "oil-price/custom-style/upload",
             "oil-price/custom-style/delete",
             "oil-price/custom-style/example",
+            "poster/oil_price/poster-preview",
+            "poster/oil_price/poster-style-defaults",
+            "poster/oil_price/custom-style/list",
+            "poster/oil_price/custom-style/upload",
+            "poster/oil_price/custom-style/delete",
+            "poster/oil_price/custom-style/example",
         ):
             self.assertIn("/" + PLUGIN_NAME + "/" + suffix, routes)
 
@@ -118,9 +124,10 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         resp = await self.plugin._web_providers_list()
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
-        self.assertEqual(len(payload["providers"]), 2)
+        self.assertEqual(len(payload["providers"]), 3)
         self.assertEqual(
-            [item["id"] for item in payload["providers"]], ["demo", "oil_price"]
+            [item["id"] for item in payload["providers"]],
+            ["demo", "oil_price", "horoscope"],
         )
         demo = payload["providers"][0]
         self.assertEqual(demo["id"], "demo")
@@ -626,10 +633,10 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         from unittest import mock
 
         png_bytes = b"\x89PNG\r\n\x1a\n-preview-bytes"
-        preview_path = os.path.join(self.tmp.name, "red_promo_preview.png")
+        preview_path = os.path.join(self.tmp.name, "oil_board_preview.png")
         with open(preview_path, "wb") as fh:
             fh.write(png_bytes)
-        web_api.request.query = {"style": "红色促销"}
+        web_api.request.query = {"style": "油价牌价"}
         with mock.patch(
             "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path",
             return_value=preview_path,
@@ -638,17 +645,18 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["style"], "red_promo")
+        self.assertEqual(payload["style"], "oil_board")
         self.assertEqual(
             payload["data_uri"],
             "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii"),
         )
-        path_mock.assert_called_once_with("red_promo")
+        path_mock.assert_called_once_with("oil_board")
 
     async def test_poster_preview_api_missing_file_and_custom_style(self):
         from unittest import mock
 
         missing_path = os.path.join(self.tmp.name, "not_created_yet.png")
+        # 已下线的旧风格名宽松回退内置 oil_board
         web_api.request.query = {"style": "晴空卡通"}
         with mock.patch(
             "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path",
@@ -658,11 +666,11 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
         self.assertFalse(payload["ok"])
-        self.assertEqual(payload["style"], "sky_cartoon")
+        self.assertEqual(payload["style"], "oil_board")
         self.assertIn("暂无预览", payload.get("error", ""))
-        path_mock.assert_called_once_with("sky_cartoon")
+        path_mock.assert_called_once_with("oil_board")
 
-        # 未知自定义风格解析为 red_promo，但预览文件仍不存在时只返回 ok=False 不抛错
+        # 未知自定义风格解析为 oil_board，但预览文件仍不存在时只返回 ok=False 不抛错
         web_api.request.query = {"style": "自定义赛博风格"}
         with mock.patch(
             "astrbot_plugin_push_hub.webapi.oil_price._poster_preview_path",

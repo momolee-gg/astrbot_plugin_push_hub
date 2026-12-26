@@ -313,6 +313,16 @@ def _validate_schedule(
     return freq, days, normalized_time
 
 
+def _declared_fixed_frequency(provider: Any) -> str:
+    """内容源声明的固定推送频率（可选属性 fixed_frequency）；未声明或非法返回空串。
+
+    与 hub/flow.py 的 _fixed_frequency 口径保持一致，仅接受 daily / weekly；
+    off / event / 未知取值按未声明处理（不跳过频率步骤、不强制落库）。
+    """
+    value = str(getattr(provider, "fixed_frequency", "") or "").strip().lower()
+    return value if value in ("daily", "weekly") else ""
+
+
 def format_schedule(frequency: str, weekdays: Any, time_hhmm: str) -> str:
     """调度中文文案：每天 08:30 / 每周一、三 08:30 / 仅事件触发 / 暂停。"""
     freq = str(frequency or "").strip().lower()
@@ -632,6 +642,32 @@ class SubscriptionService:
             subscription.updated_at = existing.updated_at
         return subscription
 
+    def _fixed_frequency_for(self, provider_id: Any) -> str:
+        """读取内容源声明的固定频率；registry 缺失或取不到时返回空串（不干预）。"""
+        if self.registry is None:
+            return ""
+        getter = getattr(self.registry, "get", None)
+        if getter is None:
+            return ""
+        try:
+            provider = getter(provider_id)
+        except Exception:
+            return ""
+        if provider is None:
+            return ""
+        return _declared_fixed_frequency(provider)
+
+    def _validate_item_schedule(
+        self, provider_id: Any, frequency: Any, weekdays: Any, time_hhmm: Any
+    ) -> tuple[str, list[int], str]:
+        """校验调度；内容源声明固定频率时强制为声明值（off 保留暂停），周几清空。"""
+        fixed = self._fixed_frequency_for(provider_id)
+        if fixed:
+            raw = str(frequency or "").strip().lower()
+            frequency = "off" if raw == "off" else fixed
+            weekdays = []
+        return _validate_schedule(frequency, weekdays, time_hhmm)
+
     def create_item(
         self, subscription: Subscription, item: SubscriptionItem, *, actor: Any = None
     ) -> SubscriptionItem:
@@ -662,8 +698,8 @@ class SubscriptionService:
             else:
                 owner_sender_id = None
 
-            frequency, weekdays, time_hhmm = _validate_schedule(
-                item.frequency, item.weekdays, item.time_hhmm
+            frequency, weekdays, time_hhmm = self._validate_item_schedule(
+                item.provider_id, item.frequency, item.weekdays, item.time_hhmm
             )
 
             conflict = self._find_conflict_conn(
@@ -790,8 +826,8 @@ class SubscriptionService:
         else:
             owner_sender_id = None
 
-        frequency, weekdays, time_hhmm = _validate_schedule(
-            item.frequency, item.weekdays, item.time_hhmm
+        frequency, weekdays, time_hhmm = self._validate_item_schedule(
+            item.provider_id, item.frequency, item.weekdays, item.time_hhmm
         )
 
         conflict = self._find_conflict_conn(

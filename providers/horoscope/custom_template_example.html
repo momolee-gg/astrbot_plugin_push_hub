@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{star}} · 今日运势</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1440px; overflow: hidden; }
+  body {
+    position: relative; width: 1080px; height: 1440px; overflow: hidden;
+    font-family: "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+    background: #101a3a; color: #f5f2ea;
+  }
+  .bg-layer { position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: center; }
+  .poster { position: relative; z-index: 2; padding: 72px 80px 48px; display: flex; flex-direction: column; height: 1440px; }
+  .star-name { font-size: 96px; font-weight: 800; letter-spacing: 4px; }
+  .date-line { margin-top: 12px; font-size: 32px; opacity: .8; }
+  .overall { margin-top: 24px; font-size: 46px; color: #f4c76b; }
+  .dims { display: flex; flex-direction: column; gap: 14px; margin-top: 32px; }
+  .dim { display: grid; grid-template-columns: 86px 1fr 140px; align-items: center; gap: 16px; }
+  .dim-bar { display: block; height: 14px; border-radius: 999px; background: rgba(255, 255, 255, .2); overflow: hidden; }
+  .dim-fill { display: block; height: 100%; border-radius: 999px; background: #f4c76b; }
+  .dim-stars { text-align: right; color: #f4c76b; font-size: 30px; }
+  .body { flex: 1; min-height: 0; overflow: hidden; margin-top: 28px; display: flex; flex-direction: column; gap: 16px; }
+  .block-title { font-size: 28px; color: #f4c76b; }
+  .block-text { font-size: 26px; line-height: 1.6; opacity: .92; }
+  .lucky { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; padding: 22px 26px; border-radius: 16px; background: rgba(255, 255, 255, .08); }
+  .lucky-label { display: block; font-size: 20px; opacity: .74; }
+  .lucky-value { display: block; margin-top: 8px; font-size: 28px; font-weight: 700; }
+  .footer { margin-top: 22px; font-size: 20px; opacity: .74; text-align: center; }
+</style>
+</head>
+<body class="{{bg_class}}">
+  <div class="bg-layer" style="{{bg_layer_style}}"></div>
+  <main class="poster">
+    <div class="star-name">{{star}}</div>
+    <div class="date-line">{{date_cn}} · {{weekday}}</div>
+    <div class="overall">{{summary_stars}}</div>
+    {{rows_html}}
+    <section class="lucky">
+      <div><span class="lucky-label">幸运色</span><span class="lucky-value">{{lucky_color}}</span></div>
+      <div><span class="lucky-label">幸运数字</span><span class="lucky-value">{{lucky_num}}</span></div>
+      <div><span class="lucky-label">吉利方位</span><span class="lucky-value">{{lucky_direction}}</span></div>
+      <div><span class="lucky-label">吉时</span><span class="lucky-value">{{lucky_time}}</span></div>
+      <div><span class="lucky-label">贵人星座</span><span class="lucky-value">{{grxz}}</span></div>
+    </section>
+    <footer class="footer">{{footer_text}} ｜ {{disclaimer}}</footer>
+  </main>
+</body>
+</html>

@@ -838,10 +838,10 @@ def _fuels_key(fuels: Sequence[str] | None) -> str:
 
 
 def make_regular_key(
-    date_text: str, province: str, fuels: Sequence[str] | None, forecast_on: bool
+    date_text: str, province: str, fuels: Sequence[str] | None
 ) -> str:
-    flag = "1" if forecast_on else "0"
-    return f"oil:regular:{date_text}:{province}:{_fuels_key(fuels)}:{flag}"
+    """常规播报内容键（不再含「展示预测」维度：预测由内容源配置 forecast_enable 决定）。"""
+    return f"oil:regular:{date_text}:{province}:{_fuels_key(fuels)}"
 
 
 def make_forecast_key(date_text: str, province: str, fuels: Sequence[str] | None) -> str:

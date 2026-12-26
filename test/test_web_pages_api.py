@@ -175,6 +175,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
             payload["providers"],
             [
                 {"id": "demo", "name": "测试订阅源"},
+                {"id": "horoscope", "name": "星座运势"},
                 {"id": "oil_price", "name": "油价"},
             ],
         )

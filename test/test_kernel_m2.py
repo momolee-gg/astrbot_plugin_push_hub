@@ -444,13 +444,13 @@ class ProviderContextInjectionTest(unittest.TestCase):
         direct = TestSourceProvider()
         self.assertIsNone(direct.context)
         providers = build_builtin_providers()
-        self.assertEqual(len(providers), 2)
+        self.assertEqual(len(providers), 3)
         self.assertTrue(all(provider.context is None for provider in providers))
 
     def test_build_builtin_providers_accepts_context(self):
         context = object()
         providers = build_builtin_providers(context)
-        self.assertEqual(len(providers), 2)
+        self.assertEqual(len(providers), 3)
         self.assertTrue(all(provider.context is context for provider in providers))
 
 

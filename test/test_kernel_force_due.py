@@ -44,16 +44,17 @@ def setUpModule():
             new=mock.AsyncMock(return_value=None),
         ),
         mock.patch(
-            "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-            return_value=None,
+            "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
+            return_value=False,
         ),
+        # 重构后油价海报不再调生图模型：整模块禁止触碰 imagegen
         mock.patch(
             "astrbot_plugin_push_hub.hub.imagegen.image_available",
-            return_value=False,
+            side_effect=AssertionError("重构后不应再检查生图服务"),
         ),
         mock.patch(
             "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-            new=mock.AsyncMock(return_value=None),
+            new=mock.AsyncMock(side_effect=AssertionError("重构后不应再调用生图")),
         ),
     ]
     for patcher in patchers:
@@ -237,7 +238,7 @@ REGULAR_PARAMS = {
     "kind": "regular",
     "province": "江苏",
     "fuels": ["92"],
-    "show_forecast": True,
+    "send_mode": "both",
 }
 
 
@@ -349,7 +350,7 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(transport.calls), 2)
         self.assertTrue(all(not ctx.forced for ctx in provider.contexts))
         keys = {row["content_key"] for row in log_rows(db)}
-        self.assertEqual(keys, {"oil:regular:2026-12-21:江苏:92:1"})
+        self.assertEqual(keys, {"oil:regular:2026-12-21:江苏:92"})
 
     async def test_existing_delivery_log_same_day_not_forced(self):
         db = make_db()
@@ -366,7 +367,7 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
         add_delivery_log(
             db,
             item_id,
-            content_key="oil:regular:2026-12-21:江苏:92:1",
+            content_key="oil:regular:2026-12-21:江苏:92",
             scheduled_date="2026-12-21",
         )
         seed_window_cache(db, now.date())
@@ -408,21 +409,24 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.calls, [])
         mocked.assert_not_awaited()
 
-    async def test_show_forecast_false_still_forced_in_window(self):
+    async def test_forecast_enable_false_still_forced_in_window(self):
+        """内容源关闭预测（forecast_enable=False）不影响窗口期强制推送。"""
         db = make_db()
         sub_id = add_subscription(db)
         now = datetime(2026, 12, 21, 9, 0)
         add_item(
             db,
             sub_id,
-            params={**REGULAR_PARAMS, "show_forecast": False},
+            params=REGULAR_PARAMS,
             frequency="weekly",
             weekdays=[other_weekday(now)],
             time_hhmm="09:00",
         )
         seed_window_cache(db, now.date())
         provider = RecordingOilProvider()
-        scheduler, transport = make_scheduler(db, provider)
+        scheduler, transport = make_scheduler(
+            db, provider, config={"providers": {"oil_price": {"forecast_enable": False}}}
+        )
         with mock.patch(
             "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
             new=mock.AsyncMock(return_value=(window_prediction(days=3), make_prices())),
@@ -636,7 +640,8 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(due_summary["sent"], 1)
         self.assertEqual(len(transport.calls), 1)
 
-    async def test_forced_delivery_build_prompt_receives_provider_config(self):
+    async def test_forced_delivery_render_receives_provider_config(self):
+        """强制推送链路：内容源配置透传到 build / render，海报只走 HTML 模板。"""
         db = make_db()
         sub_id = add_subscription(db)
         now = datetime(2026, 12, 21, 9, 0)
@@ -686,35 +691,32 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
                     ),
                 ),
                 mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.image_available",
+                    "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
                     return_value=True,
                 ),
-                mock.patch(
-                    "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                    new=mock.AsyncMock(return_value=image_path),
-                ) as generate,
-                mock.patch.object(provider, "_poster_output_dir", return_value=posters_dir),
-                mock.patch(
-                    "astrbot_plugin_push_hub.providers.oil_price.poster.render_poster",
-                    return_value=image_path,
+                mock.patch.object(
+                    provider, "_poster_output_dir", return_value=posters_dir
                 ),
+                mock.patch(
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(return_value=image_path),
+                ) as html_render,
             ):
                 summary = await scheduler.tick(now)
-            self.assertTrue(
+            # 不再生成 AI 背景缓存
+            self.assertFalse(
                 os.path.isfile(os.path.join(posters_dir, "bg_red_promo_2026-12-21.png"))
             )
         self.assertEqual(summary["forced"], 1)
         self.assertEqual(summary["sent"], 1)
+        # build_prompt 仍返回 None（不再向公共生图提交整张海报提示词）
         self.assertEqual(len(provider.prompt_ctxs), 1)
         ctx = provider.prompt_ctxs[0]
         self.assertIsNotNone(ctx)
         styles = ctx.config.get("gen_styles") or []
         self.assertEqual(styles[0]["name"], "测试风格")
-        generate.assert_awaited_once()
-        prompt = generate.call_args.args[1]
-        self.assertIn("测试风格", prompt)
-        self.assertIn("只画背景和装饰插画", prompt)
-        self.assertNotIn("冰蓝霓虹风", prompt)
+        html_render.assert_awaited_once()
+        self.assertEqual(html_render.call_args.kwargs["style_name"], "测试风格")
 
 
 class ProvinceSelectiveOilProvider(RecordingOilProvider):
@@ -746,7 +748,7 @@ class OilMultiVariantForceDueTest(unittest.IsolatedAsyncioTestCase):
             "kind": ["regular"],
             "province": ["江苏", "浙江"],
             "fuels": ["92"],
-            "show_forecast": True,
+            "send_mode": "both",
         }
 
     async def test_multi_province_regular_forced_in_window_and_not_repeated(self):
@@ -931,7 +933,7 @@ class FakeState:
 
 
 def make_item(**params):
-    merged = {"kind": "regular", "province": "江苏", "show_forecast": True}
+    merged = {"kind": "regular", "province": "江苏", "send_mode": "both"}
     merged.update(params)
     return SubscriptionItem(
         id=1,
@@ -983,11 +985,13 @@ class OilProviderForceDueTest(unittest.IsolatedAsyncioTestCase):
             "fetch_showapi_province",
             side_effect=AssertionError("short circuit must avoid network"),
         ):
-            self.assertFalse(
-                await provider.force_due(make_item(show_forecast=False), "2026-12-21")
-            )
+            # kind 不含 regular → 短路，不取数
             self.assertFalse(
                 await provider.force_due(make_item(kind="official"), "2026-12-21")
+            )
+            # send_mode 不参与强制推送判定
+            self.assertFalse(
+                await provider.force_due(make_item(send_mode="text"), "2026-12-21")
             )
 
     async def test_showapi_fetch_writes_cache_and_reuses_it(self):
@@ -1123,7 +1127,7 @@ class OilProviderForceDueMultiValueTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(calls, ["浙江", "江苏"])
 
-    async def test_force_due_list_province_ignores_show_forecast(self):
+    async def test_force_due_list_province_ignores_send_mode(self):
         provider = OilPriceProvider()
         provider.force_state = FakeState()
         with mock.patch.object(
@@ -1134,7 +1138,7 @@ class OilProviderForceDueMultiValueTest(unittest.IsolatedAsyncioTestCase):
             item = make_item(
                 kind=["regular"],
                 province=["江苏", "浙江"],
-                show_forecast=False,
+                send_mode="text",
             )
             self.assertTrue(await provider.force_due(item, "2026-12-21"))
             mocked.assert_awaited_once()

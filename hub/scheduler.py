@@ -1172,10 +1172,11 @@ class Scheduler:
             if self._daily_limit_reached(due.subscription.id, scheduled_date):
                 summary["skipped"] += 1
                 continue
+            # 事件 content_key 本身唯一：按 (item_id, content_key) 判重，跨日
+            # 也不重复投递（窗口日已发 -> 生效日跳过；窗口日漏发 -> 生效日补发）。
             existing = self.db.query(
-                "SELECT 1 FROM delivery_log "
-                "WHERE item_id = ? AND content_key = ? AND scheduled_date = ? LIMIT 1",
-                (item.id, content_key, scheduled_date),
+                "SELECT 1 FROM delivery_log WHERE item_id = ? AND content_key = ? LIMIT 1",
+                (item.id, content_key),
             )
             if existing:
                 summary["skipped"] += 1

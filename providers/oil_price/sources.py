@@ -55,6 +55,7 @@ USER_AGENT = (
 )
 
 SHOWAPI_HOST = "route.showapi.com"
+NDRC_HOST = "www.ndrc.gov.cn"
 BENDIBAO_HOST = "m.bendibao.com"
 SCI99_HOST = "energy.sci99.com"
 JLC_HOST = "oil.315i.com"
@@ -770,6 +771,159 @@ def discover_bendibao_url(
     return None
 
 
+# ======================== 国家发改委官方调价公告（首选源） ========================
+# 列表页：https://www.ndrc.gov.cn/xwdt/xwfb/ （新闻发布栏目，静态 HTML）。
+# 标题只认「YYYY年M月D日国内成品油价格调整 / 不作调整」两种，href 为相对路径
+# ./YYYYMM/tYYYYMMDD_<数字>.html；正文关键句形如「自12月24日24时起，国内
+# 汽、柴油（标准品）价格每吨分别下调275元、270元。」（正文日期不带年份，取标题年份）。
+
+NDRC_LIST_PATH = "/xwdt/xwfb/"
+NDRC_ARTICLE_LIMIT = 3
+_NDRC_ANCHOR_RE = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.S | re.I)
+_NDRC_HREF_ATTR_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
+_NDRC_TITLE_ATTR_RE = re.compile(r"""title\s*=\s*["']([^"']+)["']""", re.I)
+_NDRC_TITLE_RE = re.compile(
+    r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*国内成品油价格\s*(不作调整|调整)"
+)
+_NDRC_EFFECTIVE_DATE_RE = re.compile(
+    r"自\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*24\s*时起"
+)
+_NDRC_NO_ADJUST_BODY_RE = re.compile(r"本次调价[^。]{0,40}?不作调整")
+_NDRC_DETAIL_PATH_RE = re.compile(r"/t\d+_\d+\.html$")
+
+
+def _absolute_ndrc_url(href: str) -> str:
+    """把列表页相对 href 补全为发改委 https 详情页 URL；非本站 / 非详情路径返回空串。"""
+    text = html_lib.unescape(str(href or "")).strip()
+    if not text:
+        return ""
+    try:
+        resolved = urllib.parse.urljoin(f"https://{NDRC_HOST}{NDRC_LIST_PATH}", text)
+        parsed = urllib.parse.urlsplit(resolved)
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != NDRC_HOST:
+        return ""
+    if not parsed.path.startswith(NDRC_LIST_PATH):
+        return ""
+    if not _NDRC_DETAIL_PATH_RE.search(parsed.path):
+        return ""
+    return f"https://{NDRC_HOST}{parsed.path}"
+
+
+def parse_ndrc_oil_price_list(
+    html: str, *, limit: int = NDRC_ARTICLE_LIMIT
+) -> list[tuple[date, str]]:
+    """解析发改委新闻发布列表页的油价调整公告，返回 (公告日期, 详情页 URL)。
+
+    仅认「YYYY年M月D日国内成品油价格调整 / 不作调整」两种标题（其它新闻跳过），
+    按公告日期倒序，默认只取最近 NDRC_ARTICLE_LIMIT 条。
+    """
+    entries: list[tuple[date, str]] = []
+    seen: set[str] = set()
+    for attrs, inner in _NDRC_ANCHOR_RE.findall(str(html or "")):
+        href_match = _NDRC_HREF_ATTR_RE.search(attrs)
+        if not href_match:
+            continue
+        title_match = _NDRC_TITLE_ATTR_RE.search(attrs)
+        raw_label = title_match.group(1) if title_match else inner
+        label = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(raw_label))).strip()
+        matched = _NDRC_TITLE_RE.fullmatch(label)
+        if not matched:
+            continue
+        url = _absolute_ndrc_url(href_match.group(1))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        try:
+            announced = date(
+                int(matched.group(1)),
+                int(matched.group(2)),
+                int(matched.group(3)),
+            )
+        except ValueError:
+            continue
+        entries.append((announced, url))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return entries[: max(0, int(limit))]
+
+
+def _ndrc_detail_title(html: str) -> str:
+    meta_title = _meta_content(html, "ArticleTitle")
+    if meta_title:
+        return meta_title
+    matched = re.search(r"<title[^>]*>(.*?)</title>", html or "", re.S | re.I)
+    if not matched:
+        return ""
+    return re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(matched.group(1)))).strip()
+
+
+def parse_ndrc_oil_price_detail(html: str) -> OfficialAdjustment | None:
+    """解析发改委调价公告详情页为一条官方记录。
+
+    - 年份取标题；正文「自[M月D日]24时起」给出公告日期，生效日 = 日期 + 1 天
+      （24 时即次日零时，12 月 31 日自然跨年）；
+    - 「不作调整」公告幅度按 (0.0, 0.0)；其它公告复用 _parse_schedule_result
+      （已容忍「（标准品）」等括注）并保留 MAX_OFFICIAL_PER_TON 上限；
+    - 解析不出标题 / 生效日 / 幅度返回 None，不猜值。
+    """
+    source_html = str(html or "")
+    if not source_html.strip():
+        return None
+    title_match = _NDRC_TITLE_RE.search(_ndrc_detail_title(source_html))
+    if not title_match:
+        return None
+    token = title_match.group(4)
+    title_year = int(title_match.group(1))
+    text = re.sub(r"\s+", " ", html_lib.unescape(_html_to_text(source_html))).strip()
+    date_match = _NDRC_EFFECTIVE_DATE_RE.search(text)
+    if not date_match:
+        return None
+    year = int(date_match.group(1)) if date_match.group(1) else title_year
+    try:
+        announced = date(year, int(date_match.group(2)), int(date_match.group(3)))
+    except ValueError:
+        return None
+    effective = announced + timedelta(days=1)
+    if token == "不作调整" or _NDRC_NO_ADJUST_BODY_RE.search(text):
+        return OfficialAdjustment(
+            effective_date=effective, gas_per_ton=0.0, diesel_per_ton=0.0
+        )
+    parsed = _parse_schedule_result(text)
+    if parsed is None:
+        return None
+    gas_value, diesel_value = parsed
+    return OfficialAdjustment(
+        effective_date=effective,
+        gas_per_ton=gas_value,
+        diesel_per_ton=diesel_value,
+    )
+
+
+def fetch_ndrc_oil_price_adjustments(
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+    limit: int = NDRC_ARTICLE_LIMIT,
+) -> list[OfficialAdjustment]:
+    """抓取发改委新闻发布列表页最近 N 条调价公告并逐条抓详情解析（生效日倒序）。"""
+    list_html = _http_get(NDRC_HOST, NDRC_LIST_PATH, timeout=timeout, retries=retries)
+    entries = parse_ndrc_oil_price_list(list_html, limit=limit)
+    by_date: dict[date, OfficialAdjustment] = {}
+    for _announced, url in entries:
+        path = urllib.parse.urlsplit(url).path or "/"
+        try:
+            html = _http_get(NDRC_HOST, path, timeout=timeout, retries=retries)
+        except SourceError as exc:
+            logger.warning(f"[推送中心][oil_price] 发改委调价公告获取失败 {path}: {exc}")
+            continue
+        record = parse_ndrc_oil_price_detail(html)
+        if record is None:
+            continue
+        by_date.setdefault(record.effective_date, record)
+    return sorted(by_date.values(), key=lambda r: r.effective_date, reverse=True)
+
+
 # ======================== 本地宝官方调价时间表 ========================
 # 官方调价记录主数据来源：本地宝移动版「国内油价调整时间表」页面表格
 # （列：月份 | 调价时间 | 调整结果）。页面链接按锚文字动态发现（不写死 show ID），
@@ -781,16 +935,26 @@ _BENDI_SCHEDULE_PAGE_YEAR_RE = re.compile(r"(\d{4})\s*年国内[^<>]{0,10}调整
 _BENDI_SCHEDULE_LINK_RE = re.compile(
     r"(\d{4})\s*年国内(?:汽柴油|成品油|油价)(?:价格)?调整时间表"
 )
+_BENDI_SCHEDULE_LINK_NO_YEAR_RE = re.compile(
+    r"国内(?:汽柴油|成品油|油价)(?:价格)?调整时间表"
+)
 _BENDI_UNCHANGED_RE = re.compile(r"不作调整|不调整")
+_BENDI_SPEC_NOTE_RE = r"(?:\s*[（(][^）)]{0,10}[）)])?"
 _BENDI_BOTH_SAME_RE = re.compile(
-    r"汽\s*[、,，]?\s*柴油(?:价格)?每吨\s*均?\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元"
+    r"汽\s*[、,，]?\s*柴油"
+    + _BENDI_SPEC_NOTE_RE
+    + r"(?:价格)?每吨\s*均?\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元"
 )
 _BENDI_SEPARATE_RE = re.compile(
-    r"汽油每吨\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元\s*[，,、;；]?\s*"
-    r"柴油每吨\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元"
+    r"汽油"
+    + _BENDI_SPEC_NOTE_RE
+    + r"每吨\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元\s*[，,、;；]?\s*"
+    r"柴油" + _BENDI_SPEC_NOTE_RE + r"每吨\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元"
 )
 _BENDI_RESPECTIVELY_RE = re.compile(
-    r"汽\s*[、,，]?\s*柴油(?:价格)?每吨分别\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元\s*"
+    r"汽\s*[、,，]?\s*柴油"
+    + _BENDI_SPEC_NOTE_RE
+    + r"(?:价格)?每吨分别\s*(上调|下调)\s*(\d+(?:\.\d+)?)\s*元\s*"
     r"[、,，和及]?\s*(?:(上调|下调)\s*)?(\d+(?:\.\d+)?)\s*元"
 )
 _BENDI_PENDING_TOKENS = ("", "—", "-", "--", "待定", "暂无", "未公布", "未调整")
@@ -927,28 +1091,40 @@ def parse_bendibao_schedule(html: str) -> list[OfficialAdjustment]:
 
 
 def _bendibao_schedule_link_entries(html: str, current_year: int) -> list[tuple[int, str]]:
-    """锚文字匹配「YYYY年国内油价调整时间表」的链接 (年份, url)，当前年份优先，其次年份倒序。"""
-    entries: list[tuple[int, int, int, str]] = []
+    """锚文字匹配「(YYYY年)?国内油价调整时间表」的链接 (年份, url)。
+
+    优先级：带年份且等于当前年份 > 带年份的其它年份（倒序） > 无年份；同优先级按
+    页面出现顺序。无年份锚文本（如「国内油价调整时间表一览（持续更新）」）按当前
+    年份处理，避免被当成非当前年份。
+    """
+    entries: list[tuple[int, int, int, int, str]] = []
     seen: set[str] = set()
     for index, (href, inner) in enumerate(_ANCHOR_RE.findall(str(html or ""))):
         label = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(inner))).strip()
         matched = _BENDI_SCHEDULE_LINK_RE.search(label)
-        if not matched:
+        if matched:
+            link_year = int(matched.group(1))
+            rank = 0 if link_year == current_year else 1
+            sort_year = -link_year
+        elif _BENDI_SCHEDULE_LINK_NO_YEAR_RE.search(label):
+            link_year = current_year
+            rank = 2
+            sort_year = 0
+        else:
             continue
         url = _absolute_bendibao_show(href)
         if not url or url in seen:
             continue
         seen.add(url)
-        link_year = int(matched.group(1))
-        entries.append((0 if link_year == current_year else 1, -link_year, index, url))
+        entries.append((rank, sort_year, index, link_year, url))
     entries.sort(key=lambda item: (item[0], item[1], item[2]))
-    return [(int(-item[1]), item[3]) for item in entries]
+    return [(item[3], item[4]) for item in entries]
 
 
 def parse_bendibao_schedule_links(
     html: str, *, current_year: int | None = None
 ) -> list[str]:
-    """从本地宝页面解析「YYYY年国内油价调整时间表」链接（当前年份优先）。"""
+    """从本地宝页面解析「(YYYY年)?国内油价调整时间表」链接（当前年份优先）。"""
     year = current_year if current_year is not None else date.today().year
     return [
         url for _link_year, url in _bendibao_schedule_link_entries(str(html or ""), year)
@@ -966,8 +1142,8 @@ def discover_bendibao_schedule_url(
     发现路径（真实页面，不写死文章 ID）：
       1. 查油价页 https://m.bendibao.com/news/youjiachaxun/ 直接给出的时间表链接；
       2. 查油价页最新一篇文章（show ID 最大）正文 / 相关推荐中的时间表链接。
-    锚文字按「YYYY年国内油价调整时间表」匹配，优先年份等于当前年份的页面；
-    当前年份缺失时回退到候选中最新年份并记 warning。
+    锚文字按「(YYYY年)?国内油价调整时间表」匹配（无年份按当前年份处理），
+    优先年份等于当前年份的页面；当前年份缺失时回退到候选中最新年份并记 warning。
     """
     year = current_year if current_year is not None else date.today().year
 
@@ -1003,18 +1179,202 @@ def discover_bendibao_schedule_url(
     return url
 
 
+# ======================== 本地宝调价文章官方记录兜底 ========================
+# 时间表页链接改版 / 年份切换 / 当页缺当前年份记录时的兜底数据源：
+# 从查油价页取最近若干篇调价文章（标题含「成品油价格上调/下调/不作调整」），
+# 从正文提取生效日与汽柴油每吨幅度；预测 / 新闻类文章返回 None。
+
+BENDIBAO_ADJUSTMENT_ARTICLE_LIMIT = 6
+_BENDI_ADJUST_TITLE_RE = re.compile(
+    r"成品油价格\s*(?:按机制)?\s*(上调|下调|不作调整|不调整)"
+)
+_BENDI_ADJUST_DECISION_DATE_RE = re.compile(
+    r"国家发展改革委决定[，,]?\s*自\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+    r"\s*24\s*时起"
+)
+_BENDI_ADJUST_ANY_DATE_RE = re.compile(
+    r"自\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*24\s*时起(执行)?"
+)
+
+
+def _bendibao_adjust_title(html: str) -> str:
+    for pattern in (r"<h1[^>]*>(.*?)</h1>", r"<title[^>]*>(.*?)</title>"):
+        matched = re.search(pattern, html, re.S | re.I)
+        if not matched:
+            continue
+        text = re.sub(r"\s+", " ", html_lib.unescape(_strip_tags(matched.group(1)))).strip()
+        if text:
+            return text
+    return ""
+
+
+def _bendibao_adjust_effective_date(text: str) -> date | None:
+    """生效日 = 正文「自 YYYY年M月D日24时起」的日期 + 1 天。
+
+    以「国家发展改革委决定自…起」的日期为准；否则取正文中非价格表
+    「（自…起执行）」的表述；解析不到返回 None。
+    """
+    year = month = day = None
+    decision = _BENDI_ADJUST_DECISION_DATE_RE.search(text)
+    if decision:
+        year, month, day = (int(decision.group(idx)) for idx in (1, 2, 3))
+    else:
+        candidates = [
+            (
+                bool(matched.group(4)),
+                int(matched.group(1)),
+                int(matched.group(2)),
+                int(matched.group(3)),
+            )
+            for matched in _BENDI_ADJUST_ANY_DATE_RE.finditer(text)
+        ]
+        body_candidates = [item for item in candidates if not item[0]]
+        chosen = (
+            body_candidates[0]
+            if body_candidates
+            else (candidates[0] if candidates else None)
+        )
+        if chosen is None:
+            return None
+        _, year, month, day = chosen
+    try:
+        announced = date(year, month, day)
+    except ValueError:
+        return None
+    return announced + timedelta(days=1)
+
+
+def parse_bendibao_adjustment_article(html: str) -> OfficialAdjustment | None:
+    """从本地宝「成品油价格上调/下调/不作调整」调价文章解析一条官方记录。
+
+    - 生效日取正文「自 YYYY年M月D日24时起」日期 + 1 天（24 时即次日零时生效）；
+      正文「国家发展改革委决定自…起」优先于价格表「（自…起执行）」；
+    - 幅度复用 _parse_schedule_result 的三个口径并保留 MAX_OFFICIAL_PER_TON 上限；
+      「不作调整 / 不调整」返回 (0.0, 0.0)；
+    - 非调价文章、缺少生效日或幅度解析失败返回 None（不猜值）。
+    """
+    source_html = str(html or "")
+    if not source_html.strip():
+        return None
+    matched_title = _BENDI_ADJUST_TITLE_RE.search(_bendibao_adjust_title(source_html))
+    if not matched_title:
+        return None
+    text = re.sub(r"\s+", " ", html_lib.unescape(_html_to_text(source_html))).strip()
+    effective = _bendibao_adjust_effective_date(text)
+    if effective is None:
+        return None
+    if matched_title.group(1) in ("不作调整", "不调整"):
+        return OfficialAdjustment(
+            effective_date=effective, gas_per_ton=0.0, diesel_per_ton=0.0
+        )
+    parsed = _parse_schedule_result(text)
+    if parsed is None:
+        return None
+    gas_value, diesel_value = parsed
+    return OfficialAdjustment(
+        effective_date=effective,
+        gas_per_ton=gas_value,
+        diesel_per_ton=diesel_value,
+    )
+
+
+def fetch_bendibao_adjustment_articles(
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+    limit: int = BENDIBAO_ADJUSTMENT_ARTICLE_LIMIT,
+) -> list[OfficialAdjustment]:
+    """从查油价页取最近若干篇调价文章并解析为官方记录（生效日倒序）。"""
+    index_html = _http_get(
+        BENDIBAO_HOST, BENDIBAO_INDEX_PATH, timeout=timeout, retries=retries
+    )
+    links = parse_bendibao_article_links(index_html)
+    ordered = sorted(links, key=_bendibao_show_id, reverse=True)[: max(0, int(limit))]
+    by_date: dict[date, OfficialAdjustment] = {}
+    for url in ordered:
+        path = urllib.parse.urlsplit(url).path or "/"
+        try:
+            html = _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)
+        except SourceError as exc:
+            logger.warning(f"[推送中心][oil_price] 本地宝调价文章获取失败 {path}: {exc}")
+            continue
+        record = parse_bendibao_adjustment_article(html)
+        if record is None:
+            continue
+        by_date.setdefault(record.effective_date, record)
+    return sorted(by_date.values(), key=lambda r: r.effective_date, reverse=True)
+
+
+def _merge_official_adjustments(
+    *sources: list[OfficialAdjustment],
+) -> list[OfficialAdjustment]:
+    """按生效日合并去重（入参按优先级从高到低，前者覆盖后者）。"""
+    merged: dict[date, OfficialAdjustment] = {}
+    for records in sources:
+        for record in records:
+            merged.setdefault(record.effective_date, record)
+    return sorted(merged.values(), key=lambda r: r.effective_date, reverse=True)
+
+
 def fetch_official_adjustments(
     *,
     timeout: float = DEFAULT_TIMEOUT,
     retries: int = DEFAULT_RETRIES,
 ) -> list[OfficialAdjustment]:
-    """抓取本地宝「国内油价调整时间表」页面并解析为官方调价记录（生效日倒序）。"""
-    url = discover_bendibao_schedule_url(timeout=timeout, retries=retries)
-    if not url:
-        raise SourceEmptyError("未发现本地宝油价调整时间表页面")
-    path = urllib.parse.urlsplit(url).path or "/"
-    html = _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)
-    return parse_bendibao_schedule(html)
+    """抓取官方调价记录（生效日倒序）。
+
+    来源优先级：发改委官网公告 > 本地宝「国内油价调整时间表」> 本地宝调价文章。
+    三者分别取数（单个来源失败/为空不影响其它来源），按生效日合并去重，优先级
+    高的覆盖低的；本地宝调价文章仅在时间表页发现不到链接、解析失败 / 无有效行，
+    或解析结果中没有当前年份记录时启用。三者都拿不到有效记录才抛 SourceEmptyError。
+    """
+    current_year = date.today().year
+    ndrc_records: list[OfficialAdjustment] = []
+    try:
+        ndrc_records = fetch_ndrc_oil_price_adjustments(timeout=timeout, retries=retries)
+    except SourceError as exc:
+        logger.warning(
+            f"[推送中心][oil_price] 发改委调价公告获取失败，改用本地宝兜底: {exc}"
+        )
+        ndrc_records = []
+    schedule_records: list[OfficialAdjustment] = []
+    try:
+        url = discover_bendibao_schedule_url(timeout=timeout, retries=retries)
+        if url:
+            path = urllib.parse.urlsplit(url).path or "/"
+            html = _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)
+            schedule_records = parse_bendibao_schedule(html)
+    except SourceParseError as exc:
+        logger.warning(
+            f"[推送中心][oil_price] 本地宝调价时间表解析失败，改用调价文章兜底: {exc}"
+        )
+        schedule_records = []
+    has_current_year = any(
+        record.effective_date.year == current_year for record in schedule_records
+    )
+    article_records: list[OfficialAdjustment] = []
+    if not schedule_records or not has_current_year:
+        try:
+            article_records = fetch_bendibao_adjustment_articles(
+                timeout=timeout, retries=retries
+            )
+        except SourceError as exc:
+            logger.warning(f"[推送中心][oil_price] 本地宝调价文章兜底失败: {exc}")
+            article_records = []
+    if ndrc_records:
+        # 以发改委官网为准：发改委已成功取数时，本地宝来源只补历史，不得提供比
+        # 发改委最新公告更新的调价记录（避免第三方先于发改委给出未经确认的幅度）。
+        latest_ndrc = max(record.effective_date for record in ndrc_records)
+        schedule_records = [
+            record for record in schedule_records if record.effective_date <= latest_ndrc
+        ]
+        article_records = [
+            record for record in article_records if record.effective_date <= latest_ndrc
+        ]
+    merged = _merge_official_adjustments(ndrc_records, schedule_records, article_records)
+    if not merged:
+        raise SourceEmptyError("发改委公告与本地宝调价数据均无有效记录")
+    return merged
 
 
 # ======================== 卓创官网 ========================

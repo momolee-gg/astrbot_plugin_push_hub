@@ -739,7 +739,7 @@ class OilProviderBuildTest(unittest.IsolatedAsyncioTestCase):
                 "kind": "regular",
                 "province": "江苏",
                 "fuels": ["92"],
-                "show_forecast": True,
+                "send_mode": "both",
             },
             date="2026-12-22",
             config={"app_key": "k", "inst_sources": ["bendibao", "sci99", "jlc"]},
@@ -754,7 +754,8 @@ class OilProviderBuildTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("建设中", content.text)
         self.assertIn("🛢️ 江苏油价（12-22）", content.text)
         self.assertIn("（预测 ↓降约 0.25）", content.text)
-        self.assertEqual(content.content_key, "oil:regular:2026-12-22:江苏:92:1")
+        # 内容键不再含「展示预测」维度
+        self.assertEqual(content.content_key, "oil:regular:2026-12-22:江苏:92")
         self.assertEqual(content.meta["form"], "text_then_image")
         self.assertEqual(content.meta["prediction"]["tier"], "range")
         self.assertEqual(content.meta["prediction"]["per_ton"], -315.0)
