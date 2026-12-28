@@ -9,9 +9,9 @@ requires_subscription），提供内核统一的命令匹配、授权门控、�
     self_only 仅解锁本人；
   - handler(event, args) 或 handler(event, args, cctx) 同步或协程皆可，返回文本由
     内核发送；也可返回 CommandReply(text, image_path) 或 dict {"text": ..., "image_path": ...}
-    由调用方决定图文同链发送；三参 handler 会收到 CommandContext（provider_id /
-    config / state / data_dir / today / prefs）；异常 / 空返回 / 缺失 handler 一律转成
-    明确回执，不向上抛错；
+    由调用方决定图文同链发送（文字为空但有图片时只发图片）；三参 handler 会收到
+    CommandContext（provider_id / config / state / data_dir / today / prefs）；
+    异常 / 空返回（文字与图片均为空）/ 缺失 handler 一律转成明确回执，不向上抛错；
   - 未命中的消息返回 None，由调用方直接放行，不吞消息。
 """
 
@@ -392,25 +392,29 @@ class CommandDispatcher:
             return f"❌ 命令「{match.command}」未返回内容"
         if isinstance(result, CommandReply):
             reply_text = str(result.text or "").strip()
-            if not reply_text:
-                return f"❌ 命令「{match.command}」未返回内容"
             image_path = result.image_path
             clean_image = (
                 str(image_path).strip()
                 if isinstance(image_path, str) and image_path.strip()
                 else None
             )
+            if not reply_text:
+                if clean_image:
+                    return CommandReply(text="", image_path=clean_image)
+                return f"❌ 命令「{match.command}」未返回内容"
             return CommandReply(text=reply_text, image_path=clean_image)
         if isinstance(result, dict) and "text" in result:
             reply_text = str(result.get("text") or "").strip()
-            if not reply_text:
-                return f"❌ 命令「{match.command}」未返回内容"
             image_path = result.get("image_path")
             clean_image = (
                 str(image_path).strip()
                 if isinstance(image_path, str) and image_path.strip()
                 else None
             )
+            if not reply_text:
+                if clean_image:
+                    return CommandReply(text="", image_path=clean_image)
+                return f"❌ 命令「{match.command}」未返回内容"
             return CommandReply(text=reply_text, image_path=clean_image)
         reply = str(result).strip()
         if not reply:

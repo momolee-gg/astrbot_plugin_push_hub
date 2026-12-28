@@ -124,10 +124,10 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         resp = await self.plugin._web_providers_list()
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
-        self.assertEqual(len(payload["providers"]), 3)
+        self.assertEqual(len(payload["providers"]), 4)
         self.assertEqual(
             [item["id"] for item in payload["providers"]],
-            ["demo", "oil_price", "horoscope"],
+            ["demo", "oil_price", "horoscope", "zodiac"],
         )
         demo = payload["providers"][0]
         self.assertEqual(demo["id"], "demo")

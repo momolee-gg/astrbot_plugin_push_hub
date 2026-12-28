@@ -26,6 +26,7 @@ from .hub.db import Database
 from .hub.delivery import DeliveryService
 from .hub.flow import SubscriptionFlow
 from .hub.lark_patch import install as _install_lark_card_patch
+from .hub.lark_patch import install_form_value_bridge as _install_lark_form_patch
 from .hub.lark_probe import LarkGroupAdminProbe
 from .hub.permissions import PermissionGuard
 from .hub.poster import registry as poster_registry
@@ -37,6 +38,7 @@ from .hub.subscription import SubscriptionService
 from .hub.transports import build_default_transports
 from .providers.horoscope import poster_kit as horoscope_poster_kit
 from .providers.oil_price import poster_kit as oil_poster_kit
+from .providers.zodiac import poster_kit as zodiac_poster_kit
 from .webapi import (
     OilPriceWebMixin,
     WebApiCommonMixin,
@@ -51,10 +53,12 @@ from .webapi import (
 from .webapi.common import CLOSED_ERROR_MESSAGE as CLOSED_ERROR_MESSAGE
 
 PLUGIN_NAME = "astrbot_plugin_push_hub"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
 
 # 兼容 lark-oapi 1.7.5 的 WebSocket CARD 帧丢弃缺陷：启用卡片回调分发
 _install_lark_card_patch()
+# 飞书卡片表单提交：把 form_value 并入按钮回调 data（__form__）
+_install_lark_form_patch()
 
 __all__ = [
     "CLOSED_ERROR_MESSAGE",
@@ -326,6 +330,7 @@ class PushHubPlugin(
         # 海报公共路由：按已注册内容源参数化（前缀 / 默认风格表 / 模板与预览目录）
         oil_poster_kit.ensure_registered()
         horoscope_poster_kit.ensure_registered()
+        zodiac_poster_kit.ensure_registered()
         for poster_spec in poster_registry.poster_specs():
             base = f"/{PLUGIN_NAME}/{poster_spec.route_base}"
             pid = poster_spec.provider_id

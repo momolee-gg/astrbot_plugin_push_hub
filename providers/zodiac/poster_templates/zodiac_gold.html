@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{animal}} · 生肖运势</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { background: #050506; }
+
+  /* ---------- 海报本体：宽 750（手机竖屏适配），高随内容 ---------- */
+  .poster {
+    position: relative;
+    width: 750px;            /* 手机竖屏适配：375@2x 设计稿宽度 */
+    height: auto;            /* 关键：不设固定高度，内容多长海报就多高 */
+    min-height: 750px;
+    margin: 0 auto;
+    overflow: hidden;
+    background: var(--base);
+    color: var(--ink);
+    padding: 30px 0 46px;
+    font-family: "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+
+  /* ---------- 12 套生肖配色（按 data-animal 切换，照设计源 palette_css） ---------- */
+  .poster[data-animal="shu"]{--accent:#8fb4d9;--accent2:#d8e6f5;--base:#0a0f16;}
+  .poster[data-animal="niu"]{--accent:#c79a6b;--accent2:#ead8c2;--base:#120d09;}
+  .poster[data-animal="hu"]{--accent:#e8a63c;--accent2:#f7dfae;--base:#150d05;}
+  .poster[data-animal="tu"]{--accent:#cfd9e6;--accent2:#f2f6fb;--base:#0d1016;}
+  .poster[data-animal="long"]{--accent:#f0c04f;--accent2:#fbe9b7;--base:#0c0a14;}
+  .poster[data-animal="she"]{--accent:#74c796;--accent2:#d3f0de;--base:#07120d;}
+  .poster[data-animal="ma"]{--accent:#d0624a;--accent2:#f3cfc4;--base:#150907;}
+  .poster[data-animal="yang"]{--accent:#e6dac2;--accent2:#f7f1e4;--base:#110f0b;}
+  .poster[data-animal="hou"]{--accent:#e58f42;--accent2:#f8d9bd;--base:#140c07;}
+  .poster[data-animal="ji"]{--accent:#f2c544;--accent2:#fbeab6;--base:#130f06;}
+  .poster[data-animal="gou"]{--accent:#cfa981;--accent2:#f0e0cb;--base:#110e0a;}
+  .poster[data-animal="zhu"]{--accent:#e79aa8;--accent2:#f7dbe0;--base:#130b0f;}
+
+  /* ---------- 定版主题：靛蓝立轴（design-demos 方向 F） ---------- */
+  .poster[data-theme="indigo"] {
+    --paper: #131329; --mount: #1d1d3a; --ink: #f4efe4; --ink2: #f0e4cc;
+    --muted: rgba(244, 239, 228, .62); --rule: rgba(255, 255, 255, .13);
+    --edge: rgba(0, 0, 0, .45);
+    --edge2: color-mix(in srgb, var(--accent) 55%, transparent);
+    --sealbg: rgba(0, 0, 0, .30);
+    --accent-ink: var(--accent);
+    --rod1: #6e533b; --rod2: #2a1e15; --knob: #d0a96e; --cinnabar: #c8452f;
+  }
+
+  /* ---------- 立轴结构：挂绳 / 天杆 / 裱边 / 画心 / 地杆 ---------- */
+  .stage { margin: 0 26px; }
+  .cord {
+    width: 168px; height: 36px; margin: 0 auto -3px;
+    border: 3px solid var(--rod1); border-bottom: none;
+    border-radius: 90px 90px 0 0; opacity: .9;
+  }
+  .rod {
+    position: relative; height: 26px; border-radius: 13px;
+    background: linear-gradient(180deg, var(--rod1), var(--rod2));
+    box-shadow: 0 8px 18px rgba(0, 0, 0, .55), inset 0 2px 0 rgba(255, 255, 255, .18);
+  }
+  .rod::before, .rod::after {
+    content: ''; position: absolute; top: 2px; width: 20px; height: 22px;
+    border-radius: 5px; background: linear-gradient(180deg, var(--knob), #7a5a2e);
+  }
+  .rod::before { left: -14px; }
+  .rod::after { right: -14px; }
+  .rod.bottom { height: 32px; border-radius: 16px; margin-top: -1px; }
+  .rod.bottom::before, .rod.bottom::after { top: 3px; height: 26px; }
+  .mount {
+    padding: 20px 18px;
+    border-left: 1px solid var(--edge); border-right: 1px solid var(--edge);
+    background:
+      repeating-linear-gradient(45deg, rgba(255, 255, 255, .035) 0 5px, transparent 5px 11px),
+      var(--mount);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25);
+  }
+  .heart {
+    background: var(--paper);
+    padding-bottom: 26px;
+    box-shadow: inset 0 0 46px rgba(0, 0, 0, .26);
+  }
+
+  /* ---------- 画心图 + 题款 / 日期 / 朱印 ---------- */
+  .art {
+    position: relative; height: 480px;
+    background-position: center center; background-size: cover; background-repeat: no-repeat;
+  }
+  .art::after {
+    content: ''; position: absolute; inset: 0;
+    background: linear-gradient(180deg, transparent 58%, var(--paper) 100%);
+  }
+  .title {
+    position: absolute; left: 22px; top: 18px; z-index: 2;
+    display: flex; align-items: flex-start; gap: 12px;
+  }
+  .vname {
+    font-family: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+    font-size: 88px; line-height: 1; font-weight: 700;
+    color: var(--ink); text-shadow: 0 4px 18px rgba(0, 0, 0, .35);
+  }
+  .vsub {
+    writing-mode: vertical-rl;
+    font-family: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+    font-size: 28px; letter-spacing: 10px; color: var(--accent-ink); padding-top: 8px;
+  }
+  .vdate {
+    position: absolute; right: 28px; top: 30px; z-index: 2;
+    font-size: 20px; color: var(--ink2); letter-spacing: 1px;
+  }
+  .stamp {
+    position: absolute; right: 26px; bottom: 44px; z-index: 2;
+    width: 78px; height: 78px;
+    background: var(--cinnabar); color: #fff8ee; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+    font-size: 24px; font-weight: 700; writing-mode: vertical-rl; letter-spacing: 3px;
+    box-shadow: 0 6px 14px rgba(0, 0, 0, .35); opacity: .93;
+  }
+
+  /* ---------- 段落内容：今日 / 明日 / 本月 / 幸运项方印 ---------- */
+  .content { padding: 20px 30px 0; }
+  .sec { padding: 22px 0 24px; border-top: 1px solid var(--rule); }
+  .sec:first-child { border-top: none; padding-top: 4px; }
+  .sec h3 { display: flex; align-items: baseline; gap: 14px; margin: 0 0 18px; }
+  .sec h3 span {
+    font-family: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+    font-size: 30px; font-weight: 700; color: var(--accent-ink); letter-spacing: 8px;
+  }
+  .sec h3 em { font-style: normal; font-size: 19px; color: var(--muted); }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .row .k { font-size: 22px; color: var(--ink2); letter-spacing: 3px; }
+  .row .st { font-size: 21px; color: var(--accent-ink); letter-spacing: 2px; }
+  .sec p { margin: 0 0 18px; font-size: 23px; line-height: 1.8; color: var(--ink); }
+  .seals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
+  .seal {
+    padding: 12px 6px; text-align: center;
+    border: 1px solid var(--edge2); background: var(--sealbg);
+  }
+  .seal em {
+    display: block; font-style: normal; font-size: 16px;
+    color: var(--muted); margin-bottom: 6px;
+  }
+  .seal b { display: block; font-size: 20px; color: var(--ink2); font-weight: 700; }
+  .ft {
+    margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--rule);
+    font-size: 16px; line-height: 1.7; color: var(--muted); text-align: right;
+  }
+
+  /* ---------- 打印 ---------- */
+  @media print {
+    body { background: #fff; }
+    .poster { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<article class="poster" data-animal="{{animal_key}}" data-scene="{{scene_key}}" data-style="{{style_key}}" data-theme="indigo">
+  <div class="stage">
+    <div class="cord"></div>
+    <div class="rod"></div>
+    <div class="mount">
+      <div class="heart">
+        <div class="art" style="background-image:url('{{art_bg}}')">
+          <div class="title">
+            <div class="vname">{{animal}}</div>
+            <div class="vsub">运势</div>
+          </div>
+          <div class="vdate">{{date_ymd}} · {{weekday}}</div>
+          <div class="stamp">{{stamp_text}}</div>
+        </div>
+        <div class="content">
+          {{rows_html}}
+          <footer class="ft">
+            <div>{{footer_text}}</div>
+            <div>{{disclaimer}}</div>
+          </footer>
+        </div>
+      </div>
+    </div>
+    <div class="rod bottom"></div>
+  </div>
+</article>
+</body>
+</html>
