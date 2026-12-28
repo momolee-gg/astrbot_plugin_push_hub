@@ -2240,10 +2240,57 @@ def _fake_card_modules(card_calls):
 
     def build_button_card(components, message_type):
         card_calls.append({"components": list(components), "message_type": message_type})
+        elements = []
+        for comp in components:
+            if isinstance(comp, Plain):
+                if comp.text:
+                    elements.append({"tag": "markdown", "content": comp.text})
+                continue
+            if isinstance(comp, ActionRow):
+                columns = []
+                for idx, button in enumerate(comp.buttons):
+                    style = getattr(button.style, "value", button.style)
+                    if style not in ("default", "primary", "danger"):
+                        style = "primary" if style == "success" else "default"
+                    lark_button = {
+                        "tag": "button",
+                        "type": style,
+                        "text": {
+                            "tag": "plain_text",
+                            "content": button.label,
+                        },
+                    }
+                    action = getattr(button, "action", None)
+                    if isinstance(getattr(action, "data", None), dict):
+                        callback_value = {
+                            "astrbot_callback": f"cb-{button.id}-{idx}",
+                        }
+                        if message_type:
+                            callback_value["astrbot_message_type"] = message_type
+                        lark_button["behaviors"] = [
+                            {"type": "callback", "value": callback_value}
+                        ]
+                    columns.append(
+                        {
+                            "tag": "column",
+                            "width": "auto",
+                            "vertical_align": "top",
+                            "elements": [lark_button],
+                        }
+                    )
+                if columns:
+                    elements.append(
+                        {
+                            "tag": "column_set",
+                            "flex_mode": "flow",
+                            "horizontal_spacing": "8px",
+                            "columns": columns,
+                        }
+                    )
         return {
             "schema": "2.0",
             "config": {"width_mode": "fill"},
-            "body": {"elements": [{"tag": "markdown", "content": "placeholder"}]},
+            "body": {"elements": elements},
         }
 
     class FakeLarkMessageEvent:
@@ -2939,6 +2986,225 @@ class CardInPlaceUpdateTest(FlowTestBase):
             self.assertIn("已取消", chain_text(ev.sent[-1]))
             self.assertEqual(len(api.calls), 1)
             self.assertEqual(self.draft_rows(), [])
+
+
+class TimeFormCardTest(FlowTestBase):
+    """飞书 CardKit 时间步骤表单：注入、回退、提交与校验。"""
+
+    def _time_draft(self, flow, *, card_id=None):
+        actor = self.make_actor()
+        draft = flow._new_draft("subscribe", "buttons", "time", "private", actor)
+        draft.provider_id = "demo"
+        draft.params = {"topics": ["公告"], "detail": True}
+        draft.frequency = "daily"
+        draft.time_hhmm = "09:00"
+        draft.mode = "buttons"
+        if card_id:
+            draft.ui_state["card_id"] = card_id
+            draft.ui_state["card_message_id"] = "om_time"
+            draft.ui_state["card_seq"] = 0
+        flow._save_draft(draft, actor)
+        step = flow._find_step(flow._steps_for(draft), "time")
+        return draft, step, actor
+
+    @staticmethod
+    def _walk_buttons(node, out):
+        if isinstance(node, dict):
+            if node.get("tag") == "button":
+                out.append(node)
+            for value in node.values():
+                TimeFormCardTest._walk_buttons(value, out)
+        elif isinstance(node, list):
+            for item in node:
+                TimeFormCardTest._walk_buttons(item, out)
+
+    @staticmethod
+    def _walk_tags(node, out):
+        if isinstance(node, dict):
+            tag = node.get("tag")
+            if isinstance(tag, str):
+                out.append(tag)
+            for value in node.values():
+                TimeFormCardTest._walk_tags(value, out)
+        elif isinstance(node, list):
+            for item in node:
+                TimeFormCardTest._walk_tags(item, out)
+
+    async def test_time_step_cardkit_card_injects_form_and_hides_custom(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        api = _FakeCardKitApi(card_ids=["card_time"])
+        im_api = _FakeImMessageApi(message_ids=["om_time"])
+        card_calls = []
+        modules = _fake_card_modules(card_calls)
+        bot = _fake_bot(api, im_api)
+        draft, step, _actor = self._time_draft(flow)
+        ev = make_event("", platform="lark")
+        _attach_bot(ev, bot, message_type="FriendMessage")
+        with mock.patch.dict(sys.modules, modules):
+            ok = await flow._send_or_update_step_card(ev, draft, step)
+
+        self.assertTrue(ok)
+        self.assertEqual(ev.sent, [])
+        card = json.loads(api.create_calls[0].request_body.data)
+        self.assertEqual(card["schema"], "2.0")
+        self.assertIs(card["config"]["update_multi"], True)
+        elements = card["body"]["elements"]
+        form = elements[-1]
+        self.assertEqual(form["tag"], "form")
+        self.assertEqual(form["name"], "push_hub_time_form")
+        input_el = form["elements"][0]
+        self.assertEqual(input_el["tag"], "input")
+        self.assertEqual(input_el["name"], "custom_time")
+        self.assertIs(input_el["required"], True)
+        self.assertEqual(input_el["placeholder"]["content"], "自定义时间，如 08:30")
+        self.assertEqual(input_el["default_value"], "")
+        self.assertEqual(input_el["width"], "fill")
+
+        submit_buttons = []
+        self._walk_buttons(form["elements"][1:], submit_buttons)
+        self.assertEqual(len(submit_buttons), 1)
+        submit = submit_buttons[0]
+        self.assertEqual(submit["form_action_type"], "submit")
+        self.assertEqual(submit["name"], "push_hub_time_submit")
+        self.assertEqual(submit["text"]["content"], "确认")
+
+        all_buttons = []
+        self._walk_buttons(elements[:-1], all_buttons)
+        self.assertFalse(
+            any(btn["text"]["content"] == "✏️ 自定义" for btn in all_buttons)
+        )
+        self.assertTrue(any(btn["text"]["content"] == "09:00" for btn in all_buttons))
+
+        # 主卡片组件副本剔除了「自定义」按钮，提交按钮与其它按钮超时一致
+        self.assertEqual(len(card_calls), 2)
+        main_components = card_calls[0]["components"]
+        self.assertIsInstance(main_components[0], Plain)
+        main_rows = [c for c in main_components if isinstance(c, ActionRow)]
+        main_data = [
+            getattr(button.action, "data", None)
+            for row in main_rows
+            for button in row.buttons
+        ]
+        self.assertFalse(any((d or {}).get("v") == "__custom__" for d in main_data))
+        self.assertTrue(any((d or {}).get("v") == "09:00" for d in main_data))
+        submit_row = card_calls[1]["components"][0]
+        self.assertEqual(submit_row.action_timeout, main_rows[0].action_timeout)
+        delete_draft(self.db, PRIVATE_UMO, "ou_1")
+
+    async def test_time_step_message_fallback_keeps_custom_button_without_form(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        draft, step, _actor = self._time_draft(flow)
+        card_calls = []
+        modules = _fake_card_modules(card_calls)
+        ev = make_event("", platform="lark")  # 无 bot：普通消息回退
+        with mock.patch.dict(sys.modules, modules):
+            ok = await flow._send_or_update_step_card(ev, draft, step)
+
+        self.assertTrue(ok)
+        self.assertEqual(card_calls, [])
+        buttons = event_buttons(ev)
+        self.assertTrue(any((b["data"] or {}).get("v") == "__custom__" for b in buttons))
+        self.assertTrue(any(isinstance(c, ActionRow) for c in ev.sent[-1].chain))
+
+        # 不传 time_form 构建的卡片 JSON 保持原样：无表单、保留自定义按钮
+        components = flow._build_step_components(draft, step)
+        with mock.patch.dict(sys.modules, modules):
+            raw_card = flow._build_card_json(components, "FriendMessage")
+        self.assertIsNotNone(raw_card)
+        plain_card = json.loads(raw_card)
+        tags = []
+        self._walk_tags(plain_card["body"]["elements"], tags)
+        self.assertNotIn("form", tags)
+        self.assertNotIn("input", tags)
+        self.assertIn("✏️ 自定义", raw_card)
+        delete_draft(self.db, PRIVATE_UMO, "ou_1")
+
+    async def test_form_submit_valid_time_advances_to_confirm(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        api = _FakeCardKitApi()
+        im_api = _FakeImMessageApi()
+        card_calls = []
+        modules = _fake_card_modules(card_calls)
+        bot = _fake_bot(api, im_api)
+        draft, _step, actor = self._time_draft(flow, card_id="card_time")
+        # 表单提交必须绕过 awaiting_text 拒绝分支
+        draft.ui_state["awaiting_text"] = "time"
+        flow._save_draft(draft, actor)
+        ev = _lark_card_event(
+            {
+                "s": "time",
+                "v": "__form__",
+                "__form__": {"custom_time": "8:30"},
+            },
+            self.next_iid(),
+            bot=bot,
+        )
+        with mock.patch.dict(sys.modules, modules):
+            await flow.handle_button(ev)
+
+        self.assertEqual(ev.sent, [])
+        self.assertNotIn(f"{PRIVATE_UMO}::ou_1", USER_SESSIONS)
+        self.assertEqual(len(api.calls), 1)
+        updated = json.loads(api.calls[0].request_body.card.data)
+        tags = []
+        self._walk_tags(updated["body"]["elements"], tags)
+        self.assertNotIn("form", tags)
+        self.assertIn("确认订阅信息", card_calls[-1]["components"][0].text)
+        self.assertIn("频率：每天 08:30", card_calls[-1]["components"][0].text)
+        loaded = load_draft(self.db, PRIVATE_UMO, "ou_1")
+        self.assertEqual(loaded.step_key, "confirm")
+        self.assertEqual(loaded.time_hhmm, "08:30")
+        self.assertIsNone(loaded.ui_state.get("time_input"))
+        self.assertIsNone(loaded.ui_state.get("awaiting_text"))
+        delete_draft(self.db, PRIVATE_UMO, "ou_1")
+
+    async def test_form_submit_invalid_time_redraws_card_with_error_and_backfill(self):
+        flow = self.make_flow(hub={"ui_mode": "auto"})
+        api = _FakeCardKitApi()
+        im_api = _FakeImMessageApi()
+        card_calls = []
+        modules = _fake_card_modules(card_calls)
+        bot = _fake_bot(api, im_api)
+        self._time_draft(flow, card_id="card_time")
+        ev = _lark_card_event(
+            {
+                "s": "time",
+                "v": "__form__",
+                "__form__": {"custom_time": "25:61"},
+            },
+            self.next_iid(),
+            bot=bot,
+        )
+        with mock.patch.dict(sys.modules, modules):
+            await flow.handle_button(ev)
+
+        # 不发纯文本、不进入等待文本
+        self.assertEqual(ev.sent, [])
+        self.assertNotIn(f"{PRIVATE_UMO}::ou_1", USER_SESSIONS)
+        self.assertEqual(len(api.calls), 1)
+        self.assertEqual(api.calls[0].card_id, "card_time")
+        card = json.loads(api.calls[0].request_body.card.data)
+        elements = card["body"]["elements"]
+        form = elements[-1]
+        self.assertEqual(form["tag"], "form")
+        self.assertEqual(form["elements"][0]["default_value"], "25:61")
+        markdown_text = "\n".join(
+            str(el.get("content") or "")
+            for el in elements
+            if el.get("tag") == "markdown"
+        )
+        self.assertIn("时间格式应为 HH:MM（如 08:30）", markdown_text)
+        self.assertIn("推送时间（HH:MM）", markdown_text)
+        all_buttons = []
+        self._walk_buttons(elements, all_buttons)
+        self.assertFalse(
+            any(btn["text"]["content"] == "✏️ 自定义" for btn in all_buttons)
+        )
+        loaded = load_draft(self.db, PRIVATE_UMO, "ou_1")
+        self.assertEqual(loaded.step_key, "time")
+        self.assertEqual(loaded.ui_state.get("time_input"), "25:61")
+        self.assertIsNone(loaded.ui_state.get("awaiting_text"))
+        delete_draft(self.db, PRIVATE_UMO, "ou_1")
 
 
 class ButtonDebounceAndCardThrottleTest(FlowTestBase):

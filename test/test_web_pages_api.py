@@ -177,6 +177,7 @@ class WebPagesApiTest(unittest.IsolatedAsyncioTestCase):
                 {"id": "demo", "name": "测试订阅源"},
                 {"id": "horoscope", "name": "星座运势"},
                 {"id": "oil_price", "name": "油价"},
+                {"id": "zodiac", "name": "生肖运势"},
             ],
         )
 

@@ -38,15 +38,15 @@ class ProviderRegistryTest(unittest.TestCase):
     def test_register_get_list(self):
         registry = build_default_registry()
         self.assertIn("demo", registry)
-        self.assertEqual(len(registry), 3)
-        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope"])
+        self.assertEqual(len(registry), 4)
+        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope", "zodiac"])
         provider = registry.get("demo")
         self.assertIsInstance(provider, TestSourceProvider)
         self.assertIs(registry.require("demo"), provider)
         self.assertIsNone(registry.get("missing"))
         with self.assertRaises(KeyError):
             registry.require("missing")
-        self.assertEqual(len(registry.all()), 3)
+        self.assertEqual(len(registry.all()), 4)
         self.assertEqual(registry.health("demo"), Health(ready=True, detail=""))
         self.assertFalse(registry.health("missing").ready)
         self.assertTrue(registry.unregister("demo"))
@@ -66,9 +66,9 @@ class ProviderRegistryTest(unittest.TestCase):
 
     def test_enabled_filter(self):
         registry = build_default_registry()
-        self.assertEqual(len(registry.enabled({"demo": False})), 2)
-        self.assertEqual(len(registry.enabled({"demo": True})), 3)
-        self.assertEqual(len(registry.enabled({"other": False})), 3)
+        self.assertEqual(len(registry.enabled({"demo": False})), 3)
+        self.assertEqual(len(registry.enabled({"demo": True})), 4)
+        self.assertEqual(len(registry.enabled({"other": False})), 4)
 
     def test_command_spec_requires_subscription(self):
         spec = CommandSpec(command="油价")

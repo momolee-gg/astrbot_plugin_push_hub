@@ -1393,8 +1393,8 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("调价窗口", window_reply)
         html_render.assert_not_awaited()
 
-    async def test_oil_query_send_mode_image_still_carries_text(self):
-        """send_mode=image：命令回执必须带非空文字（分发器会丢弃空文本回执）。"""
+    async def test_oil_query_send_mode_image_returns_poster_only(self):
+        """send_mode=image：命令路径只发海报（text 为空，image_path 非空）。"""
         from astrbot_plugin_push_hub.hub.commands import CommandReply
         from astrbot_plugin_push_hub.hub.permissions import Actor
 
@@ -1406,12 +1406,15 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         )
         actor = Actor(umo=umo, sender_id="u1", scope="group")
         handler = self.provider.commands()[0].handler
+        window_handler = self.provider.commands()[1].handler
         with tempfile.TemporaryDirectory() as tmp:
             posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
             os.makedirs(posters_dir, exist_ok=True)
             html_path = os.path.join(posters_dir, "poster_html_query.png")
-            with open(html_path, "wb") as handle:
-                handle.write(b"png")
+            window_path = os.path.join(posters_dir, "poster_html_window.png")
+            for path in (html_path, window_path):
+                with open(path, "wb") as handle:
+                    handle.write(b"png")
             cctx = self._cctx(
                 actor=actor,
                 db=self.db,
@@ -1425,17 +1428,114 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
                 ),
                 mock.patch(
                     "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
-                    new=mock.AsyncMock(return_value=html_path),
+                    new=mock.AsyncMock(side_effect=[html_path, window_path]),
                 ) as html_render,
             ):
                 reply = await handler(self._event(), "", cctx)
+                window_reply = await window_handler(self._event(), "", cctx)
+            self.assertIsInstance(reply, CommandReply)
+            self.assertEqual(reply.text, "")
+            self.assertEqual(reply.image_path, html_path)
+            self.assertEqual(html_render.call_args_list[0].args[0]["kind"], "daily")
+            self.assertIsInstance(window_reply, CommandReply)
+            self.assertEqual(window_reply.text, "")
+            self.assertEqual(window_reply.image_path, window_path)
+            self.assertEqual(html_render.call_args_list[1].args[0]["kind"], "window")
+
+    async def test_oil_query_send_mode_image_falls_back_to_text_when_render_fails(self):
+        """send_mode=image 且出图失败（返回 None / 抛异常）：降级只回文字。"""
+        from astrbot_plugin_push_hub.hub.permissions import Actor
+
+        umo = "telegram:GroupMessage:1"
+        _insert_oil_item(
+            self.db,
+            umo,
+            {"province": ["江苏"], "fuels": ["92"], "send_mode": "image"},
+        )
+        actor = Actor(umo=umo, sender_id="u1", scope="group")
+        handler = self.provider.commands()[0].handler
+        window_handler = self.provider.commands()[1].handler
+        cctx = self._cctx(actor=actor, db=self.db, prefs=self._prefs())
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+            ),
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                new=mock.AsyncMock(return_value=None),
+            ),
+        ):
+            reply = await handler(self._event(), "", cctx)
+            window_reply = await window_handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, str)
+        self.assertIn("92 号汽油", reply)
+        self.assertIsInstance(window_reply, str)
+        self.assertIn("调价窗口", window_reply)
+
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+            ),
+            mock.patch.object(
+                self.provider,
+                "_render_command_poster",
+                new=mock.AsyncMock(side_effect=RuntimeError("render boom")),
+            ),
+        ):
+            reply2 = await handler(self._event(), "", cctx)
+            window_reply2 = await window_handler(self._event(), "", cctx)
+        self.assertIsInstance(reply2, str)
+        self.assertIn("92 号汽油", reply2)
+        self.assertIsInstance(window_reply2, str)
+        self.assertIn("调价窗口", window_reply2)
+
+    async def test_oil_query_send_mode_both_keeps_text_and_poster(self):
+        """send_mode=both：命令回执同时带文字全文与海报。"""
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+        from astrbot_plugin_push_hub.hub.permissions import Actor
+
+        umo = "telegram:GroupMessage:1"
+        _insert_oil_item(
+            self.db,
+            umo,
+            {"province": ["江苏"], "fuels": ["92"], "send_mode": "both"},
+        )
+        actor = Actor(umo=umo, sender_id="u1", scope="group")
+        handler = self.provider.commands()[0].handler
+        window_handler = self.provider.commands()[1].handler
+        with tempfile.TemporaryDirectory() as tmp:
+            posters_dir = os.path.join(tmp, "provider_data", "oil_price", "posters")
+            os.makedirs(posters_dir, exist_ok=True)
+            html_path = os.path.join(posters_dir, "poster_html_both.png")
+            window_path = os.path.join(posters_dir, "poster_html_both_window.png")
+            for path in (html_path, window_path):
+                with open(path, "wb") as handle:
+                    handle.write(b"png")
+            cctx = self._cctx(
+                actor=actor, db=self.db, prefs=self._prefs(), data_dir=tmp
+            )
+            with (
+                mock.patch(
+                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                    new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+                ),
+                mock.patch(
+                    "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
+                    new=mock.AsyncMock(side_effect=[html_path, window_path]),
+                ),
+            ):
+                reply = await handler(self._event(), "", cctx)
+                window_reply = await window_handler(self._event(), "", cctx)
             self.assertIsInstance(reply, CommandReply)
             self.assertTrue(reply.text)
-            self.assertIn("92 号汽油", reply.text)
+            self.assertIn("江苏油价", reply.text)
             self.assertEqual(reply.image_path, html_path)
-            self.assertEqual(
-                html_render.call_args.args[0]["kind"], "daily"
-            )
+            self.assertIsInstance(window_reply, CommandReply)
+            self.assertTrue(window_reply.text)
+            self.assertIn("调价窗口", window_reply.text)
+            self.assertEqual(window_reply.image_path, window_path)
 
     async def test_query_defaults_to_subscription_province_and_supports_arg_province(
         self,
@@ -1595,23 +1695,23 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
 class OilPriceRegistryTest(unittest.TestCase):
     def test_registry_contains_oil_price_in_stable_order(self):
         registry = build_default_registry()
-        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope"])
+        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope", "zodiac"])
         provider = registry.get("oil_price")
         self.assertIsInstance(provider, OilPriceProvider)
         self.assertEqual(provider.name, "油价")
-        self.assertEqual(len(registry), 3)
+        self.assertEqual(len(registry), 4)
 
     def test_build_builtin_providers_injects_context(self):
         context = object()
         providers = build_builtin_providers(context)
         self.assertEqual(
             [type(p).__name__ for p in providers],
-            ["TestSourceProvider", "OilPriceProvider", "HoroscopeProvider"],
+            ["TestSourceProvider", "OilPriceProvider", "HoroscopeProvider", "ZodiacProvider"],
         )
         for provider in providers:
             self.assertIs(provider.context, context)
         no_ctx = build_builtin_providers()
-        self.assertEqual(len(no_ctx), 3)
+        self.assertEqual(len(no_ctx), 4)
         self.assertTrue(all(p.context is None for p in no_ctx))
 
 

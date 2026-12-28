@@ -2198,13 +2198,17 @@ class OilPriceProvider:
                 else {}
             ),
         }
-        path = await self._render_command_poster(
-            meta, cctx=cctx, config=config, state=state
-        )
+        try:
+            path = await self._render_command_poster(
+                meta, cctx=cctx, config=config, state=state
+            )
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 主动查询海报渲染异常: {exc}")
+            path = None
         if not path:
             return text
-        # 命令回执必须带非空文字（hub 分发器会丢弃空文本回执），因此 image 形态在
-        # 命令路径同样按「文字 + 海报」返回。
+        if send_mode == SEND_MODE_IMAGE:
+            return CommandReply(text="", image_path=str(path))
         return CommandReply(text=text, image_path=str(path))
 
     async def _cmd_adjust_window(
@@ -2257,11 +2261,17 @@ class OilPriceProvider:
             "prediction": prediction_meta,
             "province_prices": {},
         }
-        path = await self._render_command_poster(
-            meta, cctx=cctx, config=config, state=state
-        )
+        try:
+            path = await self._render_command_poster(
+                meta, cctx=cctx, config=config, state=state
+            )
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 调价窗口海报渲染异常: {exc}")
+            path = None
         if not path:
             return text
+        if send_mode == SEND_MODE_IMAGE:
+            return CommandReply(text="", image_path=str(path))
         return CommandReply(text=text, image_path=str(path))
 
     def commands(self) -> list[CommandSpec]:

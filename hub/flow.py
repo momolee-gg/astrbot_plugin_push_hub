@@ -2039,6 +2039,7 @@ class SubscriptionFlow:
             if normalized is None:
                 raise StepError("时间格式应为 HH:MM（如 08:30）")
             draft.time_hhmm = normalized
+            draft.ui_state.pop("time_input", None)
             return None
         if key == STEP_USEL:
             items = self._manageable_items_for_draft(draft)
@@ -2860,9 +2861,175 @@ class SubscriptionFlow:
             logger.debug(f"[推送中心][flow] 读取事件字段 {getter_name} 失败: {exc}")
             return ""
 
-    def _build_card_json(self, components: list[Any], message_type: str) -> str | None:
+    @staticmethod
+    def _is_custom_time_button(button: Any, step_key: str) -> bool:
+        """按钮是否为时间步骤的「✏️ 自定义」入口（data 形如 s=time,v=__custom__）。"""
+        action = getattr(button, "action", None)
+        data = getattr(action, "data", None)
+        if not isinstance(data, dict):
+            return False
+        return (
+            str(data.get("s")) == str(step_key)
+            and str(data.get("v")) == "__custom__"
+        )
+
+    def _strip_custom_time_buttons(
+        self, components: list[Any], step_key: str
+    ) -> list[Any]:
+        """构造剔除「自定义」按钮后的组件副本；按钮删空的行整行移除。"""
+        if ActionRow is None:
+            return list(components)
+        filtered: list[Any] = []
+        for comp in components:
+            if not isinstance(comp, ActionRow):
+                filtered.append(comp)
+                continue
+            buttons = list(getattr(comp, "buttons", None) or [])
+            kept = [
+                button
+                for button in buttons
+                if not self._is_custom_time_button(button, step_key)
+            ]
+            if not kept:
+                continue
+            if len(kept) == len(buttons):
+                filtered.append(comp)
+                continue
+            try:
+                row = ActionRow(
+                    buttons=kept,
+                    fallback_text=getattr(comp, "fallback_text", None),
+                    action_timeout=getattr(comp, "action_timeout", None),
+                )
+            except Exception:
+                row = copy.copy(comp)
+                try:
+                    row.buttons = kept
+                except Exception:
+                    continue
+            filtered.append(row)
+        return filtered
+
+    def _time_form_context(
+        self, draft: Draft | None, components: list[Any]
+    ) -> dict[str, Any] | None:
+        """当前步骤为时间步骤且组件含「自定义」按钮时返回表单注入参数。"""
+        if draft is None:
+            return None
+        try:
+            step = self._find_step(self._steps_for(draft), str(draft.step_key))
+        except Exception as exc:
+            logger.debug(f"[推送中心][flow] 解析时间步骤失败: {exc}")
+            return None
+        if step is None or step.kind != "time":
+            return None
+        if ActionRow is None or not any(
+            isinstance(comp, ActionRow)
+            and any(
+                self._is_custom_time_button(button, step.key)
+                for button in (getattr(comp, "buttons", None) or [])
+            )
+            for comp in components
+        ):
+            return None
+        return {
+            "step_key": step.key,
+            "default_value": str((draft.ui_state or {}).get("time_input") or ""),
+        }
+
+    def _mark_form_submit_button(self, element: Any) -> bool:
+        """给表单提交按钮元素补 form_action_type 与 name；返回是否找到按钮。"""
+        marked = False
+        if isinstance(element, dict):
+            if element.get("tag") == "button":
+                element["form_action_type"] = "submit"
+                element["name"] = "push_hub_time_submit"
+                return True
+            for value in element.values():
+                if self._mark_form_submit_button(value):
+                    marked = True
+        elif isinstance(element, list):
+            for item in element:
+                if self._mark_form_submit_button(item):
+                    marked = True
+        return marked
+
+    def _build_time_form_element(
+        self,
+        build_card: Any,
+        message_type: str,
+        step_key: str,
+        default_value: str,
+    ) -> dict[str, Any] | None:
+        """用同一个 _build_button_card 生成提交按钮，组装 schema 2.0 表单元素。"""
+        if Button is None or ActionRow is None:
+            return None
+        try:
+            submit_row = ActionRow(
+                buttons=[
+                    Button(
+                        id="push_hub_time_submit",
+                        label="确认",
+                        action=Button.CallbackAction(
+                            data={"s": step_key, "v": "__form__"}
+                        ),
+                        style=Button.Style.PRIMARY,
+                    )
+                ],
+                action_timeout=float(self.prefs.button_action_timeout),
+            )
+            submit_card = build_card([submit_row], message_type)
+        except Exception as exc:
+            logger.warning(f"[推送中心][flow] 构建时间表单提交按钮异常: {exc}")
+            return None
+        if not isinstance(submit_card, dict):
+            return None
+        body = submit_card.get("body")
+        elements = body.get("elements") if isinstance(body, dict) else None
+        if not isinstance(elements, list):
+            return None
+        submit_elements = [
+            element
+            for element in elements
+            if isinstance(element, dict) and element.get("tag") != "markdown"
+        ]
+        marked = False
+        for element in submit_elements:
+            if self._mark_form_submit_button(element):
+                marked = True
+        if not marked:
+            logger.warning("[推送中心][flow] 未找到时间表单提交按钮元素，跳过表单注入")
+            return None
+        form_elements: list[Any] = [
+            {
+                "tag": "input",
+                "name": "custom_time",
+                "required": True,
+                "placeholder": {
+                    "tag": "plain_text",
+                    "content": "自定义时间，如 08:30",
+                },
+                "default_value": str(default_value or ""),
+                "width": "fill",
+            }
+        ]
+        form_elements.extend(submit_elements)
+        return {
+            "tag": "form",
+            "name": "push_hub_time_form",
+            "elements": form_elements,
+        }
+
+    def _build_card_json(
+        self,
+        components: list[Any],
+        message_type: str,
+        time_form: dict[str, Any] | None = None,
+    ) -> str | None:
         """用飞书适配器的方法构建卡片 JSON，并确保 config.update_multi=True。
 
+        传入 time_form 时在卡片 body.elements 末尾追加自定义时间输入表单，
+        并剔除卡片原有的「✏️ 自定义」按钮（普通消息回退路径不传，保持原样）。
         平台适配器或 lark_oapi 不可用、构建异常时返回 None。
         """
         if not components or not message_type:
@@ -2877,9 +3044,33 @@ class SubscriptionFlow:
         if not callable(build_card):
             return None
         try:
-            card = build_card(components, message_type)
+            filtered_components = components
+            step_key = STEP_TIME
+            if isinstance(time_form, dict):
+                step_key = str(time_form.get("step_key") or STEP_TIME)
+                filtered_components = self._strip_custom_time_buttons(
+                    components, step_key
+                )
+            card = build_card(filtered_components, message_type)
             if not isinstance(card, dict):
                 return None
+            if isinstance(time_form, dict):
+                form_element = self._build_time_form_element(
+                    build_card,
+                    message_type,
+                    step_key,
+                    str(time_form.get("default_value") or ""),
+                )
+                if form_element is not None:
+                    body = card.get("body")
+                    if not isinstance(body, dict):
+                        body = {}
+                        card["body"] = body
+                    elements = body.get("elements")
+                    if not isinstance(elements, list):
+                        elements = []
+                        body["elements"] = elements
+                    elements.append(form_element)
             config = card.get("config")
             if isinstance(config, dict):
                 config["update_multi"] = True
@@ -2977,7 +3168,11 @@ class SubscriptionFlow:
             )
         except ImportError:
             return False
-        card_json = self._build_card_json(components, message_type)
+        card_json = self._build_card_json(
+            components,
+            message_type,
+            time_form=self._time_form_context(draft, components),
+        )
         if card_json is None:
             logger.warning("[推送中心][flow] 构建卡片失败，回退发送新消息")
             return False
@@ -3098,7 +3293,11 @@ class SubscriptionFlow:
             )
         except ImportError:
             return False
-        card_json = self._build_card_json(components, message_type)
+        card_json = self._build_card_json(
+            components,
+            message_type,
+            time_form=self._time_form_context(draft, components),
+        )
         if card_json is None:
             logger.warning("[推送中心][flow] 构建卡片失败，无法原位刷新")
             return False
@@ -3656,7 +3855,11 @@ class SubscriptionFlow:
             return
         if self._is_duplicate_click(umo, sender_id, data, self._click_context_key(draft)):
             return
-        if draft.ui_state.get("awaiting_text"):
+        is_form_submit = (
+            isinstance(data.get("__form__"), dict)
+            or str(data.get("v")) == "__form__"
+        )
+        if draft.ui_state.get("awaiting_text") and not is_form_submit:
             await self._send_plain(event, "当前步骤请直接发文字")
             return
         if str(data.get("s")) != str(draft.step_key):
@@ -3676,14 +3879,42 @@ class SubscriptionFlow:
             return
         if not draft.ui_state.get("actor"):
             draft.ui_state["actor"] = _actor_payload(actor)
-        control_raw = data.get("c")
-        control = str(control_raw) if isinstance(control_raw, str) else None
-        if control == "cancel":
-            control = "quit"
-        if control is None and "v" not in data:
-            await self._send_plain(event, "无效操作")
-            return
-        value = data.get("v") if "v" in data else None
+        control: str | None = None
+        value: Any = None
+        if is_form_submit:
+            current_step = self._find_step(self._steps_for(draft), str(draft.step_key))
+            if current_step is None or current_step.kind != "time":
+                await self._send_plain(event, "该步骤已更新，请使用最新消息中的按钮")
+                return
+            form_data = data.get("__form__")
+            raw_time = ""
+            if isinstance(form_data, dict):
+                raw_time = str(form_data.get("custom_time") or "").strip()
+            normalized = normalize_time_hhmm(raw_time)
+            if normalized is None:
+                # 非法时间：回填输入并原位重绘带错误提示的表单卡片，不发纯文本
+                draft.ui_state["time_input"] = raw_time
+                draft.ui_state.pop("awaiting_text", None)
+                self._save_draft(draft, actor)
+                notice = "时间格式应为 HH:MM（如 08:30）"
+                if await self._send_or_update_step_card(
+                    event, draft, current_step, notice=notice
+                ):
+                    return
+                await self._send_plain(event, f"{notice}\n{current_step.prompt}")
+                return
+            draft.ui_state.pop("time_input", None)
+            draft.ui_state.pop("awaiting_text", None)
+            value = normalized
+        else:
+            control_raw = data.get("c")
+            control = str(control_raw) if isinstance(control_raw, str) else None
+            if control == "cancel":
+                control = "quit"
+            if control is None and "v" not in data:
+                await self._send_plain(event, "无效操作")
+                return
+            value = data.get("v") if "v" in data else None
         result = await self._process(
             draft, control=control, value=value, from_button=True, actor=actor
         )

@@ -444,13 +444,13 @@ class ProviderContextInjectionTest(unittest.TestCase):
         direct = TestSourceProvider()
         self.assertIsNone(direct.context)
         providers = build_builtin_providers()
-        self.assertEqual(len(providers), 3)
+        self.assertEqual(len(providers), 4)
         self.assertTrue(all(provider.context is None for provider in providers))
 
     def test_build_builtin_providers_accepts_context(self):
         context = object()
         providers = build_builtin_providers(context)
-        self.assertEqual(len(providers), 3)
+        self.assertEqual(len(providers), 4)
         self.assertTrue(all(provider.context is context for provider in providers))
 
 
@@ -645,7 +645,9 @@ class CommandDispatcherTest(unittest.IsolatedAsyncioTestCase):
 
         event = AstrMessageEvent(text="/空图文命令 hi", umo=PRIVATE_UMO, sender_id="ou_1")
         reply = await dispatcher.handle(event)
-        self.assertEqual(reply, "❌ 命令「空图文命令」未返回内容")
+        self.assertIsInstance(reply, CommandReply)
+        self.assertEqual(reply.text, "")
+        self.assertEqual(reply.image_path, "/tmp/z.png")
         self.assertEqual(
             provider.calls,
             [("image", "hi"), ("dict", "hi"), ("dict", "noimage")],

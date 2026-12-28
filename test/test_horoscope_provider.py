@@ -1,12 +1,14 @@
 import asyncio
 import json
+import os
+import tempfile
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
 from unittest import mock
 
 from astrbot.api.star import Context
-from astrbot_plugin_push_hub.hub.commands import CommandContext
+from astrbot_plugin_push_hub.hub.commands import CommandContext, CommandReply
 from astrbot_plugin_push_hub.hub.config import Prefs
 from astrbot_plugin_push_hub.hub.db import Database
 from astrbot_plugin_push_hub.hub.models import Capabilities, SubscriptionItem
@@ -20,7 +22,12 @@ from astrbot_plugin_push_hub.hub.provider import (
 )
 from astrbot_plugin_push_hub.hub.state import FetchShareCache
 from astrbot_plugin_push_hub.hub.subscription import SubscriptionService, normalize_params
-from astrbot_plugin_push_hub.providers.horoscope import HoroscopeProvider, sources
+from astrbot_plugin_push_hub.providers.horoscope import (
+    HoroscopeProvider,
+    poster,
+    schedule_rules,
+    sources,
+)
 from astrbot_plugin_push_hub.providers.horoscope.params import (
     DEFAULT_GEN_STYLES,
     DEFAULT_STAR,
@@ -225,7 +232,7 @@ class HoroscopeDeclarationTest(unittest.TestCase):
 
     def test_registered_after_oil_price(self):
         registry = build_default_registry()
-        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope"])
+        self.assertEqual(registry.ids(), ["demo", "oil_price", "horoscope", "zodiac"])
         self.assertIsInstance(registry.get("horoscope"), HoroscopeProvider)
 
 
@@ -623,6 +630,13 @@ class HoroscopeCommandTest(unittest.IsolatedAsyncioTestCase):
         self.provider = HoroscopeProvider(context=Context())
         self.provider._now = lambda: datetime(2026, 12, 24, 9, 0)
         self.fetch_data = _data()
+        # 默认不真渲染：既有用例按纯文字断言；需要出图的用例显式设置返回值
+        self.poster_mock = mock.AsyncMock(return_value=None)
+        patcher = mock.patch.object(
+            self.provider, "_render_horoscope_poster", new=self.poster_mock
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _cctx(
         self,
@@ -633,6 +647,7 @@ class HoroscopeCommandTest(unittest.IsolatedAsyncioTestCase):
         actor=None,
         db=None,
         app_key="own-key",
+        data_dir="",
     ):
         return CommandContext(
             provider_id="horoscope",
@@ -641,7 +656,35 @@ class HoroscopeCommandTest(unittest.IsolatedAsyncioTestCase):
             today=today,
             actor=actor,
             db=db,
+            data_dir=data_dir,
         )
+
+    def _db_with_items(self, items):
+        """内置临时库：items 为 (star, send_mode) 列表，按顺序创建订阅项。"""
+        db = Database(":memory:")
+        db.migrate()
+        prefs = Prefs({"hub": {}})
+        registry = build_default_registry()
+        service = SubscriptionService(db, registry, prefs, config={})
+        umo = "lark:FriendMessage:ou_1"
+        actor = Actor(umo=umo, sender_id="ou_1", scope=scope_from_umo(umo))
+        subscription = service.ensure_subscription(umo=umo, created_by="ou_1")
+        for star, send_mode in items:
+            raw_params = {"star": [star]}
+            if send_mode is not None:
+                raw_params["send_mode"] = send_mode
+            params, params_key = normalize_params(self.provider, raw_params)
+            item = SubscriptionItem(
+                provider_id="horoscope",
+                params=params,
+                params_key=params_key,
+                frequency="daily",
+                weekdays=[],
+                time_hhmm="08:00",
+                visibility="group",
+            )
+            service.create_item(subscription, item, actor=actor)
+        return db, actor
 
     def _patch_fetch(self, **kwargs):
         return mock.patch(
@@ -792,3 +835,217 @@ class HoroscopeCommandTest(unittest.IsolatedAsyncioTestCase):
                 "g:GroupMessage:2|u1": 1,
             },
         )
+
+    async def test_query_send_mode_text_returns_plain_text(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "text")])
+        try:
+            state = FakeState()
+            with self._patch_fetch() as fetch:
+                reply = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+            self.assertIsInstance(reply, str)
+            for label in ("今日运势", "明日运势", "本周运势", "本月运势"):
+                self.assertIn(f"【{label}", reply)
+            self.assertEqual(fetch.call_count, 1)
+            self.poster_mock.assert_not_awaited()
+        finally:
+            db.close()
+
+    async def test_query_send_mode_both_returns_text_and_poster(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "both")])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw_dir = os.path.join(tmp.name, "data")
+        expected_dir = os.path.join(raw_dir, "provider_data", "horoscope")
+        png = os.path.join(expected_dir, "posters", "poster_test.png")
+        os.makedirs(os.path.dirname(png), exist_ok=True)
+        with open(png, "wb") as handle:
+            handle.write(b"png")
+        self.poster_mock.return_value = png
+        try:
+            state = FakeState()
+            with self._patch_fetch():
+                reply = await handler(
+                    None,
+                    "狮子座",
+                    self._cctx(state=state, actor=actor, db=db, data_dir=raw_dir),
+                )
+            self.assertIsInstance(reply, CommandReply)
+            self.assertEqual(reply.image_path, png)
+            for label in ("今日运势", "明日运势", "本周运势", "本月运势"):
+                self.assertIn(f"【{label}", reply.text)
+            self.poster_mock.assert_awaited_once()
+            meta = self.poster_mock.call_args.args[0]
+            kwargs = self.poster_mock.call_args.kwargs
+            self.assertEqual(meta["star"], "狮子座")
+            self.assertEqual(meta["star_code"], "shizi")
+            self.assertEqual(meta["send_mode"], "both")
+            self.assertEqual(meta["form"], "text_then_image")
+            self.assertEqual(meta["sections"], list(schedule_rules.ALL_SECTIONS))
+            self.assertEqual(
+                meta["poster"]["sections"], list(schedule_rules.ALL_SECTIONS)
+            )
+            self.assertEqual(kwargs["data_dir"], expected_dir)
+            self.assertEqual(kwargs["config"]["app_key"], "own-key")
+        finally:
+            db.close()
+
+    async def test_query_send_mode_image_returns_poster_only(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "image")])
+        self.poster_mock.return_value = "/tmp/horoscope_query.png"
+        try:
+            state = FakeState()
+            with self._patch_fetch():
+                reply = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+            self.assertIsInstance(reply, CommandReply)
+            self.assertEqual(reply.text, "")
+            self.assertEqual(reply.image_path, "/tmp/horoscope_query.png")
+            meta = self.poster_mock.call_args.args[0]
+            self.assertEqual(meta["send_mode"], "image")
+            self.assertEqual(meta["form"], "image_only")
+        finally:
+            db.close()
+
+    async def test_query_render_failure_or_exception_degrades_to_text(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "both")])
+        self.poster_mock.side_effect = [None, RuntimeError("boom")]
+        try:
+            state = FakeState()
+            with self._patch_fetch():
+                first = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+                second = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+            for reply in (first, second):
+                self.assertIsInstance(reply, str)
+                for label in ("今日运势", "明日运势", "本周运势", "本月运势"):
+                    self.assertIn(f"【{label}", reply)
+        finally:
+            db.close()
+
+    async def test_query_image_render_failure_or_exception_degrades_to_text(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "image")])
+        self.poster_mock.side_effect = [None, RuntimeError("boom")]
+        try:
+            state = FakeState()
+            with self._patch_fetch():
+                first = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+                second = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+            for reply in (first, second):
+                self.assertIsInstance(reply, str)
+                for label in ("今日运势", "明日运势", "本周运势", "本月运势"):
+                    self.assertIn(f"【{label}", reply)
+        finally:
+            db.close()
+
+    async def test_query_poster_data_failure_or_empty_degrades_to_text(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "image")])
+        try:
+            state = FakeState()
+            with self._patch_fetch():
+                with mock.patch.object(
+                    poster, "build_poster_data", side_effect=RuntimeError("boom")
+                ):
+                    broken = await handler(
+                        None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                    )
+                with mock.patch.object(poster, "build_poster_data", return_value={}):
+                    empty = await handler(
+                        None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                    )
+            for reply in (broken, empty):
+                self.assertIsInstance(reply, str)
+                for label in ("今日运势", "明日运势", "本周运势", "本月运势"):
+                    self.assertIn(f"【{label}", reply)
+            self.poster_mock.assert_not_awaited()
+        finally:
+            db.close()
+
+    async def test_query_send_mode_prefers_item_matching_star(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("白羊座", "text"), ("狮子座", "image")])
+        self.poster_mock.return_value = "/tmp/horoscope_match.png"
+        try:
+            state = FakeState()
+            with self._patch_fetch():
+                baiyang = await handler(
+                    None, "白羊座", self._cctx(state=state, actor=actor, db=db)
+                )
+                shizi = await handler(
+                    None, "狮子座", self._cctx(state=state, actor=actor, db=db)
+                )
+            # 白羊座条目的 send_mode=text → 纯文字；狮子座条目 send_mode=image → 仅海报
+            self.assertIsInstance(baiyang, str)
+            self.assertIsInstance(shizi, CommandReply)
+            self.assertEqual(shizi.text, "")
+            self.assertEqual(shizi.image_path, "/tmp/horoscope_match.png")
+            self.poster_mock.assert_awaited_once()
+            self.assertEqual(self.poster_mock.call_args.args[0]["star"], "狮子座")
+        finally:
+            db.close()
+
+    async def test_query_no_active_items_defaults_to_both(self):
+        handler = self.provider.commands()[0].handler
+        self.poster_mock.return_value = "/tmp/horoscope_default.png"
+        state = FakeState()
+        with self._patch_fetch():
+            reply = await handler(None, "狮子座", self._cctx(state=state))
+        self.assertIsInstance(reply, CommandReply)
+        self.assertEqual(reply.image_path, "/tmp/horoscope_default.png")
+        self.assertEqual(self.poster_mock.call_args.args[0]["send_mode"], "both")
+
+    async def test_query_missing_or_invalid_send_mode_defaults_both(self):
+        handler = self.provider.commands()[0].handler
+        self.poster_mock.return_value = "/tmp/horoscope_fallback.png"
+        for params in (
+            {"star": "狮子座"},
+            {"star": "狮子座", "send_mode": "bogus"},
+        ):
+            with mock.patch.object(
+                self.provider, "_active_query_items", return_value=[{"params": params}]
+            ):
+                with self._patch_fetch():
+                    reply = await handler(
+                        None, "狮子座", self._cctx(state=FakeState())
+                    )
+            self.assertIsInstance(reply, CommandReply)
+            self.assertEqual(self.poster_mock.call_args.args[0]["send_mode"], "both")
+
+    async def test_query_both_mode_quota_consumption_unchanged(self):
+        handler = self.provider.commands()[0].handler
+        db, actor = self._db_with_items([("狮子座", "both")])
+        self.poster_mock.return_value = "/tmp/horoscope_quota.png"
+        try:
+            state = FakeState()
+            with self._patch_fetch() as fetch:
+                first = await handler(
+                    None,
+                    "狮子座",
+                    self._cctx(state=state, limit=1, actor=actor, db=db),
+                )
+                second = await handler(
+                    None,
+                    "白羊座",
+                    self._cctx(state=state, limit=1, actor=actor, db=db),
+                )
+            self.assertIsInstance(first, CommandReply)
+            self.assertEqual(second, "今日查询次数已用完")
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(state.get("horoscope", "quota:2026-12-24"), {"|": 1})
+        finally:
+            db.close()

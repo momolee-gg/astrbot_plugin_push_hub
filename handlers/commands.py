@@ -78,10 +78,14 @@ class CommandsMixin:
         else:
             text = str(reply)
             image_path = None
+        has_text = bool(str(text or "").strip())
         if image_path:
             if os.path.isfile(image_path):
                 try:
-                    components = [Plain(text), BotImage.fromFileSystem(image_path)]
+                    components = []
+                    if has_text:
+                        components.append(Plain(text))
+                    components.append(BotImage.fromFileSystem(image_path))
                     chain_maker = getattr(event, "chain_result", None)
                     if callable(chain_maker):
                         yield chain_maker(components)
@@ -92,12 +96,24 @@ class CommandsMixin:
                     return
                 except Exception as exc:
                     logger.warning(
-                        f"[推送中心][commands] 命令图文消息构造失败，回退文字: {exc}"
+                        f"[推送中心][commands] 命令图片消息构造失败: {exc}"
                     )
+                    if has_text:
+                        yield event.plain_result(text)
+                    else:
+                        yield event.plain_result(
+                            "❌ 命令返回的图片无法发送，请稍后重试"
+                        )
+                    return
             else:
                 logger.warning(
-                    f"[推送中心][commands] 命令返回图片不存在，回退文字: {image_path}"
+                    f"[推送中心][commands] 命令返回图片不存在: {image_path}"
                 )
+                if has_text:
+                    yield event.plain_result(text)
+                else:
+                    yield event.plain_result("❌ 命令返回的图片不存在，请稍后重试")
+                return
         yield event.plain_result(text)
 
     # ================= 指令 =================

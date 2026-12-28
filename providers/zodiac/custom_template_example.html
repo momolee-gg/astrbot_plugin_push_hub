@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{animal}} · 生肖运势</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1440px; overflow: hidden; }
+  body {
+    position: relative; width: 1080px; height: 1440px; overflow: hidden;
+    font-family: "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+    background: #0d1020; color: #f4efe4;
+  }
+  .poster {
+    position: relative; width: 1080px; height: 1440px; padding: 48px 60px 40px;
+    display: flex; flex-direction: column;
+    background: linear-gradient(180deg, #1d1d3a 0%, #131329 38%, #0d1020 100%);
+  }
+  .hero {
+    position: relative; flex: none; padding: 28px 32px;
+    border: 1px solid rgba(240, 192, 79, .45); background: rgba(0, 0, 0, .28);
+    display: flex; align-items: flex-end; justify-content: space-between;
+  }
+  .hero-title { display: flex; align-items: flex-end; gap: 16px; }
+  .vname {
+    font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", serif;
+    font-size: 84px; font-weight: 700; line-height: 1;
+  }
+  .vsub { font-size: 28px; color: #f0c04f; padding-bottom: 8px; letter-spacing: 6px; }
+  .hero-meta { text-align: right; }
+  .hero-meta .date { font-size: 26px; letter-spacing: 1px; }
+  .stamp {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 76px; height: 76px; margin-top: 14px; border-radius: 6px;
+    background: #c8452f; color: #fff8ee; font-size: 24px; font-weight: 700;
+    writing-mode: vertical-rl; letter-spacing: 3px;
+  }
+  .hero-dims { display: flex; gap: 16px; margin-top: 18px; justify-content: flex-end; }
+  .hero-dim {
+    padding: 8px 18px; border: 1px solid rgba(240, 192, 79, .35);
+    background: rgba(0, 0, 0, .25); font-size: 22px;
+  }
+  .hero-dim .stars { color: #f0c04f; margin-left: 8px; }
+  .rows { flex: 1; min-height: 0; overflow: hidden; margin-top: 22px; }
+  .rows .sec { padding: 16px 0 18px; border-top: 1px solid rgba(255, 255, 255, .13); }
+  .rows .sec:first-child { border-top: none; padding-top: 0; }
+  .rows h3 { display: flex; align-items: baseline; gap: 14px; margin-bottom: 12px; }
+  .rows h3 span {
+    font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", serif;
+    font-size: 32px; font-weight: 700; color: #f0c04f; letter-spacing: 8px;
+  }
+  .rows h3 em { font-style: normal; font-size: 21px; opacity: .64; }
+  .rows .row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  .rows .row .k { font-size: 23px; color: #f0e4cc; letter-spacing: 2px; }
+  .rows .row .st { font-size: 21px; color: #f0c04f; letter-spacing: 2px; }
+  .rows p { margin: 0 0 12px; font-size: 23px; line-height: 1.62; opacity: .94; }
+  .rows .seals { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 14px; }
+  .rows .seal {
+    padding: 12px 4px; text-align: center;
+    border: 1px solid rgba(240, 192, 79, .4); background: rgba(0, 0, 0, .28);
+  }
+  .rows .seal em { display: block; font-style: normal; font-size: 18px; opacity: .64; margin-bottom: 6px; }
+  .rows .seal b { display: block; font-size: 23px; font-weight: 700; }
+  .footer {
+    flex: none; margin-top: 14px; padding-top: 14px;
+    border-top: 1px solid rgba(255, 255, 255, .12);
+    font-size: 19px; line-height: 1.7; opacity: .66; text-align: right;
+  }
+</style>
+</head>
+<body>
+<main class="poster">
+  <section class="hero">
+    <div class="hero-title">
+      <span class="vname">{{animal}}</span>
+      <span class="vsub">运势</span>
+    </div>
+    <div class="hero-meta">
+      <div class="date">{{date_ymd}} · {{weekday}}</div>
+      <div class="stamp">{{stamp_text}}</div>
+      <div class="hero-dims">
+        <div class="hero-dim">事业<span class="stars">{{career_stars}}</span></div>
+        <div class="hero-dim">财运<span class="stars">{{money_stars}}</span></div>
+        <div class="hero-dim">感情<span class="stars">{{love_stars}}</span></div>
+      </div>
+    </div>
+  </section>
+  <div class="rows">{{rows_html}}</div>
+  <footer class="footer">
+    <div>{{footer_text}}</div>
+    <div>{{disclaimer}}</div>
+  </footer>
+</main>
+</body>
+</html>

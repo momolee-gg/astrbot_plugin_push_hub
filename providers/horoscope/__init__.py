@@ -6,7 +6,8 @@
 - 主动查询 /星座（别名 星座运势 / 查星座）：四段全给，订阅门控 + 每日查询配额；
 - 海报：唯一内置风格「十二星座专属」HTML 模板（750 宽手机竖屏适配、高度随内容自适应，12 套星座视觉与背景随星座自动切换）+ Chromium 截图，
   按推送场景展示全部段落（与文字消息同一套日期规则）；未装引擎或渲染失败返回 None，只发文字。
-- 主动查询 /星座 仍只返回文字（沿用现有实现，不出图）。
+- 主动查询 /星座 按当前会话订阅项的 send_mode 决定消息形态：text 只回文字；
+  both 返回文字 + 海报；image 只回海报（渲染失败 / 引擎不可用降级为纯文字）。
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from ...hub.provider import (
     ProviderError,
     Schedule,
 )
+from ...hub.state import ensure_provider_data_dir
 from ...hub.subscription import active_items_for_actor, format_schedule
 from . import content as content_utils
 from . import poster, poster_html, schedule_rules, sources
@@ -834,6 +836,41 @@ class HoroscopeProvider:
                     return value
         return None
 
+    def _query_send_mode(self, cctx: Any, star: str) -> str:
+        """主动查询消息形态：优先取 params 含本次查询星座的生效订阅项，否则取第一条。
+
+        无生效订阅项（免订阅放行场景）按 both 处理；缺失 / 非法 send_mode 归一为 both。
+        """
+        items = self._active_query_items(cctx)
+        if not items:
+            return SEND_MODE_BOTH
+        matched = [
+            item
+            for item in items
+            if star in self._as_values((item.get("params") or {}).get("star"))
+        ]
+        primary = (matched or items)[0]
+        params = primary.get("params") if isinstance(primary, dict) else None
+        return self._send_mode(params)
+
+    async def _render_command_poster(
+        self,
+        meta: dict[str, Any],
+        *,
+        cctx: Any,
+        config: dict,
+        state: Any,
+    ) -> str | None:
+        """命令路径出图：provider 专属数据目录下的 posters/（取不到走临时目录兜底）。"""
+        raw_data_dir = str(self._ctx_attr(cctx, "data_dir", "") or "")
+        provider_dir = ensure_provider_data_dir(raw_data_dir, self.id)
+        return await self._render_horoscope_poster(
+            meta,
+            data_dir=provider_dir,
+            config=config,
+            state=state,
+        )
+
     async def _cmd_star(
         self, event: Any = None, args: str = "", cctx: Any = None
     ) -> str | CommandReply:
@@ -862,7 +899,44 @@ class HoroscopeProvider:
         self._last_error = None
         self._consume_quota(config, state, event, today)
         data_date = content_utils.data_date_text(data) or today.isoformat()
-        return content_utils.build_query_text(star, data_date, data)
+        text = content_utils.build_query_text(star, data_date, data)
+        send_mode = self._query_send_mode(cctx, star)
+        if send_mode == SEND_MODE_TEXT:
+            return text
+        try:
+            poster_payload = poster.build_poster_data(
+                star, data_date, data, schedule_rules.ALL_SECTIONS
+            )
+        except Exception as exc:
+            logger.warning(f"[推送中心][horoscope] 主动查询海报数据装配失败: {exc}")
+            poster_payload = None
+        if not isinstance(poster_payload, dict) or not poster_payload:
+            return text
+        meta: dict[str, Any] = {
+            "form": (
+                "image_only" if send_mode == SEND_MODE_IMAGE else "text_then_image"
+            ),
+            "star": star,
+            "star_code": STAR_CODES.get(star, ""),
+            "sections": list(schedule_rules.ALL_SECTIONS),
+            "data_date": data_date,
+            "refresh_slot": schedule_rules.slot_key(now),
+            "fetched_at": now.isoformat(timespec="seconds"),
+            "send_mode": send_mode,
+            "poster": poster_payload,
+        }
+        try:
+            path = await self._render_command_poster(
+                meta, cctx=cctx, config=config, state=state
+            )
+        except Exception as exc:
+            logger.warning(f"[推送中心][horoscope] 主动查询海报渲染异常: {exc}")
+            path = None
+        if not path:
+            return text
+        if send_mode == SEND_MODE_IMAGE:
+            return CommandReply(text="", image_path=str(path))
+        return CommandReply(text=text, image_path=str(path))
 
     def commands(self) -> list[CommandSpec]:
         return [
