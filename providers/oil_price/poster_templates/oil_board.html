@@ -5,11 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{title}}</title>
 <!--
-内置模板「油价牌价」（key=oil_board）：
+内置模板「油价牌价」（key=oil_board，加油站促销 DM 版式）：
 - 宽 750px（375@2x），高度不写死：部件有几个渲染几块，部件缺失整块跳过；
-- 版式「结论先行」：有预测 / 公告 → 结论块当主角；没有预测 → 结论块整块不出现，价格表放大；
-- 背景 = 点阵铺底 + 有结论时叠方向色点阵与巨型方向符号（由 {{bg_deco_html}} 注入）；
-- 无脚本、无 emoji、无外链图片，所有内容由 Python 侧预渲染成占位符后注入。
+- 主视觉（tone 实底 + 放射线 + 爆炸贴）只说方向与时间，四个油号促销价签就是价目表；
+- 无脚本、无 emoji、无外链图片，图标与插画均为 Python 侧注入的内联 SVG。
 -->
 <style>
 :root{
@@ -17,130 +16,124 @@
   --num:"Bahnschrift","DIN Alternate","Roboto Condensed","Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif;
 }
 *{margin:0;padding:0;box-sizing:border-box}
-html,body{background:#0E1219}
-body{color:#E6EBF3;font-family:var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh}
+html,body{background:#070A0F}
+body{color:#E6EBF3;font-family:var(--sans);-webkit-font-smoothing:antialiased}
 
-/* ============ 海报（750px，高自适应） ============ */
+/* ============ 海报：加油站促销 DM（750px，高自适应） ============ */
 .poster{
   position:relative;width:750px;height:auto;min-height:400px;overflow:hidden;
-  background:#0E1219;color:#EDF1F7;
-  --panel:#161C27;--line:#252E3D;
-  --tx:#EDF1F7;--tx2:#A6B1C3;--tx3:#748094;
-  --tone:#8B98AD;--tone-rgb:139,152,173;--glow:.35;
-  font-family:var(--sans);
+  background:#F1F3F7 radial-gradient(circle at 50% 50%,rgba(11,15,22,.06) 1.6px,rgba(11,15,22,0) 2px) 0 0/20px 20px;color:#0B0F16;font-family:var(--sans);
+  --ink:#0B0F16;--paper:#FFFFFF;--mute:#5A6475;--line:#D8DEE8;
+  --tone:#8B98AD;--tone-rgb:139,152,173;--tone-deep:#4A5568;--on-tone:#0B0F16;
 }
-.poster[data-tone="down"]{--tone:#3DDC97;--tone-rgb:61,220,151}
-.poster[data-tone="up"]{--tone:#FF6B5E;--tone-rgb:255,107,94}
-.poster[data-tone="flat"]{--tone:#E3B450;--tone-rgb:227,180,80}
-.poster::before{content:"";position:absolute;left:0;top:0;right:0;height:6px;background:var(--tone)}
-.deco{position:absolute;inset:0;pointer-events:none}
-.deco::before{
-  content:"";position:absolute;left:-170px;top:-210px;width:700px;height:700px;border-radius:50%;
-  background:radial-gradient(closest-side,rgba(var(--tone-rgb),.44),rgba(var(--tone-rgb),0) 72%);
-  opacity:var(--glow);
+.poster[data-tone="down"]{--tone:#3DDC97;--tone-rgb:61,220,151;--tone-deep:#0B7A53}
+.poster[data-tone="up"]{--tone:#FF6B5E;--tone-rgb:255,107,94;--tone-deep:#C2352A}
+.poster[data-tone="flat"]{--tone:#E3B450;--tone-rgb:227,180,80;--tone-deep:#8A5F00}
+
+/* ---- 顶栏：深底 + 标题 + 日期 + 促销角标 ---- */
+.ptop{background:var(--ink);color:#fff;padding:22px 28px 20px;display:flex;justify-content:space-between;align-items:flex-end;gap:16px}
+.ptop .kick{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.ptop .tag{font-size:20px;font-weight:800;line-height:1;padding:7px 12px;border-radius:4px;background:rgba(255,255,255,.16);color:#fff}
+.ptop .tier{font-size:20px;font-weight:800;line-height:1;padding:7px 12px;border-radius:4px;background:var(--tone);color:var(--on-tone)}
+.ptop .t{font-size:44px;font-weight:900;letter-spacing:1px;line-height:1.1}
+.ptop .d{font-family:var(--num);font-size:28px;font-weight:700;color:rgba(255,255,255,.82);white-space:nowrap}
+.poster[data-kind="window"] .ptop .d{font-size:22px;color:rgba(255,255,255,.6)}
+
+/* ---- 主视觉：tone 实底 + 放射线 + 爆炸贴 ---- */
+.burst{position:relative;overflow:hidden;background:var(--tone);color:var(--on-tone);padding:26px 28px 30px}
+.burst::before{
+  content:"";position:absolute;left:50%;top:118%;width:1700px;height:1700px;margin:-850px 0 0 -850px;
+  background:repeating-conic-gradient(from 0deg,rgba(255,255,255,.17) 0 5deg,rgba(255,255,255,0) 5deg 10deg);
 }
-.deco::after{
-  content:"";position:absolute;right:-190px;bottom:-230px;width:560px;height:560px;border-radius:50%;
-  background:radial-gradient(closest-side,rgba(120,140,180,.15),rgba(120,140,180,0) 70%);
+.burst>*{position:relative}
+.burst .lb{font-size:24px;font-weight:800;letter-spacing:2px}
+.burst .hh{display:flex;align-items:center;gap:14px;margin-top:6px}
+.burst .arw{flex:none;width:64px;height:64px}
+.burst .h{font-size:92px;font-weight:900;line-height:1.04;letter-spacing:2px}
+.burst .s{margin-top:10px;font-size:26px;font-weight:800;line-height:1.35}
+.burst .note{margin-top:8px;font-size:24px;font-weight:800;line-height:1.3}
+.burst.win .h{font-size:112px;letter-spacing:0}
+.burst.win .s{font-size:34px}
+.boom-w{position:absolute;right:20px;top:16px;width:150px;height:150px;transform:rotate(-10deg);filter:drop-shadow(0 6px 0 rgba(11,15,22,.22))}
+.boom{
+  width:100%;height:100%;display:grid;place-items:center;text-align:center;
+  background:#fff;color:var(--ink);font-size:26px;font-weight:900;line-height:1.15;
+  clip-path:polygon(50% 0,61% 11%,78% 6%,80% 22%,96% 26%,88% 40%,100% 52%,86% 61%,92% 78%,76% 79%,72% 95%,57% 86%,50% 100%,43% 86%,28% 95%,24% 79%,8% 78%,14% 61%,0 52%,12% 40%,4% 26%,20% 22%,22% 6%,39% 11%);
 }
-.inner{position:relative;padding:34px 36px 28px}
 
-/* 头部：kicker + 地区/日期 */
-.kick{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.tag{font-size:20px;line-height:1;padding:7px 12px;border-radius:7px;background:rgba(255,255,255,.07);color:var(--tx2)}
-.tier{font-size:20px;line-height:1;padding:7px 12px;border-radius:7px;background:rgba(var(--tone-rgb),.16);color:var(--tone)}
-.hd{display:flex;justify-content:space-between;align-items:baseline;gap:20px;margin-top:16px}
-.prov{font-size:42px;font-weight:800;letter-spacing:.5px;line-height:1.15}
-.date{font-family:var(--num);font-size:34px;font-weight:700;color:var(--tx2);line-height:1.1;white-space:nowrap}
+/* ---- 四个促销价签（就是价目表） ---- */
+.tags{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:24px 28px 0}
+.tg{background:var(--paper);border-radius:12px;overflow:hidden;box-shadow:0 4px 0 rgba(11,15,22,.12)}
+.tg .no{background:var(--tone);color:var(--on-tone);font-size:24px;font-weight:900;padding:8px 16px;letter-spacing:1px}
+.tg .v{font-family:var(--num);font-size:52px;font-weight:900;line-height:1.1;color:var(--tone-deep);padding:14px 16px 2px;font-variant-numeric:tabular-nums}
+.tg .v.ink{color:var(--ink)}
+.tg .u{font-size:22px;font-weight:700;color:var(--mute);margin:10px 16px 0;padding:10px 0 16px;border-top:2px dashed #E1E6EE;line-height:1.4}
+.tg .was{text-decoration:line-through;color:#8A94A6}
+.leg{padding:12px 28px 0;font-size:20px;font-weight:700;color:var(--mute)}
+.empty{margin:24px 28px 0;border:3px dashed #C3CAD6;border-radius:12px;padding:34px 20px;text-align:center;font-size:26px;font-weight:800;color:var(--mute)}
 
-/* 结论块（有预测/公告才有） */
-.hero{position:relative;margin-top:22px}
-.hero-lb{font-size:20px;color:var(--tx3);letter-spacing:1px}
-.hero-h{display:flex;align-items:center;gap:14px;margin-top:8px}
-.arw{flex:none;width:56px;height:56px;color:var(--tone)}
-.hero-tx{font-size:72px;font-weight:800;line-height:1.12;color:var(--tone);letter-spacing:1px}
-.hero-sub{margin-top:10px;font-size:26px;line-height:1.5;color:var(--tx2)}
-.stamp{position:absolute;right:0;top:2px;transform:rotate(-7deg);border:2px solid var(--tone);color:var(--tone);
-  font-size:20px;font-weight:700;letter-spacing:3px;padding:5px 10px 5px 13px;border-radius:7px;background:rgba(14,18,25,.55)}
+/* ---- 加油建议：促销贴纸 ---- */
+.tips{margin:20px 28px 0;background:var(--paper);border-radius:12px;padding:18px 20px;border-left:12px solid var(--tone);position:relative;overflow:hidden}
+.tips .lb{font-size:22px;font-weight:800;color:var(--mute);letter-spacing:1px}
+.tips .tx{margin-top:6px;font-size:28px;font-weight:800;line-height:1.4}
+.tips .sub{margin-top:6px;font-size:24px;font-weight:700;line-height:1.4;color:var(--mute)}
+.tips .sv{display:inline-block;margin-top:12px;font-size:24px;font-weight:800;line-height:1;padding:10px 14px;border-radius:6px;background:var(--tone);color:var(--on-tone)}
 
-/* 价目表 */
-.tbl{margin-top:22px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:4px 22px 14px}
-.tr{display:grid;grid-template-columns:1fr 170px 200px;align-items:baseline;padding:11px 0;border-bottom:1px solid var(--line)}
-.tr.last{border-bottom:0}
-.tr .f{font-size:24px;color:var(--tx2)}
-.tr .f b{font-family:var(--num);font-size:30px;font-weight:700;color:var(--tx);margin-right:8px}
-.tr .p{font-family:var(--num);font-size:42px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
-.tr .d{font-family:var(--num);font-size:22px;color:var(--tone);text-align:right;white-space:nowrap}
-.tbl.nodelta .tr{grid-template-columns:1fr 170px}
-.tbl.big .tr .p{font-size:54px}
-.tbl.big .tr{padding:13px 0}
-.tleg{padding-top:11px;border-top:1px dashed var(--line);font-size:20px;color:var(--tx3);text-align:center}
-.pempty{margin-top:22px;border:1.5px dashed var(--line);border-radius:18px;padding:30px 20px;text-align:center;font-size:25px;color:var(--tx2)}
+/* ---- 调价窗口：深底倒计时牌 ---- */
+.count{margin:20px 28px 0;background:var(--ink);border-radius:12px;padding:18px 20px;display:flex;align-items:center;gap:18px;color:#fff;position:relative;overflow:hidden}
+.count .lf{flex:none;width:132px;border-radius:10px;overflow:hidden;background:#fff;color:var(--ink);text-align:center}
+.count .lf .m{background:var(--tone);color:var(--on-tone);font-size:24px;font-weight:900;padding:6px 0}
+.count .lf .d{font-family:var(--num);font-size:66px;font-weight:900;line-height:1.08;padding:8px 0 0}
+.count .lf .h{font-size:22px;font-weight:800;padding:0 0 10px;color:var(--mute)}
+.count .tx{font-size:26px;font-weight:800;line-height:1.35}
+.count .tx small{display:block;margin-top:4px;font-size:24px;font-weight:700;color:rgba(255,255,255,.78)}
+.count .n{margin-left:auto;font-family:var(--num);font-size:72px;font-weight:900;line-height:1;color:var(--tone);white-space:nowrap}
+.count .n small{font-size:28px;margin-left:6px;color:#fff;font-weight:800}
 
-/* 加油建议 */
-.adv{margin-top:20px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px 22px}
-.adv .lb{font-size:20px;color:var(--tx3);letter-spacing:.5px}
-.adv .tx{font-size:25px;line-height:1.5;font-weight:600;margin-top:6px}
-.sv{display:inline-block;margin-top:12px;font-size:21px;line-height:1;padding:9px 14px;border-radius:9px;background:rgba(var(--tone-rgb),.16);color:var(--tone)}
+/* ---- 来源 / 尾注 / 页脚 ---- */
+.src{margin:18px 28px 0;font-size:22px;font-weight:700;color:var(--mute)}
+.tail{margin:8px 28px 0;font-size:22px;font-weight:700;color:var(--mute)}
+.pft{margin-top:22px;background:var(--ink);color:rgba(255,255,255,.72);padding:16px 28px;display:flex;justify-content:space-between;gap:16px;font-size:20px;font-weight:700}
 
-/* 调价窗口：日历撕页 */
-.cd{margin-top:20px;display:grid;grid-template-columns:112px 1fr auto;gap:20px;align-items:center;
-  background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px 22px}
-.leaf{border-radius:14px;overflow:hidden;background:#F3F5F9;color:#111722;text-align:center}
-.leaf .m{background:var(--tone);color:#0B1017;font-size:20px;font-weight:700;padding:5px 0}
-.leaf .d{font-family:var(--num);font-size:50px;font-weight:700;line-height:1.15;padding:6px 0 0}
-.leaf .h{font-size:20px;padding:0 0 8px;color:#55617A}
-.cd-t{font-size:24px;line-height:1.4;color:var(--tx2)}
-.cd-s{font-size:22px;color:var(--tx3);margin-top:4px}
-.cd-n{font-family:var(--num);font-size:54px;font-weight:700;color:var(--tone);line-height:1;white-space:nowrap}
-.cd-n small{font-size:22px;margin-left:5px;color:var(--tx2);font-weight:600}
+/* ---- 图标：内联 SVG，统一线性风格（24×24，currentColor） ---- */
+.ic{display:inline-block;width:1em;height:1em;vertical-align:-0.16em;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.ic.solid{fill:currentColor;stroke:none}
+.ptop .t .ic{width:34px;height:34px;margin-right:10px;color:var(--tone);vertical-align:-5px}
+.burst .lb .ic{width:26px;height:26px;margin-right:8px;vertical-align:-4px}
+.tg .no .ic{width:26px;height:26px;margin-right:8px;vertical-align:-4px}
+.tips .lb .ic{width:24px;height:24px;margin-right:8px;vertical-align:-3px;color:var(--tone-deep)}
+.count .tx .ic{width:26px;height:26px;margin-right:8px;vertical-align:-4px;color:var(--tone)}
+/* 插画剪影：全部内联 SVG，currentColor 单色，只做背景装饰 */
+.art{position:absolute;fill:currentColor;pointer-events:none}
+.burst .art-pump{right:16px;bottom:-66px;width:210px;height:294px;color:#fff;opacity:.28}
+.tips .art-drum{right:14px;bottom:-8px;width:92px;height:129px;color:#E4E9F0}
+.count .art-car{right:140px;bottom:12px;width:170px;height:78px;color:#fff;opacity:.1}
 
-/* 主动查询补充行 */
-.src{margin-top:18px;font-size:22px;color:var(--tx2)}
-.tail{margin-top:8px;font-size:22px;color:var(--tx3)}
-
-/* 月度走势 */
-.tr-st{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}
-.tr-st>div{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
-.tr-st .k{font-size:20px;color:var(--tx3)}
-.tr-st .v{font-family:var(--num);font-size:42px;font-weight:700;line-height:1.2;margin-top:4px}
-.tr-row{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px;font-size:24px;line-height:1.5}
-.tr-row b{font-family:var(--num);font-size:28px;font-weight:700}
-.tr-row .d{color:var(--tone);font-weight:700}
-.tr-chart{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px 18px 14px}
+/* ---- 月度走势 ---- */
+.tr-st{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:24px 28px 0}
+.tr-st>div{background:var(--paper);border-radius:12px;padding:16px 18px}
+.tr-st .k{font-size:22px;font-weight:800;color:var(--mute)}
+.tr-st .v{font-family:var(--num);font-size:48px;font-weight:900;line-height:1.15;margin-top:4px}
+.tr-row{margin:16px 28px 0;background:var(--paper);border-radius:12px;padding:16px 18px;font-size:26px;font-weight:800;line-height:1.5}
+.tr-row b{font-family:var(--num);font-size:30px;font-weight:900}
+.tr-row .d{color:var(--tone-deep)}
+.tr-chart{margin:16px 28px 0;background:var(--paper);border-radius:12px;padding:18px 18px 14px}
 .tr-chart svg{display:block;width:100%;height:auto}
-.tr-ft{margin-top:8px;font-size:20px;color:var(--tx3);text-align:center}
-.tr-chart .tk{font-size:20px;fill:#748094;font-family:var(--sans)}
-.tr-chart .tv{font-size:21px;fill:#EDF1F7;font-family:var(--num);font-weight:700}
-.tr-chart .tc{font-size:21px;fill:var(--tone);font-family:var(--num);font-weight:700}
-
-/* 尾部 */
-.ft{margin-top:22px;padding-top:14px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px;font-size:20px;color:var(--tx3)}
-
-/* ---- 背景：巨符压底 + 夜牌点阵（混搭） ---- */
-.bg-dots{position:absolute;inset:0;
-  background-image:radial-gradient(circle at 50% 50%,rgba(255,255,255,.085) 1.8px,rgba(255,255,255,0) 2.4px);
-  background-size:22px 22px;
-  -webkit-mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.55) 55%,rgba(0,0,0,0) 100%);
-  mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.55) 55%,rgba(0,0,0,0) 100%)}
-.bg-dots-tone{position:absolute;inset:0;
-  background-image:radial-gradient(circle at 50% 50%,rgba(var(--tone-rgb),.7) 2px,rgba(var(--tone-rgb),0) 2.6px);
-  background-size:22px 22px;opacity:var(--glow);
-  -webkit-mask-image:radial-gradient(130% 85% at 18% -5%,#000 0%,rgba(0,0,0,.45) 55%,rgba(0,0,0,0) 82%);
-  mask-image:radial-gradient(130% 85% at 18% -5%,#000 0%,rgba(0,0,0,.45) 55%,rgba(0,0,0,0) 82%)}
-.bg-sym{position:absolute;right:-150px;top:-110px;width:480px;height:480px;color:var(--tone);opacity:.12}
-.bg-sym.flat{top:-200px}
+.tr-ft{margin-top:8px;font-size:20px;font-weight:700;color:var(--mute);text-align:center}
+.tr-chart .tk{font-size:20px;fill:#5A6475;font-family:var(--sans)}
+.tr-chart .tv{font-size:21px;fill:#0B0F16;font-family:var(--num);font-weight:700}
+.tr-chart .tc{font-size:21px;fill:var(--tone-deep);font-family:var(--num);font-weight:700}
 </style>
 </head>
 <body>
 <article class="poster" data-tone="{{tone}}" data-kind="{{kind}}" style="--glow:{{glow}}">
-  <div class="deco">{{bg_deco_html}}</div>
-  <div class="inner">
-    <div class="kick">{{kick_html}}</div>
-    <header class="hd"><div class="prov">{{title}}</div>{{date_html}}</header>
-    {{hero_html}}{{prices_html}}{{advice_html}}{{countdown_html}}{{trend_html}}{{source_html}}{{tail_html}}
-    <footer class="ft"><span>{{footer_left}}</span><span>{{footer_right}}</span></footer>
-  </div>
+  <header class="ptop">
+    <div><div class="kick">{{kick_html}}</div><div class="t">{{title_icon_html}}{{title}}</div></div>
+    {{date_html}}
+  </header>
+  {{burst_html}}{{tags_html}}{{advice_html}}{{countdown_html}}{{trend_html}}{{tier_card_html}}
+  {{source_html}}{{tail_html}}
+  <footer class="pft"><span>{{footer_left}}</span><span>{{footer_right}}</span></footer>
 </article>
 </body>
 </html>
