@@ -176,21 +176,23 @@ class BoardTemplateFilesTest(unittest.TestCase):
             "{{tone}}",
             "{{kind}}",
             "{{glow}}",
-            "{{bg_deco_html}}",
             "{{kick_html}}",
+            "{{title_icon_html}}",
             "{{title}}",
             "{{date_html}}",
-            "{{hero_html}}",
-            "{{prices_html}}",
+            "{{burst_html}}",
+            "{{tags_html}}",
             "{{advice_html}}",
+            "{{countdown_html}}",
             "{{trend_html}}",
+            "{{tier_card_html}}",
             "{{source_html}}",
             "{{tail_html}}",
             "{{footer_left}}",
             "{{footer_right}}",
         ):
             self.assertIn(placeholder, tpl, f"缺少 {placeholder}")
-        # 旧模板占位符（AI 背景 / 主题 CSS / 旧行结构）不再出现在内置模板里
+        # 旧模板占位符（AI 背景 / 主题 CSS / 旧行结构 / 旧版式块）不再出现在内置模板里
         for removed in (
             "{{bg_class}}",
             "{{bg_layer_style}}",
@@ -198,8 +200,13 @@ class BoardTemplateFilesTest(unittest.TestCase):
             "{{rows_html}}",
             "{{forecast_html}}",
             "{{trend_svg}}",
+            "{{bg_deco_html}}",
+            "{{hero_html}}",
+            "{{prices_html}}",
         ):
             self.assertNotIn(removed, tpl, f"{removed} 不应再出现在内置模板")
+        # 模板禁脚本 / 禁 emoji / 禁外链图 / 禁 base64
+        self.assertNotIn("data:image", tpl)
         self.assertTrue(poster_html._template_digest("oil_board"))
 
     def test_removed_poster_apis_are_gone(self):
@@ -227,24 +234,33 @@ class BuildBoardHtmlTest(unittest.TestCase):
         self.assertIn('<article class="poster"', html)
         self.assertIn('data-tone="down"', html)
         self.assertIn('data-kind="daily"', html)
+        self.assertIn('class="ptop"', html)
         self.assertIn("江苏油价", html)
         self.assertIn("常规播报", html)
-        self.assertIn("区间预测", html)
-        # 结论块：有预测时当主角
-        self.assertIn('<section class="hero">', html)
+        # 标题图标：daily 用实心 pin
+        self.assertIn('<svg class="ic solid" viewBox="0 0 24 24"', html)
+        # 有预测：顶栏只留 tag，档位放到爆炸贴上，不重复
+        self.assertIn('<span class="tag">常规播报</span>', html)
+        self.assertNotIn('<span class="tier">', html)
+        self.assertIn('<div class="boom-w"><div class="boom">区间预测</div></div>', html)
+        self.assertIn('<section class="burst">', html)
+        self.assertIn("art-pump", html)
         self.assertIn("预计下调", html)
         self.assertIn("预计每吨下调 300–330 元", html)
-        # 价目表：油号 + 短标签 + 现价 + 涨跌列
-        self.assertIn('<span class="f"><b>92</b>汽油</span>', html)
-        self.assertIn(">7.99<", html)
-        self.assertIn(">8.49<", html)
-        self.assertIn('<span class="d">↓ 0.24~0.26</span>', html)
+        # 促销价签：大号每升幅度 + 现价
+        self.assertIn('<div class="no">', html)
+        self.assertIn("92 号汽油", html)
+        self.assertIn('<div class="v">↓ 0.24~0.26</div>', html)
+        self.assertIn('<div class="u">元/升 · 现价 7.99</div>', html)
+        self.assertIn('<div class="u">元/升 · 现价 8.49</div>', html)
         self.assertIn("预测降幅（元/升）", html)
         # 加油建议（无结构化建议时给兜底文案）
         self.assertIn("按需加油即可", html)
-        # 调价窗口日历块
+        self.assertIn("art-drum", html)
+        # 倒计时牌（日历撕页 + 车辆剪影）
         self.assertIn("距下次调价窗口还有", html)
-        self.assertIn('<div class="cd-n">2<small>天</small></div>', html)
+        self.assertIn('<div class="n">2<small>天</small></div>', html)
+        self.assertIn("art-car", html)
         _no_placeholders(self, html)
 
     def test_unknown_and_legacy_styles_fall_back_to_oil_board(self):
@@ -265,26 +281,25 @@ class BuildBoardHtmlTest(unittest.TestCase):
         self.assertEqual(poster.resolve_poster_style_key_strict("我的模板"), "")
         self.assertEqual(poster.resolve_poster_style_key_strict(""), "")
 
-    def test_no_prediction_hides_hero_and_delta(self):
-        # 无预测：结论块整块不出现，价目表放大且不带涨跌列（forecast_text 不参与
-        # daily 渲染——新模板只在 announce 的结论块副标题里用 data["forecast_text"]）
+    def test_no_prediction_hides_prediction_and_delta(self):
+        # 无预测：主视觉换成「今日油价」，价签回到大号现价 + 元/升
         data = _board_data(prediction={})
         html = poster_html.build_poster_html(data, style_name=BOARD_STYLE_NAME)
-        self.assertNotIn('<section class="hero">', html)
-        self.assertNotIn('<span class="d">', html)
+        self.assertIn("今日油价", html)
         self.assertNotIn("预计下调", html)
-        self.assertIn('class="tbl nodelta big"', html)
+        self.assertNotIn('class="boom-w"', html)
+        self.assertIn('<div class="v ink">7.99</div>', html)
+        self.assertIn('<div class="u">元/升</div>', html)
         self.assertIn("单位：元/升", html)
-        self.assertIn(">7.99<", html)
         self.assertIn('data-tone="neutral"', html)
         _no_placeholders(self, html)
 
-    def test_show_forecast_false_hides_delta_column(self):
+    def test_show_forecast_false_hides_delta(self):
         data = _board_data(show_forecast=False, forecast_enable=False)
         html = poster_html.build_poster_html(data, style_name=BOARD_STYLE_NAME)
-        self.assertNotIn('<span class="d">', html)
         self.assertNotIn("0.24~0.26", html)
-        self.assertIn(">7.99<", html)
+        self.assertIn('<div class="v ink">7.99</div>', html)
+        self.assertIn('<div class="u">元/升</div>', html)
         self.assertIn("单位：元/升", html)
         _no_placeholders(self, html)
 
@@ -300,7 +315,8 @@ class BuildBoardHtmlTest(unittest.TestCase):
         )
         self.assertIn('data-tone="up"', up)
         self.assertIn("预计上调", up)
-        self.assertIn('<span class="d">↑ 0.14</span>', up)
+        self.assertIn('<div class="v">↑ 0.14</div>', up)
+        self.assertIn('<div class="u">元/升 · 现价 7.99</div>', up)
         self.assertIn("预测涨幅（元/升）", up)
 
         flat = poster_html.build_poster_html(
@@ -314,7 +330,7 @@ class BuildBoardHtmlTest(unittest.TestCase):
         )
         self.assertIn('data-tone="flat"', flat)
         self.assertIn("预计搁浅", flat)
-        self.assertIn('<span class="d">搁浅</span>', flat)
+        self.assertIn('<div class="v">搁浅</div>', flat)
         self.assertIn("预计搁浅（元/升）", flat)
 
         official = poster_html.build_poster_html(
@@ -335,41 +351,97 @@ class BuildBoardHtmlTest(unittest.TestCase):
         self.assertIn("已下调", official)
         self.assertIn("每吨下调 320 元", official)
         self.assertIn("12月25日生效", official)
-        self.assertIn('<div class="stamp">已生效</div>', official)
+        self.assertIn('<div class="boom-w"><div class="boom">已生效</div></div>', official)
+        self.assertIn('<div class="v">↓ 0.25</div>', official)
         self.assertIn("公告降幅（元/升）", official)
 
-    def test_announce_kind_has_hero_without_delta(self):
+    def test_announce_kind_uses_official_per_ton(self):
+        """公告价签：每升变化由官方每吨幅度折算，不读 ShowAPI 的 before / change。"""
         data = _board_data(
             kind="announce",
             forecast_text="自 12月25日 零时起，汽油每吨下调 320 元，柴油每吨下调 300 元。",
             prediction=_prediction(tier="official", in_window=False),
-            fuels=[_row("92", "汽油", 7.99, "0.25", "down")],
+            fuels=[
+                {
+                    "fuel": "92",
+                    "label": "汽油",
+                    "full_label": "92号汽油",
+                    "price": 7.79,
+                    "badge": "",
+                    "badge_kind": "neutral",
+                    "badge_text": "",
+                    # ShowAPI 的「上一次调价」字段：故意填成与本次公告无关，价签必须忽略
+                    "before": 7.99,
+                    "change": -0.2,
+                }
+            ],
             countdown={"text_main": "", "text_sub": "", "days": None},
+            official={
+                "effective_date": "2026-12-25",
+                "gas_per_ton": -320,
+                "diesel_per_ton": -300,
+            },
         )
         html = poster_html.build_poster_html(data, style_name=BOARD_STYLE_NAME)
         self.assertIn('data-kind="announce"', html)
         self.assertIn("调价公告", html)
-        self.assertIn("油价调整公告", html)
+        self.assertIn("国家发改委公告", html)
+        self.assertIn("油价下调", html)
         self.assertIn("自 12月25日 零时起", html)
-        # 公告场景：结论块在，但价目表不带涨跌列
-        self.assertIn('<section class="hero">', html)
-        self.assertNotIn('<span class="d">', html)
-        # 公告场景不出窗口日历块（设计源 announce-event）；provider 会把 announce 的
-        # countdown 清空，模板按 kind 与「countdown 已清空」两种信号跳过。
-        self.assertNotIn('<section class="cd">', html)
-        no_window = poster_html.build_poster_html(
+        # 爆炸贴：公告场景用「公告」，顶栏不重复渲染档位
+        self.assertIn('<div class="boom-w"><div class="boom">公告</div></div>', html)
+        self.assertNotIn('<span class="tier">', html)
+        # 价签不出现「调前划线」，也不读 ShowAPI 的 change
+        self.assertNotIn('class="was"', html)
+        self.assertNotIn("调前", html)
+        # 92#：汽油 320 元/吨 × 0.00079 = 0.25 元/升
+        self.assertIn('<div class="v">↓ 0.25</div>', html)
+        self.assertIn("元/升 · 现价 7.79", html)
+        self.assertIn("公告幅度（元/升）", html)
+        # 生效说明：数据日期 12-22 早于生效日 12-25
+        self.assertIn("12月25日零时起", html)
+        # 公告不出倒计时牌 / 加油建议
+        self.assertNotIn('<section class="count">', html)
+        self.assertNotIn('<section class="tips">', html)
+        # 公告没有每吨幅度（official 与 prediction 都没有）→ 退化成「现价 + 元/升」
+        degrade = poster_html.build_poster_html(
             _board_data(
                 kind="announce",
                 prediction=_prediction(
-                    tier="official", in_window=False, window_date=None
+                    tier="official", in_window=False, window_date=None, per_ton=None
                 ),
+                fuels=[_row("92", "汽油", 7.99)],
                 countdown={"text_main": "", "text_sub": "", "days": None},
             ),
             style_name=BOARD_STYLE_NAME,
         )
-        self.assertNotIn('<section class="cd">', no_window)
+        self.assertIn('<div class="v ink">7.99</div>', degrade)
+        self.assertIn('<div class="u">元/升</div>', degrade)
+        self.assertIn("单位：元/升", degrade)
+        self.assertNotIn('<section class="count">', degrade)
         _no_placeholders(self, html)
-        _no_placeholders(self, no_window)
+        _no_placeholders(self, degrade)
+
+    def test_tags_ignore_showapi_before_and_change(self):
+        """价签不读 ShowAPI 的 before / change（那是上一次调价的数据）。
+
+        常规播报拿到这两个字段时仍显示预测幅度，不能切成「调前 → 调后」。
+        """
+        rows = [
+            _row("92", "汽油", 7.99, "0.24~0.26", "down"),
+            _row("95", "汽油", 8.49, "0.25~0.28", "down"),
+        ]
+        rows[0]["before"] = 7.79
+        rows[0]["change"] = 0.20
+        rows[1]["before"] = 8.29
+        rows[1]["change"] = 0.20
+        data = _board_data(kind="daily", fuels=rows, prediction=_prediction())
+        html = poster_html.build_poster_html(data, style_name=BOARD_STYLE_NAME)
+        self.assertIn('<div class="v">↓ 0.24~0.26</div>', html)
+        self.assertIn("元/升 · 现价 7.99", html)
+        self.assertNotIn('class="was"', html)
+        self.assertNotIn("调前", html)
+        _no_placeholders(self, html)
 
     def test_window_kind_has_no_price_table(self):
         data = _board_data(
@@ -384,12 +456,35 @@ class BuildBoardHtmlTest(unittest.TestCase):
         self.assertIn('data-kind="window"', html)
         self.assertIn("主动查询", html)
         self.assertIn("调价窗口", html)
+        # 窗口场景：窗口日期当主角（.burst.win），当前档位退到下方 tips 卡
+        self.assertIn('<section class="burst win">', html)
+        self.assertIn("窗口日期", html)
+        self.assertIn("12 月 24 日", html)
+        self.assertIn("距下次调价窗口还有 2 天", html)
+        self.assertIn('<section class="tips">', html)
         self.assertIn("当前档位", html)
+        self.assertIn("区间预测", html)
         self.assertIn("预测：每吨下调约 300–330 元", html)
-        self.assertNotIn('<section class="tbl', html)
+        self.assertNotIn('<section class="tags">', html)
+        self.assertNotIn('<section class="count">', html)
         self.assertIn('<div class="src">卓创资讯、金联创</div>', html)
         self.assertIn('<div class="tail">以发改委公告为准</div>', html)
         _no_placeholders(self, html)
+        # 无预测（仅倒计时）：当前档位卡不渲染副行，顶栏补档位标签
+        no_pred = poster_html.build_poster_html(
+            _board_data(
+                kind="window",
+                fuels=[],
+                prediction={"tier": "countdown", "direction": None},
+            ),
+            style_name=BOARD_STYLE_NAME,
+            date_str="2026-12-22",
+        )
+        self.assertIn('<span class="tag">主动查询</span>', no_pred)
+        self.assertIn('<span class="tier">仅倒计时</span>', no_pred)
+        self.assertIn('<div class="tx">仅倒计时</div>', no_pred)
+        self.assertNotIn('<div class="sub">', no_pred)
+        _no_placeholders(self, no_pred)
 
     def test_trend_kind_uses_trend_block(self):
         data = _board_data(
@@ -411,7 +506,11 @@ class BuildBoardHtmlTest(unittest.TestCase):
         self.assertIn('data-kind="trend"', html)
         self.assertIn("月度走势", html)
         self.assertIn("江苏油价月度走势", html)
-        self.assertIn('<div class="date">2026-11</div>', html)
+        self.assertIn('<div class="d">2026-11</div>', html)
+        # 走势主视觉：年月标签 + 涨跌结论 + 油号
+        self.assertIn("2026-11", html)
+        self.assertIn('<div class="h">降 0.14</div>', html)
+        self.assertIn("92 号汽油 · 元/升", html)
         self.assertIn('<section class="tr-st">', html)
         self.assertIn("8.12", html)
         self.assertIn("7.88", html)
@@ -460,11 +559,10 @@ class BuildBoardHtmlTest(unittest.TestCase):
         )
         self.assertIn("（跌 0.14）", numeric_only)
         self.assertNotIn("（-0.14）", numeric_only)
-        # 月度走势不出结论块 / 价目表 / 建议 / 窗口块
-        self.assertNotIn('<section class="hero">', html)
-        self.assertNotIn('<section class="tbl', html)
-        self.assertNotIn('<section class="adv">', html)
-        self.assertNotIn('<section class="cd">', html)
+        # 月度走势不出价签 / 建议 / 当前档位卡 / 倒计时牌
+        self.assertNotIn('<section class="tags">', html)
+        self.assertNotIn('<section class="tips">', html)
+        self.assertNotIn('<section class="count">', html)
         _no_placeholders(self, html)
 
     def test_trend_kind_without_history_shows_placeholder(self):
@@ -473,6 +571,8 @@ class BuildBoardHtmlTest(unittest.TestCase):
             style_name=BOARD_STYLE_NAME,
         )
         self.assertIn("暂无历史价格数据", html)
+        self.assertIn("暂无数据", html)
+        self.assertIn('<div class="empty">', html)
         _no_placeholders(self, html)
 
     def test_empty_fuels_shows_empty_card(self):
@@ -480,7 +580,7 @@ class BuildBoardHtmlTest(unittest.TestCase):
             _board_data(fuels=[], prediction={}), style_name=BOARD_STYLE_NAME
         )
         self.assertIn("暂无油价数据", html)
-        self.assertIn('<div class="pempty">', html)
+        self.assertIn('<div class="empty">', html)
         _no_placeholders(self, html)
 
     def test_countdown_today_hides_days(self):
@@ -495,8 +595,8 @@ class BuildBoardHtmlTest(unittest.TestCase):
         html = poster_html.build_poster_html(
             data, style_name=BOARD_STYLE_NAME, date_str="2026-12-24"
         )
-        self.assertIn("<b>今天 24 时调价</b>", html)
-        self.assertIn("今天<small>24时</small>", html)
+        self.assertIn("今天 24 时调价<small>12 月 24 日</small>", html)
+        self.assertIn('<div class="n">今天<small>24时</small></div>', html)
         self.assertNotIn("0<small>天</small>", html)
         _no_placeholders(self, html)
 
@@ -509,13 +609,13 @@ class BuildBoardHtmlTest(unittest.TestCase):
             style_name=BOARD_STYLE_NAME,
             date_str="2026-12-22",
         )
-        self.assertNotIn('<section class="cd">', unknown)
+        self.assertNotIn('<section class="count">', unknown)
         past = poster_html.build_poster_html(
             _board_data(prediction=_prediction(days_to_window=-1)),
             style_name=BOARD_STYLE_NAME,
             date_str="2026-12-25",
         )
-        self.assertNotIn('<section class="cd">', past)
+        self.assertNotIn('<section class="count">', past)
         _no_placeholders(self, unknown)
         _no_placeholders(self, past)
 

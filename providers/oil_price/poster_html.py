@@ -22,7 +22,7 @@ from typing import Any
 
 from ...hub.poster import template as poster_template
 from . import content, poster
-from .params import POSTER_HISTORY_LIMIT
+from .params import LITER_COEFFICIENTS, POSTER_HISTORY_LIMIT
 
 CANVAS_W = 1080
 CANVAS_H = 1440
@@ -826,53 +826,161 @@ def _board_arrow_svg(kind: str, dashed: bool = False) -> str:
     )
 
 
-def _board_bg_deco(arrow: str, dashed: bool, glow: float) -> str:
-    """背景层：点阵铺底；有结论时再叠方向色点阵与巨型方向符号。"""
-    html = '<i class="bg-dots"></i>'
-    if not arrow:
-        return html
-    html += '<i class="bg-dots-tone"></i>'
-    width = int(round(26 + glow * 26))
-    if arrow == "flat":
-        cls = "bg-sym flat"
-        body = (
-            f'<line x1="70" y1="200" x2="330" y2="200" stroke="currentColor" '
-            f'stroke-width="{width}" stroke-linecap="round"/>'
-        )
-    else:
-        cls = "bg-sym"
-        up = arrow == "up"
-        y1, y2 = (330, 112) if up else (70, 288)
-        head = "M120 152 L200 72 L280 152" if up else "M120 248 L200 328 L280 248"
-        dash = ' stroke-dasharray="30 34"' if dashed else ""
-        body = (
-            f'<line x1="200" y1="{y1}" x2="200" y2="{y2}" stroke="currentColor" '
-            f'stroke-width="{width}" stroke-linecap="round"{dash}/>'
-            f'<path d="{head}" fill="none" stroke="currentColor" stroke-width="{width}" '
-            'stroke-linecap="round" stroke-linejoin="round"/>'
-        )
-    return (
-        html
-        + f'<svg class="{cls}" viewBox="0 0 400 400" aria-hidden="true">{body}</svg>'
-    )
+# 图标集：全部内联 SVG（24×24，线性 2.4；solid 版用当前色填充）
+_BOARD_ICONS: dict[str, str] = {
+    "pin": '<path d="M12 21.5s7-6.2 7-11.2a7 7 0 0 0-14 0c0 5 7 11.2 7 11.2z"/><circle cx="12" cy="10.3" r="2.6"/>',
+    "drop": '<path d="M12 2.5c3.6 4.3 6.5 8.2 6.5 11.9a6.5 6.5 0 0 1-13 0C5.5 10.7 8.4 6.8 12 2.5z"/>',
+    "pump": '<rect x="4" y="3.5" width="8.5" height="17" rx="1.5"/><path d="M6.8 7.5h3.4"/><path d="M12.5 10h2a2.5 2.5 0 0 1 2.5 2.5v4a1.75 1.75 0 0 0 3.5 0V8.5L18 6"/>',
+    "cal": '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17"/><path d="M8 3v4M16 3v4"/>',
+    "clock": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    "mega": '<path d="M3.5 10v4A1.5 1.5 0 0 0 5 15.5h2L14 20V4L7 8.5H5A1.5 1.5 0 0 0 3.5 10z"/><path d="M17.5 9a4 4 0 0 1 0 6"/>',
+    "trend": '<path d="M3.5 16.5l5-5 4 3.5 8-9"/><path d="M15.5 6h5v5"/>',
+}
+
+# 插画剪影：加油机 / 油桶 / 车辆，单色，只做背景装饰
+_BOARD_ART: dict[str, str] = {
+    "pump": (
+        '<rect x="26" y="10" width="68" height="16" rx="5"/>'
+        '<path fill-rule="evenodd" d="M22 26h76a6 6 0 0 1 6 6v158H16V32a6 6 0 0 1 6-6z M34 48h52v38H34z"/>'
+        '<rect x="8" y="190" width="104" height="18" rx="6"/>'
+        '<path d="M104 62c20 0 24 16 24 32v46" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round"/>'
+        '<rect x="118" y="132" width="22" height="44" rx="8"/>'
+    ),
+    "drum": (
+        '<rect x="10" y="8" width="100" height="18" rx="6"/>'
+        '<path fill-rule="evenodd" d="M18 26h84a10 10 0 0 1 10 10v108a10 10 0 0 1-10 10H18a10 10 0 0 1-10-10V36a10 10 0 0 1 10-10z M16 56h88v9H16z M16 98h88v9H16z"/>'
+        '<rect x="10" y="148" width="100" height="16" rx="6"/>'
+    ),
+    "car": (
+        '<path fill-rule="evenodd" d="M8 70V56c0-9 7-16 16-16h16L56 22c4-5 10-7 16-7h42c9 0 17 4 21 11l11 14h22c10 0 18 8 18 18v12z M64 30h48c4 0 8 2 10 6l2 4H60z"/>'
+        '<path fill-rule="evenodd" d="M40 70a18 18 0 1 1 36 0a18 18 0 1 1-36 0z M50 70a8 8 0 1 0 16 0a8 8 0 1 0-16 0z"/>'
+        '<path fill-rule="evenodd" d="M138 70a18 18 0 1 1 36 0a18 18 0 1 1-36 0z M148 70a8 8 0 1 0 16 0a8 8 0 1 0-16 0z"/>'
+    ),
+}
 
 
-def _board_hero_html(hero: dict[str, Any] | None) -> str:
+def _board_ic(name: str, solid: bool = False) -> str:
+    body = _BOARD_ICONS.get(name, "")
+    cls = "ic solid" if solid else "ic"
+    return f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true">{body}</svg>'
+
+
+def _board_art(name: str, cls: str, view_box: str) -> str:
+    body = _BOARD_ART.get(name, "")
+    return f'<svg class="art {cls}" viewBox="{view_box}" aria-hidden="true">{body}</svg>'
+
+
+def _board_title_icon(kind: str) -> str:
+    if kind == "window":
+        return _board_ic("clock")
+    if kind == "trend":
+        return _board_ic("trend")
+    return _board_ic("pin", True)
+
+
+def _board_burst_html(
+    kind: str,
+    hero: dict[str, Any] | None,
+    *,
+    window_day: Any,
+    window_days: int | None,
+    trend: dict[str, Any],
+    trend_diff: str,
+    tier_label: str,
+    notes: list[dict[str, str]] | None = None,
+) -> str:
+    """主视觉块（加油机剪影 + 小标签 + 方向箭头 + 结论大字 + 副文 + 补充行 + 爆炸贴）。"""
+    cls = "burst win" if kind == "window" else "burst"
+    parts: list[str] = [
+        f'<section class="{cls}">',
+        _board_art("pump", "art-pump", "0 0 150 210"),
+    ]
+    if kind == "window":
+        win_text = (
+            f"{window_day.month} 月 {window_day.day} 日"
+            if window_day is not None
+            else "待定"
+        )
+        if window_day is None or window_days is None or window_days < 0:
+            sub = "暂无窗口日期"
+        elif window_days == 0:
+            sub = "今天 24 时调价"
+        else:
+            sub = f"距下次调价窗口还有 {window_days} 天"
+        parts.append(f'<div class="lb">{_board_ic("cal")}窗口日期</div>')
+        parts.append(f'<div class="hh"><div class="h">{_escape(win_text)}</div></div>')
+        parts.append(f'<div class="s">{_escape(sub)}</div>')
+        parts.append("</section>")
+        return "".join(parts)
+
+    if kind == "trend":
+        trend_data = trend if isinstance(trend, dict) and trend else None
+        label = str(trend_data.get("year_month") or "").strip() if trend_data else ""
+        label = label or "月度走势"
+        headline = trend_diff if trend_data and trend_diff else "暂无数据"
+        if trend_data:
+            fuel_label = str(trend_data.get("fuel_label") or "92 号汽油").strip()
+            sub = f"{fuel_label} · 元/升"
+        else:
+            sub = _EMPTY_TREND_TEXT
+        parts.append(f'<div class="lb">{_board_ic("trend")}{_escape(label)}</div>')
+        parts.append(f'<div class="hh"><div class="h">{_escape(headline)}</div></div>')
+        parts.append(f'<div class="s">{_escape(sub)}</div>')
+        parts.append("</section>")
+        return "".join(parts)
+
     if not hero:
-        return ""
-    parts: list[str] = ['<section class="hero">']
-    label = str(hero.get("label") or "").strip()
-    if label:
-        parts.append(f'<div class="hero-lb">{_escape(label)}</div>')
-    arrow = str(hero.get("arrow") or "")
-    parts.append('<div class="hero-h">')
-    if arrow:
-        parts.append(_board_arrow_svg(arrow, bool(hero.get("dashed"))))
-    parts.append(f'<span class="hero-tx">{_escape(hero.get("headline"))}</span></div>')
-    parts.append(f'<div class="hero-sub">{_escape(hero.get("sub"))}</div>')
+        parts.append(f'<div class="lb">{_board_ic("drop", True)}今日油价</div>')
+        parts.append('<div class="hh"><div class="h">今日油价</div></div>')
+        if window_day is not None and (window_days is None or window_days >= 0):
+            sub = (
+                f"下次调价窗口 {window_day.month} 月 {window_day.day} 日 24 时"
+            )
+        else:
+            sub = "暂无调价窗口"
+        parts.append(f'<div class="s">{_escape(sub)}</div>')
+        parts.append("</section>")
+        return "".join(parts)
+
     stamp = str(hero.get("stamp") or "").strip()
     if stamp:
-        parts.append(f'<div class="stamp">{_escape(stamp)}</div>')
+        boom = stamp
+    elif kind == "announce":
+        boom = "公告"
+    else:
+        boom = tier_label
+    if boom:
+        parts.append(
+            f'<div class="boom-w"><div class="boom">{_escape(boom)}</div></div>'
+        )
+    label = str(hero.get("label") or "").strip()
+    if label:
+        icon = "mega" if kind == "announce" else "trend"
+        parts.append(f'<div class="lb">{_board_ic(icon)}{_escape(label)}</div>')
+    arrow = str(hero.get("arrow") or "")
+    arrow_html = (
+        _board_arrow_svg(arrow, bool(hero.get("dashed"))) if arrow else ""
+    )
+    parts.append(
+        f'<div class="hh">{arrow_html}<div class="h">'
+        f'{_escape(hero.get("headline"))}</div></div>'
+    )
+    sub = str(hero.get("sub") or "")
+    parts.append(f'<div class="s">{_escape(sub)}</div>')
+    norm_sub = sub.replace(" ", "")
+    for item in notes or []:
+        value = str(item.get("v") or "")
+        if not value:
+            continue
+        token = str(item.get("tok") or "")
+        if token:
+            if token in norm_sub:
+                continue
+        elif value in sub:
+            continue
+        parts.append(
+            f'<div class="note">{_escape(item.get("k"))}\u3000{_escape(value)}</div>'
+        )
     parts.append("</section>")
     return "".join(parts)
 
@@ -895,6 +1003,37 @@ def _board_row_delta(row: dict[str, Any], direction: str) -> str:
     return f"{arrow} {_BOARD_ROW_WORDS[row_dir]}"
 
 
+def _board_row_delta_parts(
+    row: dict[str, Any], direction: str, tier: str = ""
+) -> tuple[str, str]:
+    """拆出（方向, 无箭头涨跌文案）。
+
+    公告行带 before / change 时用每升实际变化；常规预测行复用 _board_row_delta；
+    只有方向没有幅度（tier=direction）时退化成「降 / 涨」。
+    """
+    badge = str(row.get("badge") or "").strip()
+    kind = str(row.get("badge_kind") or "").strip().lower()
+    row_dir = direction or {"down": "down", "up": "up", "flat": "flat"}.get(kind, "")
+    if row_dir not in _BOARD_DIRECTIONS:
+        row_dir = kind if kind in _BOARD_DIRECTIONS else ""
+    if row_dir == "flat":
+        return row_dir, "搁浅"
+    if not badge:
+        if row_dir in ("down", "up") and tier == "direction":
+            return row_dir, _BOARD_ROW_WORDS[row_dir]
+        return row_dir, ""
+    full = _board_row_delta(row, direction)
+    if full[:1] in ("↓", "↑"):
+        full = full[2:].strip()
+    return row_dir, full
+
+
+def _board_delta_html(row_dir: str, delta_text: str) -> str:
+    arrow = _BOARD_ARROWS.get(row_dir, "")
+    prefix = f"{arrow} " if arrow else ""
+    return f"{prefix}{_escape(delta_text)}"
+
+
 def _board_row_label(row: dict[str, Any]) -> tuple[str, str]:
     """拆成（油号, 品类）：「92号汽油」→（「92」, 「汽油」）。"""
     fuel = str(row.get("fuel") or "").strip()
@@ -907,46 +1046,72 @@ def _board_row_label(row: dict[str, Any]) -> tuple[str, str]:
     return fuel, rest or label
 
 
-def _board_prices_html(
+def _board_tags_html(
     rows: list[dict[str, Any]],
     *,
-    has_hero: bool,
-    show_delta: bool,
     direction: str,
     tier: str,
+    show_delta: bool = True,
+    announce_per_liter: dict[str, float] | None = None,
+    announce_note: str = "",
 ) -> str:
+    """四个促销价签（价签就是价目表）+ 图例；无价格时给虚线占位块。
+
+    价签只用「现价」与「每升幅度」，**不读 ShowAPI 的 before / change**——那两个字段是
+    上一次调价的数据，和本次公告 / 本次预测都无关（公告在生效前一天触发，常规播报也会
+    拿到它们）。公告场景的每升幅度由官方每吨幅度折算，见 _board_announce_per_liter。
+    """
     if not rows:
-        return f'<div class="pempty">{_escape(_EMPTY_ROWS_TEXT)}</div>'
-    deltas = [_board_row_delta(row, direction) if show_delta else "" for row in rows]
-    any_delta = any(deltas)
-    has_amount = any(re.search(r"\d", delta) for delta in deltas)
-    cls = "tbl"
-    if not any_delta:
-        cls += " nodelta"
-    if not has_hero:
-        cls += " big"
-    parts: list[str] = [f'<section class="{cls}">']
-    last_index = len(rows) - 1
-    for index, row in enumerate(rows):
+        return f'<div class="empty">{_escape(_EMPTY_ROWS_TEXT)}</div>'
+    announce_mode = announce_per_liter is not None
+    entries: list[tuple[str, str, str, str, str]] = []
+    any_delta = False
+    has_amount = False
+    for row in rows:
         fuel, rest = _board_row_label(row)
+        price = _board_num(row.get("price"))
         price_text = str(row.get("price_text") or "").strip()
         if not price_text:
-            price = _board_num(row.get("price"))
             price_text = f"{price:.2f}" if price is not None else "--"
-        fuel_html = f"<b>{_escape(fuel)}</b>" if fuel else ""
-        row_cls = "tr last" if index == last_index else "tr"
-        delta_html = (
-            f'<span class="d">{_escape(deltas[index])}</span>' if any_delta else ""
-        )
+        if announce_mode:
+            amount = (announce_per_liter or {}).get(fuel)
+            row_dir = direction if direction in ("down", "up") else ""
+            delta_text = f"{amount:.2f}" if amount is not None else ""
+        else:
+            row_dir, delta_text = _board_row_delta_parts(row, direction, tier)
+        if not show_delta:
+            delta_text = ""
+        if delta_text:
+            any_delta = True
+            if re.search(r"\d", delta_text):
+                has_amount = True
+        delta_html = _board_delta_html(row_dir, delta_text) if delta_text else ""
+        entries.append((fuel, rest, price_text, delta_text, delta_html))
+    parts: list[str] = ['<section class="tags">']
+    for fuel, rest, price_text, delta_text, delta_html in entries:
+        if delta_text:
+            value = delta_html
+            value_cls = ""
+            unit_html = f"元/升 · 现价 {_escape(price_text)}"
+        else:
+            value = _escape(price_text)
+            value_cls = " ink"
+            unit_html = "元/升"
         parts.append(
-            f'<div class="{row_cls}">'
-            f'<span class="f">{fuel_html}{_escape(rest)}</span>'
-            f'<span class="p">{_escape(price_text)}</span>'
-            f"{delta_html}</div>"
+            f'<div class="tg"><div class="no">{_board_ic("drop", True)}'
+            f'{_escape(fuel)} 号{_escape(rest)}</div>'
+            f'<div class="v{value_cls}">{value}</div>'
+            f'<div class="u">{unit_html}</div></div>'
         )
-    legend = _board_legend(any_delta, has_amount, direction, tier)
-    parts.append(f'<div class="tleg">{_escape(legend)}</div>')
     parts.append("</section>")
+    if announce_mode:
+        legend = "公告幅度（元/升）" if has_amount else "单位：元/升"
+        if announce_note:
+            # 生效说明只放图例一行，不在四个价签里各重复一遍
+            legend = f"{legend} · {announce_note}"
+    else:
+        legend = _board_legend(any_delta, has_amount, direction, tier)
+    parts.append(f'<div class="leg">{_escape(legend)}</div>')
     return "".join(parts)
 
 
@@ -1003,8 +1168,10 @@ def _board_advice_html(advice: Any, *, kind: str, direction: str) -> str:
             return ""
         text = _BOARD_PLAIN_ADVICE
     parts = [
-        '<section class="adv"><div class="lb">加油建议</div>'
-        f'<div class="tx">{_escape(text)}</div>'
+        '<section class="tips">',
+        _board_art("drum", "art-drum", "0 0 120 168"),
+        f'<div class="lb">{_board_ic("pump")}加油建议</div>'
+        f'<div class="tx">{_escape(text)}</div>',
     ]
     if saving:
         parts.append(f'<div class="sv">{_escape(saving)}</div>')
@@ -1013,27 +1180,48 @@ def _board_advice_html(advice: Any, *, kind: str, direction: str) -> str:
 
 
 def _board_countdown_html(window_day: Any, days: int | None) -> str:
-    """调价窗口块（日历撕页 + 文案 + 大号数字）；窗口未知或已过整块不出现。"""
+    """调价窗口牌（日历撕页 + 文案 + 大号数字）；窗口未知或已过整块不出现。"""
     if window_day is None or days is None or days < 0:
         return ""
     today = days == 0
     win_text = f"{window_day.month} 月 {window_day.day} 日"
     if today:
-        title_html = '<div class="cd-t"><b>今天 24 时调价</b></div>'
+        title = "今天 24 时调价"
         sub_text = win_text
         number_html = "今天<small>24时</small>"
     else:
-        title_html = '<div class="cd-t">距下次调价窗口还有</div>'
+        title = "距下次调价窗口还有"
         sub_text = f"{win_text} 24 时"
         number_html = f"{days}<small>天</small>"
     return (
-        '<section class="cd"><div class="leaf">'
+        '<section class="count">'
+        + _board_art("car", "art-car", "0 0 200 92")
+        + '<div class="lf">'
         f'<div class="m">{window_day.month}月</div>'
         f'<div class="d">{window_day.day}</div>'
         '<div class="h">24 时调价</div></div>'
-        f'<div class="cd-b">{title_html}'
-        f'<div class="cd-s">{_escape(sub_text)}</div></div>'
-        f'<div class="cd-n">{number_html}</div></section>'
+        f'<div class="tx">{_board_ic("cal")}{title}'
+        f"<small>{_escape(sub_text)}</small></div>"
+        f'<div class="n">{number_html}</div></section>'
+    )
+
+
+def _board_tier_card_html(hero: dict[str, Any] | None) -> str:
+    """/调价窗口 的「当前档位」卡（无预测时不渲染副行）。"""
+    if isinstance(hero, dict) and hero:
+        label = str(hero.get("label") or "当前档位")
+        headline = str(hero.get("headline") or "仅倒计时")
+        sub = str(hero.get("sub") or "")
+        sub_html = f'<div class="sub">{_escape(sub)}</div>'
+    else:
+        label = "当前档位"
+        headline = "仅倒计时"
+        sub_html = ""
+    return (
+        '<section class="tips">'
+        f'<div class="lb">{_board_ic("clock")}{_escape(label)}</div>'
+        f'<div class="tx">{_escape(headline)}</div>'
+        f"{sub_html}</section>"
     )
 
 
@@ -1050,17 +1238,17 @@ def _board_trend_svg(
     return (
         '<svg viewBox="0 0 600 176" role="img" aria-label="月度走势区间示意">'
         f'<rect x="{left}" y="{y_of(high):.1f}" width="{right - left}" '
-        f'height="{(y_of(low) - y_of(high)):.1f}" fill="rgba(var(--tone-rgb),.12)"/>'
+        f'height="{(y_of(low) - y_of(high)):.1f}" fill="rgba(var(--tone-rgb),.16)"/>'
         f'<line x1="{left}" y1="{y_of(high):.1f}" x2="{right}" y2="{y_of(high):.1f}" '
-        'stroke="#3A4558" stroke-dasharray="6 6"/>'
+        'stroke="#C3CAD6" stroke-dasharray="6 6"/>'
         f'<line x1="{left}" y1="{y_of(low):.1f}" x2="{right}" y2="{y_of(low):.1f}" '
-        'stroke="#3A4558" stroke-dasharray="6 6"/>'
+        'stroke="#C3CAD6" stroke-dasharray="6 6"/>'
         f'<text class="tk" x="{left}" y="{(y_of(high) - 8):.1f}">最高 {_escape(texts["high"])}</text>'
         f'<text class="tk" x="{left}" y="{(y_of(low) + 24):.1f}">最低 {_escape(texts["low"])}</text>'
         f'<line x1="{x1}" y1="{y_of(start):.1f}" x2="{x2}" y2="{y_of(end):.1f}" '
-        'stroke="var(--tone)" stroke-width="3.5" stroke-linecap="round"/>'
-        f'<circle cx="{x1}" cy="{y_of(start):.1f}" r="7" fill="var(--tone)"/>'
-        f'<circle cx="{x2}" cy="{y_of(end):.1f}" r="7" fill="var(--tone)"/>'
+        'stroke="var(--tone-deep)" stroke-width="3.5" stroke-linecap="round"/>'
+        f'<circle cx="{x1}" cy="{y_of(start):.1f}" r="7" fill="var(--tone-deep)"/>'
+        f'<circle cx="{x2}" cy="{y_of(end):.1f}" r="7" fill="var(--tone-deep)"/>'
         f'<text class="tc" x="{x1}" y="{(y_of(start) - 16):.1f}" text-anchor="middle">'
         f'{_escape(texts["start"])}</text>'
         f'<text class="tc" x="{x2}" y="{(y_of(end) - 16):.1f}" text-anchor="middle">'
@@ -1071,34 +1259,40 @@ def _board_trend_svg(
     )
 
 
+def _board_trend_diff_text(trend: Any) -> str:
+    """走势文案：优先 provider 的 diff_text，其次按数值拼 涨/跌/持平。"""
+    if not isinstance(trend, dict) or not trend:
+        return ""
+    diff = str(trend.get("diff_text") or "").strip()
+    if diff:
+        return diff
+    number = _board_num(trend.get("diff"))
+    if number is None:
+        return str(trend.get("diff") or "").strip()
+    if number > 0:
+        return f"涨 {abs(number):.2f}"
+    if number < 0:
+        return f"跌 {abs(number):.2f}"
+    return "持平 0.00"
+
+
 def _board_trend_html(trend: Any) -> str:
     """月度走势块（统计卡 + 区间示意）；无历史数据给虚线占位块。"""
     if not isinstance(trend, dict) or not trend:
-        return f'<div class="pempty">{_escape(_EMPTY_TREND_TEXT)}</div>'
+        return f'<div class="empty">{_escape(_EMPTY_TREND_TEXT)}</div>'
     high = _board_num(trend.get("high"))
     low = _board_num(trend.get("low"))
     start = _board_num(trend.get("start"))
     end = _board_num(trend.get("end"))
     if high is None or low is None or start is None or end is None:
-        return f'<div class="pempty">{_escape(_EMPTY_TREND_TEXT)}</div>'
+        return f'<div class="empty">{_escape(_EMPTY_TREND_TEXT)}</div>'
     texts = {
         "high": _board_num_text(trend.get("high")),
         "low": _board_num_text(trend.get("low")),
         "start": _board_num_text(trend.get("start")),
         "end": _board_num_text(trend.get("end")),
     }
-    # 优先用 provider 给的文案（跌 0.14 / 涨 0.20 / 持平 0.00）；只有数值时自己拼
-    diff = str(trend.get("diff_text") or "").strip()
-    if not diff:
-        number = _board_num(trend.get("diff"))
-        if number is None:
-            diff = str(trend.get("diff") or "").strip()
-        elif number > 0:
-            diff = f"涨 {abs(number):.2f}"
-        elif number < 0:
-            diff = f"跌 {abs(number):.2f}"
-        else:
-            diff = "持平 0.00"
+    diff = _board_trend_diff_text(trend)
     diff_html = f'<span class="d">（{_escape(diff)}）</span>' if diff else ""
     return (
         '<section class="tr-st">'
@@ -1131,6 +1325,119 @@ def _board_window_detail(
     if tier == "range" and amount:
         return f"预测：每吨{word}约 {amount} 元"
     return f"预测：{word}，幅度待定"
+
+
+def _board_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """价签名支行：复用 poster._normalize_rows，并保留公告的 before / change。"""
+    rows = poster._normalize_rows(data)
+    raw_fuels = data.get("fuels")
+    raw_by_fuel: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_fuels, (list, tuple)):
+        for item in raw_fuels:
+            if not isinstance(item, dict):
+                continue
+            fuel = str(item.get("fuel") or "").strip()
+            if fuel and fuel not in raw_by_fuel:
+                raw_by_fuel[fuel] = item
+    for row in rows:
+        raw = raw_by_fuel.get(str(row.get("fuel") or ""))
+        if raw:
+            row["before"] = raw.get("before")
+            row["change"] = raw.get("change")
+    return rows
+
+
+def _board_announce_notes(
+    data: dict[str, Any],
+    prediction: dict[str, Any],
+    direction: str,
+    window_day: Any,
+) -> list[dict[str, str]]:
+    """公告主视觉的补充行：生效时间 / 汽油 / 柴油每吨幅度（副文已有则跳过）。"""
+    official = data.get("official")
+    official = official if isinstance(official, dict) else {}
+    sign = "↑" if direction == "up" else ("↓" if direction == "down" else "")
+    notes: list[dict[str, str]] = []
+    effective = poster._parse_day(official.get("effective_date"))
+    if effective is None and window_day is not None:
+        effective = window_day + timedelta(days=1)
+    if effective is not None:
+        notes.append(
+            {
+                "k": "生效时间",
+                "v": f"{effective.month}月{effective.day}日 0 时起",
+                "tok": f"{effective.month}月{effective.day}日",
+            }
+        )
+    gas = _board_num(official.get("gas_per_ton"))
+    if gas is None and direction in ("down", "up"):
+        gas = _board_num(prediction.get("per_ton"))
+    diesel = _board_num(official.get("diesel_per_ton"))
+
+    def per_ton_note(label: str, value: float | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        amount = _fmt_amount(abs(value))
+        prefix = f"{sign} " if sign else ""
+        return {
+            "k": label,
+            "v": f"{prefix}每吨 {amount} 元",
+            "tok": amount,
+        }
+
+    for item in (per_ton_note("汽油", gas), per_ton_note("柴油", diesel)):
+        if item:
+            notes.append(item)
+    return notes
+
+
+def _board_announce_headline(direction: str) -> str:
+    if direction == "down":
+        return "油价下调"
+    if direction == "up":
+        return "油价上调"
+    if direction == "flat":
+        return "本次不调整"
+    return "油价调整公告"
+
+
+def _board_announce_per_liter(
+    data: dict[str, Any], prediction: dict[str, Any], direction: str
+) -> dict[str, float]:
+    """公告每升变化：官方每吨幅度 × 折算系数（汽油用 gas_per_ton，柴油用 diesel_per_ton）。
+
+    官方公告只有每吨幅度，没有零售价，每升变化只能折算。方向跟公告方向，
+    **不读 ShowAPI 的 before / change**——那两个字段是上一次调价的数据。
+    """
+    if direction not in ("down", "up"):
+        return {}
+    official = data.get("official")
+    official = official if isinstance(official, dict) else {}
+    gas = _board_num(official.get("gas_per_ton"))
+    if gas is None:
+        gas = _board_num(prediction.get("per_ton"))
+    diesel = _board_num(official.get("diesel_per_ton"))
+    out: dict[str, float] = {}
+    for fuel, coeff in LITER_COEFFICIENTS.items():
+        per_ton = diesel if str(fuel) == "0" else gas
+        if per_ton is None:
+            continue
+        out[str(fuel)] = round(abs(per_ton) * coeff, 2)
+    return out
+
+
+def _board_announce_note(data: dict[str, Any], window_day: Any, today: Any) -> str:
+    """公告价签的生效说明：生效日前写「M月D日零时起」，已到生效日写「已生效」。"""
+    official = data.get("official")
+    official = official if isinstance(official, dict) else {}
+    effective = poster._parse_day(official.get("effective_date"))
+    if effective is None and window_day is not None:
+        effective = window_day + timedelta(days=1)
+    if effective is None:
+        return ""
+    if today is not None and today >= effective:
+        return "已生效"
+    return f"{effective.month}月{effective.day}日零时起"
 
 
 def build_board_replacements(
@@ -1193,8 +1500,8 @@ def build_board_replacements(
                     tier, direction, amount, effective_text
                 )
             hero = {
-                "label": "",
-                "headline": "油价调整公告",
+                "label": "国家发改委公告",
+                "headline": _board_announce_headline(direction),
                 "sub": announce_sub,
                 "arrow": direction,
                 "dashed": False,
@@ -1246,10 +1553,6 @@ def build_board_replacements(
                 "dashed": not amount,
                 "stamp": "",
             }
-    hero_html = _board_hero_html(hero)
-    hero_arrow = str((hero or {}).get("arrow") or "")
-    hero_dashed = bool((hero or {}).get("dashed"))
-
     # ---------- 色调与光晕强度 ----------
     if kind == "trend":
         trend_dir = str(trend.get("direction") or "").strip().lower()
@@ -1270,15 +1573,39 @@ def build_board_replacements(
         glow = 0.3
     glow = min(max(float(glow), _BOARD_GLOW_MIN), _BOARD_GLOW_MAX)
 
+    # ---------- 倒计时天数 ----------
+    raw_countdown = data.get("countdown")
+    countdown = raw_countdown if isinstance(raw_countdown, dict) else {}
+    window_days: int | None = None
+    if window_day is not None and today is not None:
+        window_days = (window_day - today).days
+    if window_days is None:
+        raw_days = countdown.get("days")
+        if raw_days is None:
+            raw_days = prediction.get("days_to_window")
+        number = _board_num(raw_days)
+        if number is not None:
+            window_days = int(number)
+
     # ---------- 顶部标签 ----------
     tag = str(data.get("tag") or "").strip() or _BOARD_TAGS.get(kind, "常规播报")
     tier_label = ""
     if kind != "trend" and tier and (has_pred or kind == "window"):
         tier_label = _BOARD_TIER_LABELS.get(tier, "")
+    stamp_text = str((hero or {}).get("stamp") or "").strip()
+    if hero:
+        if stamp_text:
+            boom_for_top = stamp_text
+        elif kind == "announce":
+            boom_for_top = "公告"
+        else:
+            boom_for_top = tier_label
+    else:
+        boom_for_top = ""
     kick_parts: list[str] = []
     if tag:
         kick_parts.append(f'<span class="tag">{_escape(tag)}</span>')
-    if tier_label:
+    if tier_label and not boom_for_top:
         kick_parts.append(f'<span class="tier">{_escape(tier_label)}</span>')
     kick_html = "".join(kick_parts)
 
@@ -1293,54 +1620,71 @@ def build_board_replacements(
         date_display = str(trend.get("year_month") or "").strip()
     else:
         date_display = f"{today.month:02d}-{today.day:02d}" if today is not None else ""
-    date_html = f'<div class="date">{_escape(date_display)}</div>' if date_display else ""
+    date_html = (
+        f'<div class="d">{_escape(date_display)}</div>' if date_display else ""
+    )
+    title_icon_html = _board_title_icon(kind)
 
-    # ---------- 价目表 ----------
-    prices_html = ""
+    # ---------- 主视觉 ----------
+    notes = (
+        _board_announce_notes(data, prediction, direction, window_day)
+        if kind == "announce"
+        else []
+    )
+    burst_html = _board_burst_html(
+        kind,
+        hero,
+        window_day=window_day,
+        window_days=window_days,
+        trend=trend,
+        trend_diff=_board_trend_diff_text(trend) if kind == "trend" else "",
+        tier_label=tier_label,
+        notes=notes,
+    )
+
+    # ---------- 促销价签 ----------
+    tags_html = ""
     if kind in ("daily", "announce"):
-        rows = poster._normalize_rows(data)
-        prices_html = _board_prices_html(
+        rows = _board_rows(data)
+        tags_html = _board_tags_html(
             rows,
-            has_hero=bool(hero_html),
-            # 公告事件场景照设计源：结论块在，但不带涨跌列
-            show_delta=has_pred and kind != "announce",
             direction=direction,
             tier=tier,
+            show_delta=has_pred,
+            announce_per_liter=(
+                _board_announce_per_liter(data, prediction, direction)
+                if kind == "announce"
+                else None
+            ),
+            announce_note=(
+                _board_announce_note(data, window_day, today)
+                if kind == "announce"
+                else ""
+            ),
         )
 
     # ---------- 加油建议 ----------
     advice_html = ""
-    if kind != "trend":
+    if kind in ("daily", "announce"):
         advice_html = _board_advice_html(
             data.get("advice"), kind=kind, direction=direction
         )
 
-    # ---------- 调价窗口 ----------
+    # ---------- 调价窗口牌 ----------
     countdown_html = ""
-    raw_countdown = data.get("countdown")
-    countdown = raw_countdown if isinstance(raw_countdown, dict) else {}
-    # 设计源：公告事件与月度走势都不出窗口日历；provider 会把这两类的 countdown 清空，
-    # 这里同时按 kind 与「provider 明确清空」两种信号跳过，避免按 prediction.window_date 重算出日历块
-    skip_countdown = kind in ("announce", "trend") or (
+    # 设计源：公告事件、月度走势、/调价窗口 都不出倒计时牌；provider 会把公告与走势的
+    # countdown 清空，这里同时按 kind 与「provider 明确清空」两种信号跳过
+    skip_countdown = kind in ("announce", "window", "trend") or (
         isinstance(raw_countdown, dict)
         and "text_main" in raw_countdown
         and not str(raw_countdown.get("text_main") or "").strip()
     )
     if not skip_countdown:
-        days: int | None = None
-        if window_day is not None and today is not None:
-            days = (window_day - today).days
-        if days is None:
-            raw_days = countdown.get("days")
-            if raw_days is None:
-                raw_days = prediction.get("days_to_window")
-            number = _board_num(raw_days)
-            if number is not None:
-                days = int(number)
-        countdown_html = _board_countdown_html(window_day, days)
+        countdown_html = _board_countdown_html(window_day, window_days)
 
-    # ---------- 月度走势 ----------
+    # ---------- 月度走势 / 当前档位卡 ----------
     trend_html = _board_trend_html(trend) if kind == "trend" else ""
+    tier_card_html = _board_tier_card_html(hero) if kind == "window" else ""
 
     # ---------- 来源 / 免责 / 页脚 ----------
     source = str(data.get("source") or "").strip()
@@ -1358,15 +1702,16 @@ def build_board_replacements(
         "tone": tone,
         "glow": f"{glow:g}",
         "kind": kind,
-        "bg_deco_html": _board_bg_deco(hero_arrow, hero_dashed, glow),
         "kick_html": kick_html,
+        "title_icon_html": title_icon_html,
         "title": _escape(title),
         "date_html": date_html,
-        "hero_html": hero_html,
-        "prices_html": prices_html,
+        "burst_html": burst_html,
+        "tags_html": tags_html,
         "advice_html": advice_html,
         "countdown_html": countdown_html,
         "trend_html": trend_html,
+        "tier_card_html": tier_card_html,
         "source_html": source_html,
         "tail_html": tail_html,
         "footer_left": _escape(footer_left),

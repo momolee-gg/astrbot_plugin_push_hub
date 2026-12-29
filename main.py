@@ -53,7 +53,7 @@ from .webapi import (
 from .webapi.common import CLOSED_ERROR_MESSAGE as CLOSED_ERROR_MESSAGE
 
 PLUGIN_NAME = "astrbot_plugin_push_hub"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.2.1"
 
 # 兼容 lark-oapi 1.7.5 的 WebSocket CARD 帧丢弃缺陷：启用卡片回调分发
 _install_lark_card_patch()
