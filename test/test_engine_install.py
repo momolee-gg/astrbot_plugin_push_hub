@@ -1181,7 +1181,11 @@ class WheelHelpersTest(unittest.TestCase):
                     side_effect=[failed, system_ok],
                 ) as run_mock,
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
-                mock.patch.object(engine_install.shutil, "which", return_value=system_path),
+                mock.patch.object(
+                    engine_install,
+                    "_discover_node_candidates",
+                    return_value=[os.path.abspath(system_path)],
+                ),
                 mock.patch.object(engine_install, "_run_streaming") as stream_mock,
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
@@ -1225,7 +1229,11 @@ class WheelHelpersTest(unittest.TestCase):
                     side_effect=[failed, system_ok],
                 ),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
-                mock.patch.object(engine_install.shutil, "which", return_value=system_path),
+                mock.patch.object(
+                    engine_install,
+                    "_discover_node_candidates",
+                    return_value=[os.path.abspath(system_path)],
+                ),
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             self.assertEqual(logs, ["Node 驱动自检通过"])
@@ -1264,7 +1272,11 @@ class WheelHelpersTest(unittest.TestCase):
                     side_effect=[failed, system_failed],
                 ),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
-                mock.patch.object(engine_install.shutil, "which", return_value=system_path),
+                mock.patch.object(
+                    engine_install,
+                    "_discover_node_candidates",
+                    return_value=[os.path.abspath(system_path)],
+                ),
                 mock.patch.object(engine_install, "_run_streaming") as stream_mock,
             ):
                 with self.assertRaises(RuntimeError) as ctx:
