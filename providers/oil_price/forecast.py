@@ -835,6 +835,7 @@ async def run_forecast(
             official_records = await _fetch(
                 sources.share_key("official", today),
                 sources.fetch_official_adjustments,
+                today,
             )
         except SourceError as exc:
             notes.append(f"官方调价记录获取失败: {exc}")

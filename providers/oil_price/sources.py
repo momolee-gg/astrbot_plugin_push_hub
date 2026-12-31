@@ -1317,6 +1317,7 @@ def _merge_official_adjustments(
 
 
 def fetch_official_adjustments(
+    today: date | None = None,
     *,
     timeout: float = DEFAULT_TIMEOUT,
     retries: int = DEFAULT_RETRIES,
@@ -1327,8 +1328,11 @@ def fetch_official_adjustments(
     三者分别取数（单个来源失败/为空不影响其它来源），按生效日合并去重，优先级
     高的覆盖低的；本地宝调价文章仅在时间表页发现不到链接、解析失败 / 无有效行，
     或解析结果中没有当前年份记录时启用。三者都拿不到有效记录才抛 SourceEmptyError。
+
+    `today` 为判断「当前年份」的参照日期（调用方传入的查询日期）；缺省取真实当天，
+    避免调用方按指定日期构建时（如回放历史日期 / 跨年边界）混用真实时钟。
     """
-    current_year = date.today().year
+    current_year = (today if today is not None else date.today()).year
     ndrc_records: list[OfficialAdjustment] = []
     try:
         ndrc_records = fetch_ndrc_oil_price_adjustments(timeout=timeout, retries=retries)
@@ -1339,7 +1343,9 @@ def fetch_official_adjustments(
         ndrc_records = []
     schedule_records: list[OfficialAdjustment] = []
     try:
-        url = discover_bendibao_schedule_url(timeout=timeout, retries=retries)
+        url = discover_bendibao_schedule_url(
+            timeout=timeout, retries=retries, current_year=current_year
+        )
         if url:
             path = urllib.parse.urlsplit(url).path or "/"
             html = _http_get(BENDIBAO_HOST, path, timeout=timeout, retries=retries)

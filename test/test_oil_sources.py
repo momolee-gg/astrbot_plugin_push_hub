@@ -227,7 +227,7 @@ class OilSourceFetchTest(unittest.TestCase):
             ) as guarded,
             mock.patch("time.sleep"),
         ):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(len(rows), 24)
         self.assertEqual(guarded.call_count, 2)
         args, _kwargs = guarded.call_args
