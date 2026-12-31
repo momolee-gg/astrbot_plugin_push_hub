@@ -382,7 +382,7 @@ class OilPriceProvider:
             maximum=QUERY_DAILY_LIMIT_MAX,
             section="数据源",
             hint=(
-                "即时查询（/油价、/调价窗口）每天允许的最大调用次数（0-1000）；"
+                "即时查询（/油价、/调价窗口、/调价预测）每天允许的最大调用次数（0-1000）；"
                 "0 表示不限制；查询成功后才计入次数，失败不消耗"
             ),
         ),
@@ -1433,7 +1433,11 @@ class OilPriceProvider:
         # 调价公告是既成事实（不是预测），不受「启用调价预测」开关影响
         forecast_visible = (
             (bool(forecast_enable) or kind == "announce")
-            and (in_window or prediction_tier == "official")
+            and (
+                in_window
+                or prediction_tier == "official"
+                or bool(meta_dict.get("forecast_force"))
+            )
             and bool(prediction_dict)
         )
 
@@ -2273,6 +2277,183 @@ class OilPriceProvider:
             return CommandReply(text="", image_path=str(path))
         return CommandReply(text=text, image_path=str(path))
 
+    @staticmethod
+    def _fmt_signed_amount(value: float) -> str:
+        """带符号幅度：+N / -N / 0（去掉无意义的小数点）。"""
+        if value > 0:
+            return f"+{value:g}"
+        if value < 0:
+            return f"-{abs(value):g}"
+        return "0"
+
+    @classmethod
+    def _signed_per_ton(cls, prediction: Any, fuel: str) -> float | None:
+        """从 Prediction 取带符号每吨幅度：柴油单独字段，汽油由 direction + per_ton 推导。"""
+        if fuel == "diesel":
+            return cls._as_float(getattr(prediction, "diesel_per_ton", None))
+        direction = str(getattr(prediction, "direction", "") or "")
+        per_ton = cls._as_float(getattr(prediction, "per_ton", None))
+        if per_ton is not None:
+            if direction == "up":
+                return abs(per_ton)
+            if direction == "down":
+                return -abs(per_ton)
+            if direction == "flat":
+                return 0.0
+            return per_ton
+        sources = getattr(prediction, "sources", None)
+        if isinstance(sources, (list, tuple)):
+            for item in sources:
+                if isinstance(item, dict) and item.get("name") == "发改委":
+                    value = cls._as_float(item.get("per_ton"))
+                    if value is not None:
+                        return value
+        return None
+
+    @classmethod
+    def _forecast_unavailable_text(cls, prediction: Any, today: date) -> str:
+        """查不到可展示预测时的兜底话术（纯文字，不扣配额、不出图）。"""
+        tier = str(getattr(prediction, "tier", "") or "")
+        window_date = coerce_date(getattr(prediction, "window_date", None))
+        raw_notes = getattr(prediction, "notes", None)
+        if isinstance(raw_notes, (list, tuple)):
+            note_text = "；".join(str(item) for item in raw_notes)
+        else:
+            note_text = str(raw_notes or "")
+        if tier == "official":
+            parts: list[str] = []
+            if window_date is not None:
+                effective = window_date + timedelta(days=1)
+                parts.append(f"{effective.month:02d}-{effective.day:02d} 生效")
+            gas = cls._signed_per_ton(prediction, "gas")
+            diesel = cls._signed_per_ton(prediction, "diesel")
+            if gas is not None:
+                parts.append(f"汽油每吨{cls._fmt_signed_amount(gas)}元")
+            if diesel is not None:
+                parts.append(f"柴油每吨{cls._fmt_signed_amount(diesel)}元")
+            if parts:
+                return f"本期调价已由发改委公布（{'，'.join(parts)}），暂无新的调价预测"
+            return "本期调价已由发改委公布，暂无新的调价预测"
+        if window_date is None or "缺少调价窗口日" in note_text:
+            return "缺少调价窗口日，暂无调价预测"
+        in_window = bool(getattr(prediction, "in_window", False))
+        if tier == "countdown" and in_window:
+            return "暂未查到机构调价预测数据，请稍后再试，以发改委公告为准"
+        if tier == "countdown" and not in_window:
+            days = getattr(prediction, "days_to_window", None)
+            if days is None:
+                days = (window_date - today).days
+            days = int(days)
+            if days < 0:
+                # 窗口日已过但官方记录没取到：不能说「下次」「还有 N 天」
+                return (
+                    "暂未查到机构调价预测数据"
+                    f"，原定调价窗口 {window_date.month:02d}-{window_date.day:02d} 已过，"
+                    "请以发改委公告为准"
+                )
+            return (
+                "暂未查到机构调价预测数据"
+                f"，下次调价窗口：{window_date.month:02d}-{window_date.day:02d}"
+                f"（还有 {days} 天）"
+            )
+        return "暂无调价预测"
+
+    async def _cmd_forecast(
+        self, event: Any = None, args: str = "", cctx: Any = None
+    ) -> str | CommandReply:
+        """主动查询调价预测：强制联网取一次预测，不受 forecast_enable 开关与调价窗口期限制。"""
+        config, state, today = self._command_settings(cctx, event)
+        requested = self._province_arg(args)
+        if requested == "":
+            return "未找到该省份，请使用省级简称（如：江苏）"
+        query = self._resolve_query_params(cctx, requested)
+        province = requested or query["province"]
+        fuels = query["fuels"]
+        send_mode = query["send_mode"]
+        if self._quota_exhausted(config, state, event, today):
+            return "今日查询次数已用完"
+        # 强制查询：浅拷贝后置 True，不改写 provider 存下来的配置对象
+        forecast_config = dict(config)
+        forecast_config["forecast_enable"] = True
+        now = datetime.combine(today, datetime.now().time())
+        try:
+            prediction, province_prices = await run_forecast(
+                config=forecast_config,
+                province=province,
+                state=state,
+                provider_id=self.id,
+                now=now,
+                allow_network=True,
+                window_days=self._window_days(config),
+                ignore_window=True,
+            )
+        except Exception as exc:
+            self._last_error = str(exc)
+            return f"❌ 调价预测查询失败：{exc}"
+        tier = str(getattr(prediction, "tier", "") or "")
+        direction = getattr(prediction, "direction", None)
+        if tier not in ("range", "direction") or not direction:
+            return self._forecast_unavailable_text(prediction, today)
+        in_window = bool(getattr(prediction, "in_window", False))
+        if in_window:
+            self._remember_prediction(state, prediction)
+        self._consume_quota(config, state, event, today)
+        text = format_regular_text(
+            province=province,
+            today=today,
+            fuels=fuels,
+            province_prices=province_prices,
+            prediction=prediction,
+            show_forecast=True,
+            in_window=True,
+        )
+        if not in_window:
+            text += "\n（当前非调价窗口期，以上为机构预测，仅供参考，以发改委公告为准）"
+        if send_mode == SEND_MODE_TEXT:
+            return text
+        fuel_list = [str(fuel) for fuel in (fuels or []) if str(fuel)]
+        if not fuel_list:
+            fuel_map = getattr(province_prices, "fuels", None)
+            if isinstance(fuel_map, dict) and fuel_map:
+                fuel_list = [fuel for fuel in FUELS if fuel in fuel_map]
+            if not fuel_list:
+                fuel_list = ["92"]
+        if isinstance(prediction, dict):
+            prediction_meta = dict(prediction)
+        else:
+            to_dict = getattr(prediction, "to_dict", None)
+            prediction_meta = dict(to_dict()) if callable(to_dict) else {}
+        meta: dict[str, Any] = {
+            "form": self._form_for(send_mode),
+            "kind": "regular",
+            "province": province,
+            "date": today.isoformat(),
+            "fuels": fuel_list,
+            "send_mode": send_mode,
+            "forecast_enable": True,
+            "forced": False,
+            "in_window": in_window,
+            "forecast_force": True,
+            "prediction": prediction_meta,
+            "province_prices": (
+                self._province_prices_meta(province_prices)
+                if province_prices is not None
+                else {}
+            ),
+        }
+        try:
+            path = await self._render_command_poster(
+                meta, cctx=cctx, config=config, state=state
+            )
+        except Exception as exc:
+            logger.warning(f"[推送中心][oil_price] 调价预测海报渲染异常: {exc}")
+            path = None
+        if not path:
+            return text
+        if send_mode == SEND_MODE_IMAGE:
+            return CommandReply(text="", image_path=str(path))
+        return CommandReply(text=text, image_path=str(path))
+
     def commands(self) -> list[CommandSpec]:
         return [
             CommandSpec(
@@ -2285,6 +2466,12 @@ class OilPriceProvider:
                 command="调价窗口",
                 aliases=[],
                 handler=self._cmd_adjust_window,
+                requires_subscription=True,
+            ),
+            CommandSpec(
+                command="调价预测",
+                aliases=[],
+                handler=self._cmd_forecast,
                 requires_subscription=True,
             ),
         ]

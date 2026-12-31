@@ -516,6 +516,7 @@ def compute_prediction(
     forecast_enable: bool = True,
     fetch_notes: Sequence[str] | None = None,
     window_days: int = DEFAULT_WINDOW_DAYS,
+    ignore_window: bool = False,
 ) -> Prediction:
     window_span = _normalize_window_days(window_days)
     if now is None:
@@ -608,18 +609,22 @@ def compute_prediction(
     if quotes:
         source_entries = _source_entries(quotes)
         if not in_window:
-            return Prediction(
-                tier="countdown",
-                source="inst",
-                window_date=window_date,
-                workday_n=workday_n,
-                sources=source_entries,
-                notes=notes
-                + [
-                    f"非预测窗口期（调价窗口日及前 {window_span - 1} 天之外），不输出预测数值"
-                ],
-                in_window=in_window,
-                days_to_window=days_to_window,
+            if not ignore_window:
+                return Prediction(
+                    tier="countdown",
+                    source="inst",
+                    window_date=window_date,
+                    workday_n=workday_n,
+                    sources=source_entries,
+                    notes=notes
+                    + [
+                        f"非预测窗口期（调价窗口日及前 {window_span - 1} 天之外），不输出预测数值"
+                    ],
+                    in_window=in_window,
+                    days_to_window=days_to_window,
+                )
+            notes.append(
+                f"非预测窗口期（调价窗口日及前 {window_span - 1} 天之外），强制查询输出机构预测"
             )
         valid = [q for q in quotes if q.verified and q.per_ton is not None]
         if not valid:
@@ -630,7 +635,11 @@ def compute_prediction(
         if values:
             median = statistics.median(values)
             direction = _direction_from_pred(median)
-            notes.append("窗口期内按机构预测输出")
+            notes.append(
+                "窗口期内按机构预测输出"
+                if in_window
+                else "非窗口期强制查询，按机构预测输出"
+            )
             if direction == "flat":
                 notes.append(f"|中位| {abs(median):.1f} < {STRANDED_LINE}（搁浅）")
                 return Prediction(
@@ -782,6 +791,7 @@ async def run_forecast(
     allow_network: bool = True,
     window_days: int | None = None,
     fetch_share: Any = None,
+    ignore_window: bool = False,
 ) -> tuple[Prediction, ProvincePrices | None]:
     values = dict(config or {})
     requested_window_days = (
@@ -932,6 +942,7 @@ async def run_forecast(
         forecast_enable=forecast_enable,
         fetch_notes=notes,
         window_days=window_span,
+        ignore_window=ignore_window,
     )
     save_institution_state(state, provider_id, prediction)
     if province_prices is not None:
