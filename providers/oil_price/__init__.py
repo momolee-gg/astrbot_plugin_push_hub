@@ -1386,10 +1386,9 @@ class OilPriceProvider:
         return None
 
     def build_prompt(self, content: Content, ctx: Any = None) -> str | None:
-        """常规海报已改为 Pillow 确定性排版（AI 只生成按天缓存的背景插画）。
+        """常规海报由内置 HTML 模板渲染，不再通过提示词生成整张海报。
 
-        不再向公共生图提交整张海报提示词：返回 None，避免 Renderer 在
-        render_image 失败时回退到旧的自由 AI 海报生图链路。
+        返回 None：海报只走 provider.render_image（HTML 模板 + Chromium）。
         """
         return None
 

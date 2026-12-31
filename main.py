@@ -53,7 +53,7 @@ from .webapi import (
 from .webapi.common import CLOSED_ERROR_MESSAGE as CLOSED_ERROR_MESSAGE
 
 PLUGIN_NAME = "astrbot_plugin_push_hub"
-PLUGIN_VERSION = "1.2.1"
+PLUGIN_VERSION = "1.2.2"
 
 # 兼容 lark-oapi 1.7.5 的 WebSocket CARD 帧丢弃缺陷：启用卡片回调分发
 _install_lark_card_patch()
@@ -148,7 +148,7 @@ class PushHubPlugin(
         self.db.migrate()
         self.registry = build_default_registry(context)
         self.transports = build_default_transports(context)
-        self.renderer = Renderer(context, image_settings=self.prefs.image_settings())
+        self.renderer = Renderer(context)
         self.delivery = DeliveryService(
             self.transports, self.prefs, platform_check=self._platform_is_button_capable
         )
@@ -278,6 +278,24 @@ class PushHubPlugin(
             self._web_poster_engine_status,
             ["GET"],
             "poster_engine_status",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/poster-engine/node-path",
+            self._web_poster_engine_node_path_get,
+            ["GET"],
+            "poster_engine_node_path_get",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/poster-engine/node-path",
+            self._web_poster_engine_node_path_set,
+            ["POST"],
+            "poster_engine_node_path_set",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/poster-engine/mirrors",
+            self._web_poster_engine_mirrors,
+            ["GET"],
+            "poster_engine_mirrors",
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/poster-engine/install",

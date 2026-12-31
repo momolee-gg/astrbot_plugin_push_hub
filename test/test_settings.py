@@ -23,19 +23,11 @@ class HubSettingsTest(unittest.TestCase):
         self.assertEqual(payload["values"]["max_items_per_target"], 10)
         self.assertEqual(len(payload["values"]), len(HUB_FIELDS))
         for name in (
-            "image_enable",
-            "image_service",
-            "image_aspect_ratio",
-            "image_timeout",
+            "window_force_enable",
             "retention_days",
         ):
             self.assertIn(name, names)
-        self.assertTrue(payload["values"]["image_enable"])
-        self.assertIn("window_force_enable", names)
         self.assertTrue(payload["values"]["window_force_enable"])
-        self.assertEqual(payload["values"]["image_service"], "")
-        self.assertEqual(payload["values"]["image_aspect_ratio"], "3:4")
-        self.assertEqual(payload["values"]["image_timeout"], 120)
         self.assertEqual(payload["values"]["retention_days"], 90)
 
     def test_apply_hub_update_valid_persists(self):
@@ -105,35 +97,6 @@ class HubSettingsTest(unittest.TestCase):
         self.assertEqual(new_prefs.ui_mode, "buttons")
         self.assertEqual(new_prefs.max_items_per_target, 8)
         self.assertEqual(cfg["hub"]["ui_mode"], "buttons")
-
-    def test_apply_hub_update_image_fields(self):
-        cfg = Cfg()
-        new_prefs, errors, changed = settings.apply_hub_update(
-            cfg,
-            {
-                "image_enable": False,
-                "image_service": "svc",
-                "image_aspect_ratio": "9:16",
-                "image_timeout": 180,
-            },
-        )
-        self.assertEqual(errors, [])
-        self.assertEqual(
-            set(changed),
-            {"image_enable", "image_service", "image_aspect_ratio", "image_timeout"},
-        )
-        self.assertFalse(new_prefs.image_enable)
-        self.assertEqual(new_prefs.image_service, "svc")
-        self.assertEqual(new_prefs.image_aspect_ratio, "9:16")
-        self.assertEqual(new_prefs.image_timeout, 180)
-        self.assertEqual(new_prefs.image_settings()["timeout"], 180)
-
-        bad_prefs, bad_errors, bad_changed = settings.apply_hub_update(
-            cfg, {"image_timeout": 10, "image_enable": "no"}
-        )
-        self.assertIsNone(bad_prefs)
-        self.assertEqual(bad_changed, [])
-        self.assertEqual(len(bad_errors), 2)
 
     def test_apply_hub_update_retention_days(self):
         cfg = Cfg()

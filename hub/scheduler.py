@@ -100,9 +100,7 @@ class Scheduler:
         if renderer is not None:
             self.renderer = renderer
         else:
-            settings_getter = getattr(self.prefs, "image_settings", None)
-            image_settings = settings_getter() if callable(settings_getter) else None
-            self.renderer = Renderer(image_settings=image_settings)
+            self.renderer = Renderer()
         self.delivery = delivery
         self.cache = cache if cache is not None else ContentCache(db)
         self._stopped = False

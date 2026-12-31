@@ -27,20 +27,7 @@ class PrefsTest(unittest.TestCase):
         self.assertEqual(p.ui_mode, "auto")
         self.assertEqual(p.button_action_timeout, 120)
         self.assertEqual(p.button_platforms, ["telegram", "lark", "dingtalk"])
-        self.assertTrue(p.image_enable)
-        self.assertEqual(p.image_service, "")
-        self.assertEqual(p.image_aspect_ratio, "3:4")
-        self.assertEqual(p.image_timeout, 120)
         self.assertEqual(p.retention_days, 90)
-        self.assertEqual(
-            p.image_settings(),
-            {
-                "enable": True,
-                "service": "",
-                "aspect_ratio": "3:4",
-                "timeout": 120,
-            },
-        )
 
     def test_none_config_uses_defaults(self):
         self.assertEqual(Prefs(None).ui_mode, "auto")
@@ -63,10 +50,6 @@ class PrefsTest(unittest.TestCase):
                     "ui_mode": "Buttons",
                     "button_action_timeout": 90,
                     "button_platforms": ["Telegram", "Lark"],
-                    "image_enable": False,
-                    "image_service": " svc ",
-                    "image_aspect_ratio": " 4:3 ",
-                    "image_timeout": 300,
                     "retention_days": 30,
                 }
             }
@@ -85,10 +68,6 @@ class PrefsTest(unittest.TestCase):
         self.assertEqual(p.ui_mode, "buttons")
         self.assertEqual(p.button_action_timeout, 90)
         self.assertEqual(p.button_platforms, ["telegram", "lark"])
-        self.assertFalse(p.image_enable)
-        self.assertEqual(p.image_service, "svc")
-        self.assertEqual(p.image_aspect_ratio, "4:3")
-        self.assertEqual(p.image_timeout, 300)
         self.assertEqual(p.retention_days, 30)
 
     def test_legacy_admin_umos_ignored(self):
@@ -129,10 +108,6 @@ class PrefsTest(unittest.TestCase):
                     "ui_mode": "weird",
                     "button_action_timeout": 5,
                     "button_platforms": [],
-                    "image_enable": "yes",
-                    "image_service": 123,
-                    "image_aspect_ratio": "",
-                    "image_timeout": 10,
                     "retention_days": 3651,
                 }
             }
@@ -151,10 +126,6 @@ class PrefsTest(unittest.TestCase):
         self.assertEqual(p.ui_mode, "auto")
         self.assertEqual(p.button_action_timeout, 120)
         self.assertEqual(p.button_platforms, ["telegram", "lark", "dingtalk"])
-        self.assertTrue(p.image_enable)
-        self.assertEqual(p.image_service, "")
-        self.assertEqual(p.image_aspect_ratio, "3:4")
-        self.assertEqual(p.image_timeout, 120)
         self.assertEqual(p.retention_days, 90)
 
 

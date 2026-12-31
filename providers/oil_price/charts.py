@@ -5,8 +5,7 @@
 - _normalize_styles / _pick_style：海报风格列表归一化与轮换选择（生产主路，
   供 provider 选风格与 AI 背景提示词）。
 
-生图服务调用已上移到公共能力 hub.imagegen；本模块只提供图表与风格辅助。
-Pillow 在函数内延迟导入，缺省安全降级。
+本模块只提供图表与风格辅助；Pillow 在函数内延迟导入，缺省安全降级。
 """
 
 from __future__ import annotations

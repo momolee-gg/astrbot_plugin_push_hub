@@ -49,6 +49,11 @@ _LAUNCH_ARGS: tuple[str, ...] = (
     "--font-render-hinting=none",
 )
 
+# node 路径文件：安装器自动选中的 node_selected.txt 优先，其次兼容旧版用户手动保存的
+# node_path.txt（都在 data_dir / vendor 同级目录下）
+_NODE_SELECTED_FILE_NAME = "node_selected.txt"
+_NODE_SAVED_FILE_NAME = "node_path.txt"
+
 # 引擎就绪探测结果缓存：键包含解析到的路径与相关文件/目录 mtime，
 # 引擎文件变化（安装 / 卸载）后键自然变化；另外提供显式 invalidate_engine_cache()。
 _ENGINE_READY_LOCK = threading.Lock()
@@ -382,6 +387,40 @@ async def _close_session_now(session: _BrowserSession) -> None:
             pass
 
 
+def _apply_node_path(data_dir: str, vendor_dir: str) -> None:
+    """安装器选中的 / 用户保存的 node 路径：运行时渲染要沿用同一个 node。
+
+    优先读取安装器自动选中的 node_selected.txt，其次读取用户手动保存的
+    node_path.txt（兼容旧版安装器写过该文件的数据）；目录依次为 vendor 同级目录与
+    data_dir；环境变量已显式指定时不覆盖；文件里的路径不存在或不可执行时忽略
+    （退回下一个候选，最后退回 Playwright 自带 node）。
+    """
+    if str(os.environ.get("PLAYWRIGHT_NODEJS_PATH") or "").strip():
+        return
+    bases: list[str] = []
+    if vendor_dir:
+        bases.append(os.path.dirname(vendor_dir))
+    if data_dir:
+        bases.append(str(data_dir))
+    candidates: list[str] = []
+    for filename in (_NODE_SELECTED_FILE_NAME, _NODE_SAVED_FILE_NAME):
+        for base in bases:
+            path = os.path.join(base, filename)
+            if path not in candidates:
+                candidates.append(path)
+    for path in candidates:
+        try:
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as handle:
+                node = handle.read().strip()
+        except OSError:
+            continue
+        if node and os.path.isfile(node) and os.access(node, os.X_OK):
+            os.environ["PLAYWRIGHT_NODEJS_PATH"] = node
+            return
+
+
 async def _capture(
     html: str,
     out_path: str,
@@ -397,6 +436,7 @@ async def _capture(
         sys.path.insert(0, vendor_dir)
     if browsers_dir:
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = browsers_dir
+    _apply_node_path(data_dir, vendor_dir)
 
     # 延迟导入：未安装 Playwright 时由上层捕获 ImportError 并回退
     from playwright.async_api import async_playwright

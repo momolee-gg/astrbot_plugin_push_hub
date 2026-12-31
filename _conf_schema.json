@@ -107,30 +107,6 @@
         ],
         "hint": "配置页从已注册平台下拉勾选（不手填）；不在白名单的平台固定走文本模式"
       },
-      "image_enable": {
-        "description": "🖼️ 启用公共生图",
-        "type": "bool",
-        "default": true,
-        "hint": "关闭后所有内容源海报统一降级为文字推送"
-      },
-      "image_service": {
-        "description": "🎨 生图服务标识",
-        "type": "string",
-        "default": "",
-        "hint": "留空使用默认平台生图服务；可填 provider/service_id 或 service_id"
-      },
-      "image_aspect_ratio": {
-        "description": "📐 生图画幅比例",
-        "type": "string",
-        "default": "3:4",
-        "hint": "传给生图插件的比例，如 3:4 / 4:3 / 1:1 / 9:16"
-      },
-      "image_timeout": {
-        "description": "⏱️ 生图超时（秒）",
-        "type": "int",
-        "default": 120,
-        "hint": "单张图片生成的最长等待秒数（30-600）"
-      },
       "retention_days": {
         "description": "🗂️ 历史数据保留天数",
         "type": "int",
