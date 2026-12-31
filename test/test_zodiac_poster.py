@@ -12,7 +12,6 @@ from astrbot_plugin_push_hub.hub.poster import CustomStyleError, PosterKit
 from astrbot_plugin_push_hub.hub.poster import registry as poster_registry
 from astrbot_plugin_push_hub.providers.zodiac import (
     content,
-    params,
     poster,
     poster_html,
     poster_kit,
@@ -153,9 +152,7 @@ class ZodiacPosterSpecTest(_RegistryIsolation, unittest.TestCase):
         self.assertEqual(list(poster._PALETTES), [EXPECTED_KEY])
         self.assertEqual(poster._STYLE_NAMES, {EXPECTED_KEY: EXPECTED_NAMES[0]})
         self.assertEqual(tuple(poster_html._TEMPLATE_FILES), poster.POSTER_STYLE_KEYS)
-        self.assertEqual(
-            tuple(poster_html._TEMPLATE_FILES.values()), ("zodiac_gold.html",)
-        )
+        self.assertEqual(tuple(poster_html._TEMPLATE_FILES.values()), ("zodiac_gold.html",))
         self.assertEqual(tuple(poster_html.TEMPLATE_SIZES), poster.POSTER_STYLE_KEYS)
         self.assertEqual(spec.full_page_keys, poster.POSTER_STYLE_KEYS)
         builtin_names = kit.builtin_style_names()
@@ -180,7 +177,9 @@ class ZodiacPosterSpecTest(_RegistryIsolation, unittest.TestCase):
         self.assertEqual(dict(spec.template_sizes), {"zodiac_gold": (750, 750)})
         self.assertIn("zodiac_gold", spec.builtin_style_names)
         self.assertIn("十二生肖专属", spec.builtin_style_names)
-        self.assertEqual(spec.allowed_placeholders, poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS)
+        self.assertEqual(
+            spec.allowed_placeholders, poster_html.CUSTOM_TEMPLATE_PLACEHOLDERS
+        )
         self.assertTrue(os.path.isfile(spec.example_template_path))
         sample = spec.preview_sample_data()
         self.assertIsInstance(sample, dict)
@@ -357,7 +356,13 @@ class ZodiacPosterDataTest(unittest.TestCase):
         self.assertEqual(month["money_star"], 0)
         self.assertEqual(month["love_star"], 0)
         self.assertEqual(month["lucky"], [])
-        for field in ("lucky_color", "lucky_num", "lucky_direction", "lucky_jewelry", "lucky_noble"):
+        for field in (
+            "lucky_color",
+            "lucky_num",
+            "lucky_direction",
+            "lucky_jewelry",
+            "lucky_noble",
+        ):
             self.assertEqual(month[field], "")
         self.assertEqual(month["time"], "2026年12月")
         self.assertTrue(month["total_txt"])
@@ -391,9 +396,7 @@ class ZodiacPosterDataTest(unittest.TestCase):
         self.assertEqual(poster.scene_for_sections(["day"]), "daily")
         self.assertEqual(poster.scene_for_sections(["day", "tomorrow"]), "daily")
         self.assertEqual(poster.scene_for_sections(["day", "month"]), "monthstart")
-        self.assertEqual(
-            poster.scene_for_sections(["day", "tomorrow", "month"]), "query"
-        )
+        self.assertEqual(poster.scene_for_sections(["day", "tomorrow", "month"]), "query")
         self.assertFalse(hasattr(poster, "SCENE_MONDAY"))
         self.assertFalse(hasattr(poster, "SCENE_OVERLAP"))
 
@@ -443,8 +446,12 @@ class ZodiacPosterDataTest(unittest.TestCase):
         second = poster.poster_digest(data, EXPECTED_KEY, None, "2026-12-24", "tpl12345")
         self.assertEqual(first, second)
         self.assertEqual(len(first), 8)
-        changed_day = poster.poster_digest(data, EXPECTED_KEY, None, "2026-12-25", "tpl12345")
-        changed_tpl = poster.poster_digest(data, EXPECTED_KEY, None, "2026-12-24", "tpl99999")
+        changed_day = poster.poster_digest(
+            data, EXPECTED_KEY, None, "2026-12-25", "tpl12345"
+        )
+        changed_tpl = poster.poster_digest(
+            data, EXPECTED_KEY, None, "2026-12-24", "tpl99999"
+        )
         self.assertNotEqual(first, changed_day)
         self.assertNotEqual(first, changed_tpl)
         with tempfile.TemporaryDirectory() as tmp:
@@ -616,9 +623,7 @@ class ZodiacPosterHtmlTest(_RegistryIsolation, unittest.TestCase):
         self.assertNotIn("本月总结", month_part)
 
     def test_query_scene_renders_three_sections_in_order(self):
-        data = poster.sample_poster_data(
-            "2026-12-25", sections=ALL_SCENES_SECTIONS
-        )
+        data = poster.sample_poster_data("2026-12-25", sections=ALL_SCENES_SECTIONS)
         self.assertEqual(data["scene"], "query")
         html = poster_html.build_poster_html(
             data, style_name=EXPECTED_NAMES[0], date_str="2026-12-25"
@@ -627,19 +632,19 @@ class ZodiacPosterHtmlTest(_RegistryIsolation, unittest.TestCase):
         self.assertNotIn("{{", html)
         positions = [
             html.index(f'class="sec sec-{kind}"')
-            for kind in (schedule_rules.SECTION_DAY, schedule_rules.SECTION_TOMORROW, schedule_rules.SECTION_MONTH)
+            for kind in (
+                schedule_rules.SECTION_DAY,
+                schedule_rules.SECTION_TOMORROW,
+                schedule_rules.SECTION_MONTH,
+            )
         ]
         self.assertEqual(positions, sorted(positions))
 
     def test_all_twelve_animals_render_theme(self):
         for name, meta in poster.ANIMAL_META.items():
             code = meta["key"]
-            self.assertTrue(
-                os.path.isfile(poster_html.art_asset_path(code)), code
-            )
-            data = poster.sample_poster_data(
-                "2026-12-25", animal=name, sections=["day"]
-            )
+            self.assertTrue(os.path.isfile(poster_html.art_asset_path(code)), code)
+            data = poster.sample_poster_data("2026-12-25", animal=name, sections=["day"])
             html = poster_html.build_poster_html(
                 data, style_name=EXPECTED_NAMES[0], date_str="2026-12-25"
             )

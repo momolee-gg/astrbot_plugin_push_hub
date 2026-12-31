@@ -126,9 +126,7 @@ def _no_placeholders(testcase, html, label=""):
 
 class BoardTemplateFilesTest(unittest.TestCase):
     def test_only_oil_board_template_remains(self):
-        self.assertEqual(
-            dict(poster_html._TEMPLATE_FILES), {"oil_board": "oil_board.html"}
-        )
+        self.assertEqual(dict(poster_html._TEMPLATE_FILES), {"oil_board": "oil_board.html"})
         self.assertEqual(poster.POSTER_STYLE_KEYS, ("oil_board",))
         self.assertEqual(poster.DEFAULT_STYLE_KEY, "oil_board")
         # 内置模板尺寸：750 宽 × 自适应基准高 750
@@ -623,8 +621,8 @@ class BuildBoardHtmlTest(unittest.TestCase):
         # /调价窗口：省份 / 来源 / 免责行
         window_html = poster_html.build_poster_html(
             _board_data(
-                province='<江苏&"\'>',
-                source='<script>alert(1)</script>',
+                province="<江苏&\"'>",
+                source="<script>alert(1)</script>",
                 tail='<img src=x onerror="1">',
                 kind="window",
                 fuels=[],

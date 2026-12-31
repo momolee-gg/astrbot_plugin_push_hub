@@ -162,7 +162,8 @@ class HoroscopeProvider:
                 "主动查询 /星座 每天允许的最大调用次数（0-1000）；0 表示不限制；"
                 "查询成功后才计入次数，失败不消耗"
             ),
-        ),        ConfigField(
+        ),
+        ConfigField(
             name="gen_styles",
             label="海报风格",
             type="objects",
@@ -185,7 +186,8 @@ class HoroscopeProvider:
                 "random 随机且不与上一次重复 / rotate 轮换启用的风格 / "
                 "fixed 固定使用第一个启用的风格"
             ),
-        ),    ]
+        ),
+    ]
 
     def __init__(self, context: Any = None) -> None:
         self.context = context
@@ -636,9 +638,7 @@ class HoroscopeProvider:
                 f"data_dir={data_dir} style={style_name}"
             )
             if not engine_ready:
-                logger.warning(
-                    "[推送中心][horoscope] 海报渲染引擎不可用，本次不发海报"
-                )
+                logger.warning("[推送中心][horoscope] 海报渲染引擎不可用，本次不发海报")
                 return None
             try:
                 html_path = await poster_html.render_poster_html(
@@ -680,7 +680,6 @@ class HoroscopeProvider:
             except Exception as exc:
                 logger.warning(f"[推送中心][horoscope] 创建兜底海报目录失败: {exc}")
                 return ""
-
 
     async def render_image(self, content: Content, ctx: Any = None) -> str | None:
         """星座运势海报：HTML+Chromium 渲染，失败返回 None（按消息形态决定是否发送）。"""
@@ -913,9 +912,7 @@ class HoroscopeProvider:
         if not isinstance(poster_payload, dict) or not poster_payload:
             return text
         meta: dict[str, Any] = {
-            "form": (
-                "image_only" if send_mode == SEND_MODE_IMAGE else "text_then_image"
-            ),
+            "form": ("image_only" if send_mode == SEND_MODE_IMAGE else "text_then_image"),
             "star": star,
             "star_code": STAR_CODES.get(star, ""),
             "sections": list(schedule_rules.ALL_SECTIONS),

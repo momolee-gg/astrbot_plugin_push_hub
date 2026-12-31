@@ -27,9 +27,7 @@ FIXTURE_PATH = os.path.join(
 def _fixture_data(sx="shu", shenxiao="子鼠"):
     with open(FIXTURE_PATH, encoding="utf-8") as handle:
         raw = json.load(handle)
-    data = sources.parse_showapi_2219_1(
-        json.dumps(raw, ensure_ascii=False), sx=sx
-    )
+    data = sources.parse_showapi_2219_1(json.dumps(raw, ensure_ascii=False), sx=sx)
     data.sx = sx
     data.shenxiao = shenxiao
     return data
@@ -196,9 +194,7 @@ class ZodiacFixedFrequencyFlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_multi_animal_due_items_each_build_independent_message(self):
         provider = self.registry.get("zodiac")
-        subscription = self.service.ensure_subscription(
-            umo=PRIVATE_UMO, created_by="ou_1"
-        )
+        subscription = self.service.ensure_subscription(umo=PRIVATE_UMO, created_by="ou_1")
         params, params_key = normalize_params(
             provider, {"animal": ["猴", "鸡"], "send_mode": "both"}
         )
@@ -238,7 +234,9 @@ class ZodiacFixedFrequencyFlowTest(unittest.IsolatedAsyncioTestCase):
         provider._now = lambda: now
         state = FakeState()
         contents = []
-        with mock.patch.object(sources, "fetch_sx_async", new=mock.AsyncMock(side_effect=fake_fetch)):
+        with mock.patch.object(
+            sources, "fetch_sx_async", new=mock.AsyncMock(side_effect=fake_fetch)
+        ):
             for due in dues:
                 ctx = BuildContext(
                     params=dict(due.variant),

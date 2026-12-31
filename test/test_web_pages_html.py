@@ -809,7 +809,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertNotIn("（主机可达）", self.html)
         # 旧版单条进度条 / 长错误重复展示已替换为组件 / 浏览器两条独立进度
         self.assertNotIn("posterEngineProgressWrap", self.html)
-        self.assertNotIn("posterEngineStage\"", self.html)
+        self.assertNotIn('posterEngineStage"', self.html)
         # 配置页不再提供 Node 路径相关 UI（后端端点保留）
         for removed in (
             "posterEngineNodePath",
@@ -850,7 +850,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "function renderPosterEngine", "async function refreshPosterEngine"
         )
         self.assertIn("renderEngineStages(card, data)", render_fn)
-        self.assertNotIn("data.error || \"安装失败\"", render_fn)
+        self.assertNotIn('data.error || "安装失败"', render_fn)
         # 阶段行末尾重试按钮：仅 failed 且整体非 installing 时显示
         row_html = self._script_slice(
             "function engineStageRowHtml", "function engineStageChipClass"

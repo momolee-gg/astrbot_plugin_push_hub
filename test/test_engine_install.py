@@ -382,9 +382,7 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
             self.assertIn("Chromium 下载失败", status["stages"]["browser"]["error"])
             self.assertIn("已下载约 42%", status["stages"]["browser"]["error"])
             # 失败保留 vendor 与临时目录，便于重试续传 / 排查
-            self.assertTrue(
-                os.path.isdir(os.path.join(tmp, "vendor", "playwright"))
-            )
+            self.assertTrue(os.path.isdir(os.path.join(tmp, "vendor", "playwright")))
             self.assertTrue(
                 os.path.isdir(os.path.join(tmp, engine_install.INSTALL_TMP_NAME))
             )
@@ -392,9 +390,7 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
 
     def test_node_self_check_failure_marks_incomplete_and_keeps_vendor(self):
         with tempfile.TemporaryDirectory() as tmp:
-            node_path = os.path.join(
-                tmp, "vendor", "playwright", "driver", "node"
-            )
+            node_path = os.path.join(tmp, "vendor", "playwright", "driver", "node")
 
             def fake_wheels(root, vendor_dir, tmp_dir, mirror, cancel_event, log):
                 _make_vendor(root)
@@ -445,9 +441,7 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
 
             with (
                 mock.patch.object(engine_install, "_install_wheels") as wheels,
-                mock.patch.object(
-                    engine_install, "_check_playwright_node"
-                ) as node_check,
+                mock.patch.object(engine_install, "_check_playwright_node") as node_check,
                 mock.patch.object(
                     engine_install, "_install_chromium", side_effect=fake_chromium
                 ),
@@ -494,9 +488,7 @@ class EngineInstallOrchestrationTest(unittest.TestCase):
                 status = engine_install.engine_status(tmp)
             wheels.assert_called_once()
             chrom.assert_called_once()
-            self.assertNotIn(
-                "组件已就绪，跳过下载", "\n".join(status["log"])
-            )
+            self.assertNotIn("组件已就绪，跳过下载", "\n".join(status["log"]))
             self.assertIn("强制重做全部阶段", "\n".join(status["log"]))
             engine_install.uninstall_engine_files(tmp)
 
@@ -888,13 +880,9 @@ class WheelHelpersTest(unittest.TestCase):
             vendor = os.path.join(tmp, "vendor")
             tmp_dir = os.path.join(tmp, "tmp")
             os.makedirs(tmp_dir)
-            wheel = os.path.join(
-                tmp, "playwright-1.66.1-py3-none-manylinux1_x86_64.whl"
-            )
+            wheel = os.path.join(tmp, "playwright-1.66.1-py3-none-manylinux1_x86_64.whl")
             # 模拟此前失败遗留的无执行位 node：重跑安装重新解压覆盖后应恢复可执行
-            _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"old-node"
-            )
+            _write(os.path.join(vendor, "playwright", "driver", "node"), b"old-node")
             with zipfile.ZipFile(wheel, "w") as archive:
                 exec_info = zipfile.ZipInfo("playwright/driver/node")
                 exec_info.external_attr = (0o100755 & 0xFFFF) << 16
@@ -915,9 +903,7 @@ class WheelHelpersTest(unittest.TestCase):
             node_path = os.path.normpath(
                 os.path.join(vendor, "playwright", "driver", "node")
             )
-            plain_path = os.path.normpath(
-                os.path.join(vendor, "playwright", "__init__.py")
-            )
+            plain_path = os.path.normpath(os.path.join(vendor, "playwright", "__init__.py"))
             node_calls = [
                 mode
                 for path, mode in calls
@@ -961,9 +947,7 @@ class WheelHelpersTest(unittest.TestCase):
             tmp_dir = os.path.join(tmp, "tmp")
             os.makedirs(tmp_dir)
             node_path = os.path.normpath(
-                _write(
-                    os.path.join(vendor, "playwright", "driver", "node"), b"old-node"
-                )
+                _write(os.path.join(vendor, "playwright", "driver", "node"), b"old-node")
             )
             wheel = os.path.join(tmp, "pyee-13.0.0-py3-none-any.whl")
             self._make_wheel(wheel, {"pyee/__init__.py": b""})
@@ -986,9 +970,7 @@ class WheelHelpersTest(unittest.TestCase):
     def test_check_playwright_node_permission_error_has_clear_message(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            node = _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-            )
+            node = _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             logs = []
             with mock.patch.dict(os.environ, _ENV_CLEAR):
                 with (
@@ -997,21 +979,13 @@ class WheelHelpersTest(unittest.TestCase):
                         "run",
                         side_effect=PermissionError(13, "Permission denied", node),
                     ),
-                    mock.patch.object(
-                        engine_install.shutil, "which", return_value=None
-                    ),
+                    mock.patch.object(engine_install.shutil, "which", return_value=None),
                 ):
                     with self.assertRaises(RuntimeError) as ctx:
-                        engine_install._check_playwright_node(
-                            vendor, None, logs.append
-                        )
+                        engine_install._check_playwright_node(vendor, None, logs.append)
                 message = str(ctx.exception)
-                self.assertTrue(
-                    message.startswith("未找到可用的 Node 驱动："), message
-                )
-                self.assertIn(
-                    "Playwright 自带 node 无法执行（权限不足）", message
-                )
+                self.assertTrue(message.startswith("未找到可用的 Node 驱动："), message)
+                self.assertIn("Playwright 自带 node 无法执行（权限不足）", message)
                 self.assertIn("系统里也没有发现可用的 node", message)
                 self.assertIn(
                     "请检查系统库或提供可用的 node 后重试"
@@ -1031,17 +1005,11 @@ class WheelHelpersTest(unittest.TestCase):
                     stdout=f"OSError: [Errno 13] Permission denied: '{node}'",
                 )
                 with (
-                    mock.patch.object(
-                        engine_install.subprocess, "run", return_value=fake
-                    ),
-                    mock.patch.object(
-                        engine_install.shutil, "which", return_value=None
-                    ),
+                    mock.patch.object(engine_install.subprocess, "run", return_value=fake),
+                    mock.patch.object(engine_install.shutil, "which", return_value=None),
                 ):
                     with self.assertRaises(RuntimeError) as ctx:
-                        engine_install._check_playwright_node(
-                            vendor, None, logs.append
-                        )
+                        engine_install._check_playwright_node(vendor, None, logs.append)
                 self.assertIn(
                     "Playwright 自带 node 无法执行（权限不足）",
                     str(ctx.exception),
@@ -1050,32 +1018,22 @@ class WheelHelpersTest(unittest.TestCase):
 
                 ok = SimpleNamespace(returncode=0, stdout="v20.11.0\n")
                 with (
-                    mock.patch.object(
-                        engine_install.subprocess, "run", return_value=ok
-                    ),
-                    mock.patch.object(
-                        engine_install.shutil, "which", return_value=None
-                    ),
+                    mock.patch.object(engine_install.subprocess, "run", return_value=ok),
+                    mock.patch.object(engine_install.shutil, "which", return_value=None),
                 ):
-                    engine_install._check_playwright_node(
-                        vendor, None, logs.append
-                    )
+                    engine_install._check_playwright_node(vendor, None, logs.append)
             # 前两次抛错无日志，成功只记一句中性日志且不含路径 / 来源
             self.assertEqual(logs, ["Node 驱动自检通过"])
             self.assertNotIn(node, "\n".join(logs))
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 node,
             )
 
     def test_check_playwright_node_missing_shared_lib_reports_chinese_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            node = _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-            )
+            node = _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             logs = []
             fake = SimpleNamespace(
                 returncode=127,
@@ -1087,9 +1045,7 @@ class WheelHelpersTest(unittest.TestCase):
             )
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=fake
-                ),
+                mock.patch.object(engine_install.subprocess, "run", return_value=fake),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
                 mock.patch.object(engine_install.shutil, "which", return_value=None),
                 mock.patch.object(engine_install, "_run_streaming") as stream_mock,
@@ -1097,12 +1053,8 @@ class WheelHelpersTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     engine_install._check_playwright_node(vendor, None, logs.append)
             message = str(ctx.exception)
-            self.assertTrue(
-                message.startswith("未找到可用的 Node 驱动："), message
-            )
-            self.assertIn(
-                "Playwright 自带 node 缺少系统库 libatomic.so.1", message
-            )
+            self.assertTrue(message.startswith("未找到可用的 Node 驱动："), message)
+            self.assertIn("Playwright 自带 node 缺少系统库 libatomic.so.1", message)
             self.assertIn("系统里也没有发现可用的 node", message)
             self.assertIn("apt-get install -y libatomic1", message)
             self.assertIn("apk add libatomic1", message)
@@ -1124,9 +1076,7 @@ class WheelHelpersTest(unittest.TestCase):
             fake = SimpleNamespace(returncode=127, stdout="starter boom")
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=fake
-                ),
+                mock.patch.object(engine_install.subprocess, "run", return_value=fake),
                 mock.patch.object(
                     engine_install, "_ldd_missing", return_value=["libnss3.so"]
                 ),
@@ -1158,9 +1108,7 @@ class WheelHelpersTest(unittest.TestCase):
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             run_mock.assert_called_once()
-            self.assertEqual(
-                run_mock.call_args.args[0], [env_node, "--version"]
-            )
+            self.assertEqual(run_mock.call_args.args[0], [env_node, "--version"])
             which_mock.assert_not_called()
             self.assertEqual(logs, ["Node 驱动自检通过"])
             joined = "\n".join(logs)
@@ -1169,18 +1117,14 @@ class WheelHelpersTest(unittest.TestCase):
             self.assertNotIn("改用系统 node", joined)
             self.assertNotIn("来源", joined)
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 env_node,
             )
 
     def test_playwright_node_invalid_env_path_falls_back_to_bundled(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            node = _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-            )
+            node = _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             env_node = _write(os.path.join(tmp, "broken-node"), b"fake")
             logs = []
             env_failed = SimpleNamespace(returncode=1, stdout="env node boom")
@@ -1202,9 +1146,7 @@ class WheelHelpersTest(unittest.TestCase):
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             self.assertEqual(run_mock.call_count, 2)
-            self.assertEqual(
-                run_mock.call_args_list[1].args[0], [node, "--version"]
-            )
+            self.assertEqual(run_mock.call_args_list[1].args[0], [node, "--version"])
             self.assertEqual(logs, ["Node 驱动自检通过"])
             joined = "\n".join(logs)
             self.assertNotIn(env_node, joined)
@@ -1213,18 +1155,14 @@ class WheelHelpersTest(unittest.TestCase):
             self.assertNotIn("使用自带 node", joined)
             # 选定的自带 node 覆盖掉不可用的外部环境变量
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 node,
             )
 
     def test_playwright_node_missing_lib_falls_back_to_system_node_without_installing(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            node = _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-            )
+            node = _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             system_path = _write(os.path.join(tmp, "bin", "node"), b"fake")
             logs = []
             failed = SimpleNamespace(
@@ -1243,9 +1181,7 @@ class WheelHelpersTest(unittest.TestCase):
                     side_effect=[failed, system_ok],
                 ) as run_mock,
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=system_path
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=system_path),
                 mock.patch.object(engine_install, "_run_streaming") as stream_mock,
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
@@ -1265,9 +1201,7 @@ class WheelHelpersTest(unittest.TestCase):
             self.assertNotIn("apt-get", joined)
             self.assertNotIn("原因：", joined)
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 os.path.abspath(system_path),
             )
             self.assertTrue(os.path.isfile(node))
@@ -1291,9 +1225,7 @@ class WheelHelpersTest(unittest.TestCase):
                     side_effect=[failed, system_ok],
                 ),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=system_path
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=system_path),
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             self.assertEqual(logs, ["Node 驱动自检通过"])
@@ -1303,9 +1235,7 @@ class WheelHelpersTest(unittest.TestCase):
             self.assertNotIn("Segmentation fault", joined)
             self.assertNotIn("stack line 3", joined)
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 os.path.abspath(system_path),
             )
 
@@ -1334,18 +1264,14 @@ class WheelHelpersTest(unittest.TestCase):
                     side_effect=[failed, system_failed],
                 ),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=system_path
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=system_path),
                 mock.patch.object(engine_install, "_run_streaming") as stream_mock,
             ):
                 with self.assertRaises(RuntimeError) as ctx:
                     engine_install._check_playwright_node(vendor, None, logs.append)
             stream_mock.assert_not_called()
             message = str(ctx.exception)
-            self.assertTrue(
-                message.startswith("未找到可用的 Node 驱动："), message
-            )
+            self.assertTrue(message.startswith("未找到可用的 Node 驱动："), message)
             self.assertIn("Playwright 自带 node 缺少系统库 libgbm.so.1", message)
             self.assertIn("apt-get install -y libgbm1", message)
             self.assertIn("系统里也没有发现可用的 node", message)
@@ -1357,9 +1283,7 @@ class WheelHelpersTest(unittest.TestCase):
     def test_check_playwright_node_other_failure_reports_concise_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            node = _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-            )
+            node = _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             logs = []
             fake = SimpleNamespace(
                 returncode=1,
@@ -1367,18 +1291,14 @@ class WheelHelpersTest(unittest.TestCase):
             )
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=fake
-                ),
+                mock.patch.object(engine_install.subprocess, "run", return_value=fake),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
                 mock.patch.object(engine_install.shutil, "which", return_value=None),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
                     engine_install._check_playwright_node(vendor, None, logs.append)
             message = str(ctx.exception)
-            self.assertTrue(
-                message.startswith("未找到可用的 Node 驱动："), message
-            )
+            self.assertTrue(message.startswith("未找到可用的 Node 驱动："), message)
             self.assertIn("Playwright 自带 node 启动失败", message)
             self.assertIn("系统里也没有发现可用的 node", message)
             self.assertIn(
@@ -1398,9 +1318,7 @@ class WheelHelpersTest(unittest.TestCase):
             vendor = os.path.join(tmp, "vendor")
             browsers = os.path.join(tmp, "ms-playwright")
             _write(
-                os.path.join(
-                    browsers, "chromium-1230", "chrome-linux", "chrome"
-                ),
+                os.path.join(browsers, "chromium-1230", "chrome-linux", "chrome"),
                 b"fake-chrome",
             )
             tmp_dir = os.path.join(tmp, "tmp")
@@ -1420,14 +1338,16 @@ class WheelHelpersTest(unittest.TestCase):
             try:
                 with (
                     mock.patch.object(
-                        engine_install, "_chromium_candidates", return_value=[
+                        engine_install,
+                        "_chromium_candidates",
+                        return_value=[
                             {
                                 "key": "official",
                                 "label": "Playwright 官方源",
                                 "url": "https://cdn.playwright.dev",
                                 "host": "",
                             }
-                        ]
+                        ],
                     ),
                     mock.patch.object(
                         engine_install, "_run_streaming", side_effect=fake_stream
@@ -1791,12 +1711,8 @@ class DownloadSecurityTest(unittest.TestCase):
                 calls.append({"url": url, "headers": headers})
                 return RangeResp()
 
-            with mock.patch.object(
-                engine_install, "_open_download", side_effect=fake_open
-            ):
-                engine_install._download_file(
-                    url, dest, timeout=30, sha256=good_sha
-                )
+            with mock.patch.object(engine_install, "_open_download", side_effect=fake_open):
+                engine_install._download_file(url, dest, timeout=30, sha256=good_sha)
             self.assertEqual(calls[0]["headers"], {"Range": f"bytes={half}-"})
             with open(dest, "rb") as handle:
                 self.assertEqual(handle.read(), payload)
@@ -1814,9 +1730,7 @@ class DownloadSecurityTest(unittest.TestCase):
                 "_open_download",
                 return_value=self._fake_resp(payload),
             ):
-                engine_install._download_file(
-                    url, dest, timeout=30, sha256=good_sha
-                )
+                engine_install._download_file(url, dest, timeout=30, sha256=good_sha)
             with open(dest, "rb") as handle:
                 self.assertEqual(handle.read(), payload)
 
@@ -1841,9 +1755,7 @@ class DownloadSecurityTest(unittest.TestCase):
                 engine_install, "_open_download", return_value=SlowResp()
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    engine_install._download_file(
-                        url, dest, timeout=30, stall_timeout=5
-                    )
+                    engine_install._download_file(url, dest, timeout=30, stall_timeout=5)
             self.assertIn("停滞", str(ctx.exception))
             self.assertTrue(os.path.isfile(dest + ".part"))
             self.assertFalse(os.path.exists(dest))
@@ -1901,9 +1813,7 @@ class DownloadSecurityTest(unittest.TestCase):
         logs = []
         with tempfile.TemporaryDirectory() as tmp:
             dest = os.path.join(tmp, "pkg.whl")
-            with mock.patch.object(
-                engine_install, "_open_download", side_effect=fake_open
-            ):
+            with mock.patch.object(engine_install, "_open_download", side_effect=fake_open):
                 engine_install._download_file(
                     url,
                     dest,
@@ -1955,12 +1865,8 @@ class DownloadSecurityTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             dest = os.path.join(tmp, "pkg.whl")
-            with mock.patch.object(
-                engine_install, "_open_download", side_effect=fake_open
-            ):
-                engine_install._download_file(
-                    url, dest, timeout=30, sha256=good_sha
-                )
+            with mock.patch.object(engine_install, "_open_download", side_effect=fake_open):
+                engine_install._download_file(url, dest, timeout=30, sha256=good_sha)
             with open(dest, "rb") as handle:
                 self.assertEqual(handle.read(), payload)
         self.assertEqual(calls[0], {"Range": "bytes=0-0"})
@@ -2014,16 +1920,10 @@ class DownloadSecurityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dest = os.path.join(tmp, "pkg.whl")
             with (
-                mock.patch.object(
-                    engine_install, "_open_download", side_effect=fake_open
-                ),
-                mock.patch.object(
-                    engine_install, "WHEEL_RETRY_DELAYS", (0.01, 0.02)
-                ),
+                mock.patch.object(engine_install, "_open_download", side_effect=fake_open),
+                mock.patch.object(engine_install, "WHEEL_RETRY_DELAYS", (0.01, 0.02)),
             ):
-                engine_install._download_file(
-                    url, dest, timeout=30, sha256=good_sha
-                )
+                engine_install._download_file(url, dest, timeout=30, sha256=good_sha)
             with open(dest, "rb") as handle:
                 self.assertEqual(handle.read(), payload)
         self.assertEqual(len(counts), engine_install.WHEEL_SEGMENT_COUNT)
@@ -2053,9 +1953,7 @@ class DownloadSecurityTest(unittest.TestCase):
                 handle.write(payload[:half])
             with open(dest + ".part0", "wb") as handle:
                 handle.write(b"stale-segment")
-            with mock.patch.object(
-                engine_install, "_open_download", side_effect=fake_open
-            ):
+            with mock.patch.object(engine_install, "_open_download", side_effect=fake_open):
                 engine_install._download_file(
                     url,
                     dest,
@@ -2094,9 +1992,7 @@ class DownloadSecurityTest(unittest.TestCase):
         with mock.patch.object(
             engine_install, "_open_download", return_value=SpeedResp()
         ) as open_mock:
-            rate = engine_install._speedtest_url(
-                url, max_bytes=200 * 1024, seconds=3.0
-            )
+            rate = engine_install._speedtest_url(url, max_bytes=200 * 1024, seconds=3.0)
         self.assertGreater(rate, 0)
         self.assertLessEqual(read_bytes["n"], 200 * 1024)
         self.assertGreater(read_bytes["n"], 0)
@@ -2123,9 +2019,7 @@ class DownloadSecurityTest(unittest.TestCase):
 
         logs = []
         with (
-            mock.patch.object(
-                engine_install, "_resolve_wheel", side_effect=fake_resolve
-            ),
+            mock.patch.object(engine_install, "_resolve_wheel", side_effect=fake_resolve),
             mock.patch.object(
                 engine_install,
                 "_speedtest_url",
@@ -2135,25 +2029,19 @@ class DownloadSecurityTest(unittest.TestCase):
             ordered = engine_install._speedtest_order(
                 indexes, pkg="playwright", log=logs.append
             )
-        self.assertEqual(
-            [key for key, _url in ordered], ["tencent", "aliyun", "huawei"]
-        )
+        self.assertEqual([key for key, _url in ordered], ["tencent", "aliyun", "huawei"])
         self.assertEqual(speed_mock.call_count, 2)
         self.assertTrue(any("100 KB/s" in line for line in logs))
         self.assertTrue(any("选中 tencent" in line for line in logs))
 
         with (
-            mock.patch.object(
-                engine_install, "_resolve_wheel", side_effect=fake_resolve
-            ),
+            mock.patch.object(engine_install, "_resolve_wheel", side_effect=fake_resolve),
             mock.patch.object(
                 engine_install, "_speedtest_url", return_value=1024 * 1024
             ) as speed_mock,
         ):
             ordered = engine_install._speedtest_order(indexes, pkg="playwright")
-        self.assertEqual(
-            [key for key, _url in ordered], ["aliyun", "tencent", "huawei"]
-        )
+        self.assertEqual([key for key, _url in ordered], ["aliyun", "tencent", "huawei"])
         self.assertEqual(speed_mock.call_count, 1)
 
     def test_download_stage_text_includes_rate_and_eta(self):
@@ -2163,9 +2051,7 @@ class DownloadSecurityTest(unittest.TestCase):
             int(52.2 * 1024 * 1024),
             3.2 * 1024 * 1024,
         )
-        self.assertEqual(
-            text, "下载 playwright：12.4 / 52.2 MB · 3.2 MB/s · 约 12 秒"
-        )
+        self.assertEqual(text, "下载 playwright：12.4 / 52.2 MB · 3.2 MB/s · 约 12 秒")
         no_total = engine_install._download_stage_text("pyee", 1024 * 1024, 0, 0)
         self.assertEqual(no_total, "下载 pyee：已下载 1.0 MB")
         no_rate = engine_install._download_stage_text(
@@ -2203,28 +2089,16 @@ class DownloadSecurityTest(unittest.TestCase):
             ],
         }
         with mock.patch.object(engine_install, "probe_mirrors", return_value=probe):
-            auto_keys = [
-                key for key, _url in engine_install._index_candidates("auto")
-            ]
+            auto_keys = [key for key, _url in engine_install._index_candidates("auto")]
             chromium_auto = engine_install._chromium_candidates("auto")
+        self.assertEqual(auto_keys, ["tuna", "official", "tencent", "aliyun", "huawei"])
+        self.assertEqual([item["key"] for item in chromium_auto], ["official", "npmmirror"])
         self.assertEqual(
-            auto_keys, ["tuna", "official", "tencent", "aliyun", "huawei"]
-        )
-        self.assertEqual(
-            [item["key"] for item in chromium_auto], ["official", "npmmirror"]
-        )
-        self.assertEqual(
-            [
-                item["key"]
-                for item in engine_install._chromium_candidates("npmmirror")
-            ],
+            [item["key"] for item in engine_install._chromium_candidates("npmmirror")],
             ["npmmirror", "official"],
         )
         self.assertEqual(
-            [
-                item["key"]
-                for item in engine_install._chromium_candidates("official")
-            ],
+            [item["key"] for item in engine_install._chromium_candidates("official")],
             ["official", "npmmirror"],
         )
 
@@ -2297,9 +2171,7 @@ class DownloadSecurityTest(unittest.TestCase):
 
     def test_subprocess_env_keeps_whitelisted_external_host_only(self):
         valid_host = "https://cdn.npmmirror.com/binaries/playwright"
-        with mock.patch.dict(
-            os.environ, {"PLAYWRIGHT_DOWNLOAD_HOST": valid_host}
-        ):
+        with mock.patch.dict(os.environ, {"PLAYWRIGHT_DOWNLOAD_HOST": valid_host}):
             env = engine_install._subprocess_env("/v", "/b")
         self.assertEqual(env.get("PLAYWRIGHT_DOWNLOAD_HOST"), valid_host)
 
@@ -2310,20 +2182,14 @@ class DownloadSecurityTest(unittest.TestCase):
         ):
             env = engine_install._subprocess_env("/v", "/b", log=logs.append)
         self.assertNotIn("PLAYWRIGHT_DOWNLOAD_HOST", env)
-        self.assertTrue(
-            any("PLAYWRIGHT_DOWNLOAD_HOST" in line for line in logs)
-        )
+        self.assertTrue(any("PLAYWRIGHT_DOWNLOAD_HOST" in line for line in logs))
 
     def test_parse_chromium_percent(self):
         self.assertEqual(
-            engine_install._parse_chromium_percent(
-                "Downloading Chromium 42% of 145.4 MiB"
-            ),
+            engine_install._parse_chromium_percent("Downloading Chromium 42% of 145.4 MiB"),
             42,
         )
-        self.assertIsNone(
-            engine_install._parse_chromium_percent("Downloading browser")
-        )
+        self.assertIsNone(engine_install._parse_chromium_percent("Downloading browser"))
         self.assertIsNone(engine_install._parse_chromium_percent("150% of x"))
 
     def test_run_streaming_collects_lines_and_times_out(self):
@@ -2371,9 +2237,7 @@ class ChromiumInstallDiagnosticsTest(unittest.TestCase):
                 return 1, ["boom"]
 
             with (
-                mock.patch.dict(
-                    os.environ, {**_ENV_CLEAR, "DEBUG": "my:ns"}
-                ),
+                mock.patch.dict(os.environ, {**_ENV_CLEAR, "DEBUG": "my:ns"}),
                 mock.patch.object(
                     engine_install,
                     "_chromium_candidates",
@@ -2388,9 +2252,7 @@ class ChromiumInstallDiagnosticsTest(unittest.TestCase):
                         vendor, browsers, None, lambda _line: None
                     )
             env = captured[0]
-            self.assertEqual(
-                env.get("DEBUG"), "my:ns,pw:install*,pw:download*"
-            )
+            self.assertEqual(env.get("DEBUG"), "my:ns,pw:install*,pw:download*")
             # 现有下载源 / 超时逻辑保持不变
             self.assertEqual(
                 env.get("PLAYWRIGHT_DOWNLOAD_HOST"),
@@ -2420,9 +2282,7 @@ class ChromiumInstallDiagnosticsTest(unittest.TestCase):
                     engine_install._install_chromium(
                         vendor, browsers, None, lambda _line: None
                     )
-            self.assertEqual(
-                captured[1].get("DEBUG"), "pw:install*,pw:download*"
-            )
+            self.assertEqual(captured[1].get("DEBUG"), "pw:install*,pw:download*")
 
     def test_failure_lines_summary_dedups_truncates_and_uses_last_five(self):
         long_line = "Z" * 420
@@ -2440,9 +2300,7 @@ class ChromiumInstallDiagnosticsTest(unittest.TestCase):
             "keep-5",
         ]
         summary = engine_install._failure_lines_summary(lines)
-        self.assertEqual(
-            summary, "keep-1 | keep-2 | keep-3 | " + "Z" * 300 + " | keep-5"
-        )
+        self.assertEqual(summary, "keep-1 | keep-2 | keep-3 | " + "Z" * 300 + " | keep-5")
         self.assertNotIn("old-1", summary)
         self.assertNotIn("dup", summary)
         self.assertEqual(engine_install._failure_lines_summary([]), "")
@@ -2481,15 +2339,11 @@ class ChromiumInstallDiagnosticsTest(unittest.TestCase):
                 ),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    engine_install._install_chromium(
-                        vendor, browsers, None, logs.append
-                    )
+                    engine_install._install_chromium(vendor, browsers, None, logs.append)
             expected_summary = (
                 "at ChildProcess.<anonymous> (coreBundle.js:1:1) | "
                 "Error: Failed to download Testing 161.0.8219.4 | "
-                "at download (driver.js:1:1) | "
-                + "X" * 300
-                + " | bottom-1"
+                "at download (driver.js:1:1) | " + "X" * 300 + " | bottom-1"
             )
             message = str(ctx.exception)
             # 去重后保留最后 5 行非空输出，单行超过 300 字符截断
@@ -2533,9 +2387,7 @@ class ChromiumInstallDiagnosticsTest(unittest.TestCase):
                 ),
             ):
                 with self.assertRaises(RuntimeError) as ctx:
-                    engine_install._install_chromium(
-                        vendor, browsers, None, logs.append
-                    )
+                    engine_install._install_chromium(vendor, browsers, None, logs.append)
             message = str(ctx.exception)
             expected = (
                 "noise-1 | noise-2 | noise-3 | noise-4 | "
@@ -2594,9 +2446,7 @@ class ReplaceBundledNodeTest(unittest.TestCase):
     @staticmethod
     def _paths(tmp):
         vendor = os.path.join(tmp, "vendor")
-        target = _write(
-            os.path.join(vendor, "playwright", "driver", "node"), b"bundled"
-        )
+        target = _write(os.path.join(vendor, "playwright", "driver", "node"), b"bundled")
         external = _write(os.path.join(tmp, "bin", "node"), b"external")
         return vendor, target, external
 
@@ -2647,9 +2497,7 @@ class ReplaceBundledNodeTest(unittest.TestCase):
             "Downloading https://cdn.playwright.dev/builds/chromium.zip",
         )
         # 已出现在尾部摘要里的关键行不重复追加
-        self.assertEqual(
-            summary.count("Error: Download failure, code=1"), 1
-        )
+        self.assertEqual(summary.count("Error: Download failure, code=1"), 1)
 
     def test_posix_replaces_bundled_node_and_backs_up_original(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2667,9 +2515,7 @@ class ReplaceBundledNodeTest(unittest.TestCase):
     def test_posix_replacement_keeps_existing_backup(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor, target, external = self._paths(tmp)
-            backup = _write(
-                target + engine_install.NODE_BACKUP_SUFFIX, b"original-bundled"
-            )
+            backup = _write(target + engine_install.NODE_BACKUP_SUFFIX, b"original-bundled")
             with mock.patch.object(engine_install.os, "name", "posix"):
                 replaced = engine_install._replace_bundled_node(vendor, external)
             self.assertTrue(replaced)
@@ -2686,30 +2532,20 @@ class ReplaceBundledNodeTest(unittest.TestCase):
             self.assertFalse(replaced)
             with open(target, "rb") as handle:
                 self.assertEqual(handle.read(), b"bundled")
-            self.assertFalse(
-                os.path.exists(target + engine_install.NODE_BACKUP_SUFFIX)
-            )
+            self.assertFalse(os.path.exists(target + engine_install.NODE_BACKUP_SUFFIX))
 
     def test_samefile_skips_replacement(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor, target, external = self._paths(tmp)
             with mock.patch.object(engine_install.os, "name", "posix"):
-                self.assertFalse(
-                    engine_install._replace_bundled_node(vendor, target)
-                )
-            self.assertFalse(
-                os.path.exists(target + engine_install.NODE_BACKUP_SUFFIX)
-            )
+                self.assertFalse(engine_install._replace_bundled_node(vendor, target))
+            self.assertFalse(os.path.exists(target + engine_install.NODE_BACKUP_SUFFIX))
             # symlink / 硬链接指向同一文件时同样跳过
             with (
                 mock.patch.object(engine_install.os, "name", "posix"),
-                mock.patch.object(
-                    engine_install.os.path, "samefile", return_value=True
-                ),
+                mock.patch.object(engine_install.os.path, "samefile", return_value=True),
             ):
-                self.assertFalse(
-                    engine_install._replace_bundled_node(vendor, external)
-                )
+                self.assertFalse(engine_install._replace_bundled_node(vendor, external))
             with open(target, "rb") as handle:
                 self.assertEqual(handle.read(), b"bundled")
 
@@ -2718,9 +2554,7 @@ class ReplaceBundledNodeTest(unittest.TestCase):
             vendor = os.path.join(tmp, "vendor")
             external = _write(os.path.join(tmp, "bin", "node"), b"external")
             with mock.patch.object(engine_install.os, "name", "posix"):
-                self.assertFalse(
-                    engine_install._replace_bundled_node(vendor, external)
-                )
+                self.assertFalse(engine_install._replace_bundled_node(vendor, external))
 
     def test_replacement_error_is_swallowed_and_logged_as_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2734,9 +2568,7 @@ class ReplaceBundledNodeTest(unittest.TestCase):
                 ),
                 mock.patch.object(engine_install.logger, "warning") as warn_mock,
             ):
-                self.assertFalse(
-                    engine_install._replace_bundled_node(vendor, external)
-                )
+                self.assertFalse(engine_install._replace_bundled_node(vendor, external))
             warn_mock.assert_called_once()
             self.assertIn("替换自带 Node 驱动失败", str(warn_mock.call_args))
             with open(target, "rb") as handle:
@@ -2812,9 +2644,7 @@ class EngineUninstallTest(unittest.TestCase):
             residue_file = _write(
                 os.path.join(fake_temp, "playwright-download-single.zip"), b"q" * 1024
             )
-            other_temp = _write(
-                os.path.join(fake_temp, "other-file.txt"), b"other"
-            )
+            other_temp = _write(os.path.join(fake_temp, "other-file.txt"), b"other")
             other_temp_dir = os.path.join(fake_temp, "playwright-downloadXYZ")
             _write(os.path.join(other_temp_dir, "keep.txt"), b"keep")
 
@@ -2850,9 +2680,7 @@ class EngineUninstallTest(unittest.TestCase):
                 os.path.exists(os.path.join(tmp, engine_install.INSTALL_TMP_NAME))
             )
             self.assertFalse(
-                os.path.exists(
-                    os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
-                )
+                os.path.exists(os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME))
             )
             self.assertTrue(os.path.isfile(saved_file))
             self.assertTrue(os.path.isfile(keep_file))
@@ -2860,9 +2688,7 @@ class EngineUninstallTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(other_temp))
             self.assertTrue(os.path.isfile(os.path.join(other_temp_dir, "keep.txt")))
             self.assertGreater(result["freed_mb"], 0.0)
-            self.assertEqual(
-                [item["path"] for item in result["kept"]], [saved_file]
-            )
+            self.assertEqual([item["path"] for item in result["kept"]], [saved_file])
             self.assertTrue(result["kept"][0]["reason"])
             self.assertEqual(result["not_removed"], [])
 
@@ -2878,22 +2704,14 @@ class EngineUninstallTest(unittest.TestCase):
             _make_browser(tmp)
             # 向上查找（4 层）发现的引擎目录
             parent_vendor = os.path.join(base, "vendor")
-            _write(
-                os.path.join(parent_vendor, "playwright", "__init__.py"), b""
-            )
+            _write(os.path.join(parent_vendor, "playwright", "__init__.py"), b"")
             parent_browsers = os.path.join(base, "ms-playwright")
-            _write(
-                os.path.join(parent_browsers, "chromium-1", "chrome"), b"chrome"
-            )
+            _write(os.path.join(parent_browsers, "chromium-1", "chrome"), b"chrome")
             # 环境变量指定的引擎目录
             env_vendor = os.path.join(base, "env_vendor")
-            _write(
-                os.path.join(env_vendor, "playwright", "__init__.py"), b""
-            )
+            _write(os.path.join(env_vendor, "playwright", "__init__.py"), b"")
             env_browsers = os.path.join(base, "env_browsers")
-            _write(
-                os.path.join(env_browsers, "chromium-2", "chrome"), b"chrome"
-            )
+            _write(os.path.join(env_browsers, "chromium-2", "chrome"), b"chrome")
             db_file = _write(os.path.join(tmp, "hub.db"), b"business-db")
             env = {
                 **_ENV_CLEAR,
@@ -2925,12 +2743,8 @@ class EngineUninstallTest(unittest.TestCase):
                 set(reported),
                 {parent_vendor, parent_browsers, env_vendor, env_browsers},
             )
-            self.assertIn(
-                "PUSH_HUB_HTML_VENDOR", reported[env_vendor]
-            )
-            self.assertIn(
-                "PLAYWRIGHT_BROWSERS_PATH", reported[env_browsers]
-            )
+            self.assertIn("PUSH_HUB_HTML_VENDOR", reported[env_vendor])
+            self.assertIn("PLAYWRIGHT_BROWSERS_PATH", reported[env_browsers])
             for path in (parent_vendor, parent_browsers):
                 self.assertIn("未自动删除", reported[path])
 
@@ -3030,9 +2844,7 @@ class NodePathSettingTest(unittest.TestCase):
 
     def test_saved_node_path_roundtrip_and_clear(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stub = self._make_executable(
-                _write(os.path.join(tmp, "bin", "node"), b"fake")
-            )
+            stub = self._make_executable(_write(os.path.join(tmp, "bin", "node"), b"fake"))
             ok_fake = SimpleNamespace(returncode=0, stdout="v24.1.0\n")
             with mock.patch.object(
                 engine_install.subprocess, "run", return_value=ok_fake
@@ -3049,9 +2861,7 @@ class NodePathSettingTest(unittest.TestCase):
             with open(saved_file, encoding="utf-8") as handle:
                 self.assertEqual(handle.read().strip(), stub)
             self.assertEqual(engine_install.get_saved_node_path(tmp), stub)
-            with mock.patch.object(
-                engine_install.subprocess, "run", return_value=ok_fake
-            ):
+            with mock.patch.object(engine_install.subprocess, "run", return_value=ok_fake):
                 info = engine_install.get_saved_node_path_info(tmp)
             self.assertEqual(info, {"path": stub, "version": "v24.1.0"})
 
@@ -3075,13 +2885,9 @@ class NodePathSettingTest(unittest.TestCase):
     def test_set_saved_node_path_rejects_invalid_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             saved_file = os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME)
-            stub = self._make_executable(
-                _write(os.path.join(tmp, "bin", "node"), b"fake")
-            )
+            stub = self._make_executable(_write(os.path.join(tmp, "bin", "node"), b"fake"))
             # 相对路径
-            result = engine_install.set_saved_node_path(
-                tmp, os.path.join("bin", "node")
-            )
+            result = engine_install.set_saved_node_path(tmp, os.path.join("bin", "node"))
             self.assertFalse(result["ok"])
             self.assertIn("绝对路径", result["error"])
             # 不存在
@@ -3091,9 +2897,7 @@ class NodePathSettingTest(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertIn("不存在", result["error"])
             # 换行 / 控制字符
-            result = engine_install.set_saved_node_path(
-                tmp, "/usr/bin/node\n--version"
-            )
+            result = engine_install.set_saved_node_path(tmp, "/usr/bin/node\n--version")
             self.assertFalse(result["ok"])
             self.assertIn("控制字符", result["error"])
             # 超长
@@ -3107,9 +2911,7 @@ class NodePathSettingTest(unittest.TestCase):
             self.assertIn("不可执行", result["error"])
             # --version 退出码非 0
             failing = SimpleNamespace(returncode=1, stdout="boom\n")
-            with mock.patch.object(
-                engine_install.subprocess, "run", return_value=failing
-            ):
+            with mock.patch.object(engine_install.subprocess, "run", return_value=failing):
                 result = engine_install.set_saved_node_path(tmp, stub)
             self.assertFalse(result["ok"])
             self.assertIn("自检失败", result["error"])
@@ -3137,13 +2939,9 @@ class NodePathSettingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
             bundled = self._make_executable(
-                _write(
-                    os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-                )
+                _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             )
-            saved = self._make_executable(
-                _write(os.path.join(tmp, "bin", "node"), b"fake")
-            )
+            saved = self._make_executable(_write(os.path.join(tmp, "bin", "node"), b"fake"))
             _write(
                 os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME),
                 saved.encode("utf-8"),
@@ -3171,9 +2969,7 @@ class NodePathSettingTest(unittest.TestCase):
             self.assertNotIn("已保存的 node", joined)
             self.assertNotIn("来源", joined)
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 saved,
             )
             self.assertNotEqual(saved, bundled)
@@ -3182,13 +2978,9 @@ class NodePathSettingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
             bundled = self._make_executable(
-                _write(
-                    os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-                )
+                _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             )
-            saved = self._make_executable(
-                _write(os.path.join(tmp, "bin", "node"), b"fake")
-            )
+            saved = self._make_executable(_write(os.path.join(tmp, "bin", "node"), b"fake"))
             saved_file = os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME)
             _write(saved_file, saved.encode("utf-8"))
             logs = []
@@ -3208,12 +3000,8 @@ class NodePathSettingTest(unittest.TestCase):
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             self.assertEqual(run_mock.call_count, 2)
-            self.assertEqual(
-                run_mock.call_args_list[0].args[0], [saved, "--version"]
-            )
-            self.assertEqual(
-                run_mock.call_args_list[1].args[0], [bundled, "--version"]
-            )
+            self.assertEqual(run_mock.call_args_list[0].args[0], [saved, "--version"])
+            self.assertEqual(run_mock.call_args_list[1].args[0], [bundled, "--version"])
             self.assertEqual(logs, ["Node 驱动自检通过"])
             joined = "\n".join(logs)
             self.assertNotIn(saved, joined)
@@ -3222,9 +3010,7 @@ class NodePathSettingTest(unittest.TestCase):
             self.assertNotIn("不可用", joined)
             self.assertNotIn("saved boom", joined)
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 bundled,
             )
 
@@ -3232,9 +3018,7 @@ class NodePathSettingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
             bundled = self._make_executable(
-                _write(
-                    os.path.join(vendor, "playwright", "driver", "node"), b"fake"
-                )
+                _write(os.path.join(vendor, "playwright", "driver", "node"), b"fake")
             )
             missing = os.path.join(tmp, "gone", "node")
             _write(
@@ -3263,9 +3047,7 @@ class NodePathSettingTest(unittest.TestCase):
             self.assertNotIn("已保存的 node", joined)
             self.assertNotIn("不存在", joined)
             self.assertEqual(
-                engine_install._subprocess_env(vendor, "").get(
-                    "PLAYWRIGHT_NODEJS_PATH"
-                ),
+                engine_install._subprocess_env(vendor, "").get("PLAYWRIGHT_NODEJS_PATH"),
                 bundled,
             )
 
@@ -3273,9 +3055,7 @@ class NodePathSettingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=None
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=None),
                 mock.patch.object(engine_install.glob, "glob", return_value=[]),
             ):
                 status = engine_install.engine_status(tmp)
@@ -3289,9 +3069,7 @@ class NodePathSettingTest(unittest.TestCase):
                         "PLAYWRIGHT_NODEJS_PATH": "/opt/node/bin/node",
                     },
                 ),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=None
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=None),
                 mock.patch.object(engine_install.glob, "glob", return_value=[]),
             ):
                 status = engine_install.engine_status(tmp)
@@ -3300,23 +3078,17 @@ class NodePathSettingTest(unittest.TestCase):
                 {"path": "/opt/node/bin/node", "source": "env"},
             )
 
-            saved = self._make_executable(
-                _write(os.path.join(tmp, "bin", "node"), b"fake")
-            )
+            saved = self._make_executable(_write(os.path.join(tmp, "bin", "node"), b"fake"))
             saved_file = os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME)
             _write(saved_file, saved.encode("utf-8"))
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
                 mock.patch.object(engine_install.os, "access", return_value=True),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=None
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=None),
                 mock.patch.object(engine_install.glob, "glob", return_value=[]),
             ):
                 status = engine_install.engine_status(tmp)
-            self.assertEqual(
-                status["node"], {"path": saved, "source": "saved"}
-            )
+            self.assertEqual(status["node"], {"path": saved, "source": "saved"})
 
             os.remove(saved_file)
             bundled = _write(
@@ -3326,36 +3098,26 @@ class NodePathSettingTest(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
                 mock.patch.object(engine_install.os, "access", return_value=True),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=None
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=None),
                 mock.patch.object(engine_install.glob, "glob", return_value=[]),
             ):
                 status = engine_install.engine_status(tmp)
-            self.assertEqual(
-                status["node"], {"path": bundled, "source": "bundled"}
-            )
+            self.assertEqual(status["node"], {"path": bundled, "source": "bundled"})
 
             # 安装器自动选中的 node_selected.txt 优先于自带 node，来源标 discovered
             discovered = self._make_executable(
                 _write(os.path.join(tmp, "auto", "node"), b"fake")
             )
-            selected_file = os.path.join(
-                tmp, engine_install.NODE_SELECTED_FILE_NAME
-            )
+            selected_file = os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
             _write(selected_file, discovered.encode("utf-8"))
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
                 mock.patch.object(engine_install.os, "access", return_value=True),
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=None
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=None),
                 mock.patch.object(engine_install.glob, "glob", return_value=[]),
             ):
                 status = engine_install.engine_status(tmp)
-            self.assertEqual(
-                status["node"], {"path": discovered, "source": "discovered"}
-            )
+            self.assertEqual(status["node"], {"path": discovered, "source": "discovered"})
             os.remove(selected_file)
 
             os.remove(bundled)
@@ -3393,12 +3155,8 @@ class NodePathSettingTest(unittest.TestCase):
             missing = os.path.join(tmp, "missing", "node")
             matches = [first, directory, missing, which_node, second]
             with (
-                mock.patch.object(
-                    engine_install.shutil, "which", return_value=which_node
-                ),
-                mock.patch.object(
-                    engine_install.glob, "glob", return_value=matches
-                ),
+                mock.patch.object(engine_install.shutil, "which", return_value=which_node),
+                mock.patch.object(engine_install.glob, "glob", return_value=matches),
             ):
                 candidates = engine_install._discover_node_candidates()
             self.assertEqual(
@@ -3438,15 +3196,9 @@ class NodePathSettingTest(unittest.TestCase):
             unparsable = self._make_executable(
                 _write(os.path.join(tmp, "custom", "node"), b"fake")
             )
-            v18 = self._make_executable(
-                _write(os.path.join(tmp, "v18", "node"), b"fake")
-            )
-            v22 = self._make_executable(
-                _write(os.path.join(tmp, "v22", "node"), b"fake")
-            )
-            v24 = self._make_executable(
-                _write(os.path.join(tmp, "v24", "node"), b"fake")
-            )
+            v18 = self._make_executable(_write(os.path.join(tmp, "v18", "node"), b"fake"))
+            v22 = self._make_executable(_write(os.path.join(tmp, "v22", "node"), b"fake"))
+            v24 = self._make_executable(_write(os.path.join(tmp, "v24", "node"), b"fake"))
             results = {
                 os.path.abspath(broken): (
                     False,
@@ -3474,9 +3226,7 @@ class NodePathSettingTest(unittest.TestCase):
                     ),
                 ):
                     engine_install._check_playwright_node(vendor, None, logs.append)
-                selected_file = os.path.join(
-                    tmp, engine_install.NODE_SELECTED_FILE_NAME
-                )
+                selected_file = os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
                 self.assertTrue(os.path.isfile(selected_file))
                 with open(selected_file, encoding="utf-8") as handle:
                     self.assertEqual(handle.read().strip(), os.path.abspath(v24))
@@ -3510,9 +3260,7 @@ class NodePathSettingTest(unittest.TestCase):
             saved_file = os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME)
             _write(saved_file, saved_node.encode("utf-8"))
             engine_install._set_selected_node(vendor, selected_node)
-            selected_file = os.path.join(
-                tmp, engine_install.NODE_SELECTED_FILE_NAME
-            )
+            selected_file = os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
             self.assertTrue(os.path.isfile(selected_file))
             with open(selected_file, encoding="utf-8") as handle:
                 self.assertEqual(handle.read().strip(), selected_node)
@@ -3527,22 +3275,16 @@ class NodePathSettingTest(unittest.TestCase):
 
     def test_set_saved_node_path_writes_only_saved_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stub = self._make_executable(
-                _write(os.path.join(tmp, "bin", "node"), b"fake")
-            )
+            stub = self._make_executable(_write(os.path.join(tmp, "bin", "node"), b"fake"))
             ok_fake = SimpleNamespace(returncode=0, stdout="v24.1.0\n")
-            with mock.patch.object(
-                engine_install.subprocess, "run", return_value=ok_fake
-            ):
+            with mock.patch.object(engine_install.subprocess, "run", return_value=ok_fake):
                 result = engine_install.set_saved_node_path(tmp, stub)
             self.assertTrue(result["ok"])
             self.assertTrue(
                 os.path.isfile(os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME))
             )
             self.assertFalse(
-                os.path.exists(
-                    os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
-                )
+                os.path.exists(os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME))
             )
 
     def test_apply_node_path_prefers_selected_then_saved(self):
@@ -3555,50 +3297,38 @@ class NodePathSettingTest(unittest.TestCase):
             saved_node = self._make_executable(
                 _write(os.path.join(tmp, "saved", "node"), b"fake")
             )
-            selected_file = os.path.join(
-                tmp, engine_install.NODE_SELECTED_FILE_NAME
-            )
+            selected_file = os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
             saved_file = os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME)
             _write(selected_file, selected_node.encode("utf-8"))
             _write(saved_file, saved_node.encode("utf-8"))
             with mock.patch.dict(os.environ, _ENV_CLEAR):
                 htmlshot._apply_node_path(tmp, vendor)
-                self.assertEqual(
-                    os.environ.get("PLAYWRIGHT_NODEJS_PATH"), selected_node
-                )
+                self.assertEqual(os.environ.get("PLAYWRIGHT_NODEJS_PATH"), selected_node)
 
                 os.environ["PLAYWRIGHT_NODEJS_PATH"] = ""
                 _write(selected_file, b"/definitely/missing/node")
                 htmlshot._apply_node_path(tmp, vendor)
-                self.assertEqual(
-                    os.environ.get("PLAYWRIGHT_NODEJS_PATH"), saved_node
-                )
+                self.assertEqual(os.environ.get("PLAYWRIGHT_NODEJS_PATH"), saved_node)
 
                 os.environ["PLAYWRIGHT_NODEJS_PATH"] = ""
                 os.remove(selected_file)
                 os.remove(saved_file)
                 htmlshot._apply_node_path(tmp, vendor)
-                self.assertEqual(
-                    os.environ.get("PLAYWRIGHT_NODEJS_PATH"), ""
-                )
+                self.assertEqual(os.environ.get("PLAYWRIGHT_NODEJS_PATH"), "")
 
     def test_uninstall_removes_selected_and_keeps_saved_node_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             _make_vendor(tmp)
             _make_browser(tmp)
             saved_file = os.path.join(tmp, engine_install.NODE_PATH_FILE_NAME)
-            selected_file = os.path.join(
-                tmp, engine_install.NODE_SELECTED_FILE_NAME
-            )
+            selected_file = os.path.join(tmp, engine_install.NODE_SELECTED_FILE_NAME)
             _write(saved_file, b"/usr/bin/node")
             _write(selected_file, b"/vol1/@appcenter/nodejs_v24/bin/node")
             result = engine_install.uninstall_engine_files(tmp)
             self.assertTrue(result["ok"])
             self.assertFalse(os.path.exists(selected_file))
             self.assertTrue(os.path.isfile(saved_file))
-            self.assertIn(
-                saved_file, [item["path"] for item in result["kept"]]
-            )
+            self.assertIn(saved_file, [item["path"] for item in result["kept"]])
             with open(saved_file, encoding="utf-8") as handle:
                 self.assertEqual(handle.read().strip(), "/usr/bin/node")
 
@@ -3607,9 +3337,7 @@ class NodeReplaceIntegrationTest(unittest.TestCase):
     def test_check_playwright_node_replaces_bundled_when_env_node_selected(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"bundled"
-            )
+            _write(os.path.join(vendor, "playwright", "driver", "node"), b"bundled")
             env_node = _write(os.path.join(tmp, "custom-node"), b"fake")
             logs = []
             ok = SimpleNamespace(returncode=0, stdout="v22.1.0")
@@ -3618,12 +3346,8 @@ class NodeReplaceIntegrationTest(unittest.TestCase):
                     os.environ,
                     {**_ENV_CLEAR, "PLAYWRIGHT_NODEJS_PATH": env_node},
                 ),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=ok
-                ),
-                mock.patch.object(
-                    engine_install, "_replace_bundled_node"
-                ) as replace_mock,
+                mock.patch.object(engine_install.subprocess, "run", return_value=ok),
+                mock.patch.object(engine_install, "_replace_bundled_node") as replace_mock,
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             replace_mock.assert_called_once_with(vendor, env_node)
@@ -3632,9 +3356,7 @@ class NodeReplaceIntegrationTest(unittest.TestCase):
     def test_check_playwright_node_replaces_bundled_when_saved_node_selected(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"bundled"
-            )
+            _write(os.path.join(vendor, "playwright", "driver", "node"), b"bundled")
             saved = _write(os.path.join(tmp, "bin", "node"), b"fake")
             if os.name == "posix":
                 os.chmod(saved, 0o755)
@@ -3646,12 +3368,8 @@ class NodeReplaceIntegrationTest(unittest.TestCase):
             ok = SimpleNamespace(returncode=0, stdout="v24.1.0")
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=ok
-                ),
-                mock.patch.object(
-                    engine_install, "_replace_bundled_node"
-                ) as replace_mock,
+                mock.patch.object(engine_install.subprocess, "run", return_value=ok),
+                mock.patch.object(engine_install, "_replace_bundled_node") as replace_mock,
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             replace_mock.assert_called_once_with(vendor, saved)
@@ -3660,56 +3378,40 @@ class NodeReplaceIntegrationTest(unittest.TestCase):
     def test_check_playwright_node_replaces_bundled_when_discovered_node_selected(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"bundled"
-            )
+            _write(os.path.join(vendor, "playwright", "driver", "node"), b"bundled")
             system_path = _write(os.path.join(tmp, "bin", "node"), b"fake")
             logs = []
             failed = SimpleNamespace(returncode=1, stdout="bundled boom")
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=failed
-                ),
+                mock.patch.object(engine_install.subprocess, "run", return_value=failed),
                 mock.patch.object(engine_install, "_ldd_missing", return_value=[]),
                 mock.patch.object(
                     engine_install,
                     "_discover_usable_node",
                     return_value=(os.path.abspath(system_path), "v20.11.0", []),
                 ),
-                mock.patch.object(
-                    engine_install, "_replace_bundled_node"
-                ) as replace_mock,
+                mock.patch.object(engine_install, "_replace_bundled_node") as replace_mock,
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
-            replace_mock.assert_called_once_with(
-                vendor, os.path.abspath(system_path)
-            )
+            replace_mock.assert_called_once_with(vendor, os.path.abspath(system_path))
             self.assertEqual(logs, ["Node 驱动自检通过"])
 
     def test_check_playwright_node_does_not_replace_when_bundled_selected(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = os.path.join(tmp, "vendor")
-            node = _write(
-                os.path.join(vendor, "playwright", "driver", "node"), b"bundled"
-            )
+            node = _write(os.path.join(vendor, "playwright", "driver", "node"), b"bundled")
             logs = []
             ok = SimpleNamespace(returncode=0, stdout="v20.11.0")
             with (
                 mock.patch.dict(os.environ, _ENV_CLEAR),
-                mock.patch.object(
-                    engine_install.subprocess, "run", return_value=ok
-                ),
-                mock.patch.object(
-                    engine_install, "_replace_bundled_node"
-                ) as replace_mock,
+                mock.patch.object(engine_install.subprocess, "run", return_value=ok),
+                mock.patch.object(engine_install, "_replace_bundled_node") as replace_mock,
             ):
                 engine_install._check_playwright_node(vendor, None, logs.append)
             replace_mock.assert_not_called()
             self.assertEqual(logs, ["Node 驱动自检通过"])
-            self.assertEqual(
-                engine_install._get_selected_node(vendor), node
-            )
+            self.assertEqual(engine_install._get_selected_node(vendor), node)
             engine_install._clear_selected_node_memory(vendor)
 
 
@@ -3814,10 +3516,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["ok"])
         self.assertTrue(payload["started"])
         start_mock.assert_called_once_with(
-            self.plugin.data_dir,
-            mirror="aliyun",
-            chromium_mirror="auto",
-            force=False
+            self.plugin.data_dir, mirror="aliyun", chromium_mirror="auto", force=False
         )
 
     async def test_install_endpoint_accepts_chromium_mirror_and_rejects_invalid(self):
@@ -3831,10 +3530,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.plugin._web_poster_engine_install()
         self.assertEqual(resp.status_code, 200)
         start_mock.assert_called_once_with(
-            self.plugin.data_dir,
-            mirror="tencent",
-            chromium_mirror="official",
-            force=False
+            self.plugin.data_dir, mirror="tencent", chromium_mirror="official", force=False
         )
 
         web_api.request._json_payload = {"chromium_mirror": "evil"}
@@ -3853,10 +3549,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.plugin._web_poster_engine_install()
         self.assertEqual(resp.status_code, 200)
         start_mock.assert_called_once_with(
-            self.plugin.data_dir,
-            mirror="auto",
-            chromium_mirror="auto",
-            force=False
+            self.plugin.data_dir, mirror="auto", chromium_mirror="auto", force=False
         )
 
         web_api.request._json_payload = {"mirror": "http://evil.example/"}
@@ -3941,9 +3634,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
             "errors": [],
             "freed_mb": 1.2,
             "kept": [{"path": "/data/node_path.txt", "reason": "保留设置"}],
-            "not_removed": [
-                {"path": "/other/vendor", "reason": "不在插件数据目录内"}
-            ],
+            "not_removed": [{"path": "/other/vendor", "reason": "不在插件数据目录内"}],
         }
         with (
             mock.patch.object(engine_install, "is_installing", return_value=False),
@@ -4024,9 +3715,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
             self._json(resp),
             {"ok": True, "path": "/opt/node/bin/node", "version": "v24.1.0"},
         )
-        set_mock.assert_called_once_with(
-            self.plugin.data_dir, "  /opt/node/bin/node  "
-        )
+        set_mock.assert_called_once_with(self.plugin.data_dir, "  /opt/node/bin/node  ")
 
         web_api.request._json_payload = {"path": ""}
         with mock.patch.object(
@@ -4057,9 +3746,7 @@ class EngineWebApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("自检失败", payload["error"])
 
         web_api.request._json_payload = {"path": 123}
-        with mock.patch.object(
-            engine_install, "set_saved_node_path"
-        ) as set_mock:
+        with mock.patch.object(engine_install, "set_saved_node_path") as set_mock:
             resp = await self.plugin._web_poster_engine_node_path_set()
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(self._json(resp)["ok"])

@@ -553,9 +553,7 @@ def fetch_sx(
                 )
             raise
         if _is_cacheable_value(value):
-            _SHARE_CACHE.put(
-                cache_key, value, ttl_seconds=_success_ttl_seconds(moment)
-            )
+            _SHARE_CACHE.put(cache_key, value, ttl_seconds=_success_ttl_seconds(moment))
         return value
 
 

@@ -62,9 +62,7 @@ def patch_unhandled_events(dispatcher_cls: Any = None) -> bool:
                     if isinstance(payload, (bytes, bytearray))
                     else str(payload)
                 )
-                _logger.info(
-                    f"[推送中心][lark] 忽略未注册事件并返回成功: {text[:500]}"
-                )
+                _logger.info(f"[推送中心][lark] 忽略未注册事件并返回成功: {text[:500]}")
             except Exception:
                 pass
             return None
@@ -105,9 +103,9 @@ def patch_client_class(client_cls: Any, message_type_cls: Any = None) -> bool:
 def install() -> bool:
     """在当前运行环境中安装补丁；lark_oapi 不可用时返回 False。"""
     try:
+        from lark_oapi.event.dispatcher_handler import EventDispatcherHandler
         from lark_oapi.ws import client as ws_client
         from lark_oapi.ws.enum import MessageType
-        from lark_oapi.event.dispatcher_handler import EventDispatcherHandler
 
         ok = patch_client_class(getattr(ws_client, "Client", None), MessageType)
         try:
@@ -175,9 +173,7 @@ def _find_adapter_class(adapter_module: Any) -> Any:
     return None
 
 
-def patch_form_value_bridge(
-    adapter_cls: Any = None, adapter_module: Any = None
-) -> bool:
+def patch_form_value_bridge(adapter_cls: Any = None, adapter_module: Any = None) -> bool:
     """把飞书卡片表单 form_value 并入按钮回调 data（幂等）。
 
     AstrBot 的 ``LarkPlatformAdapter.convert_card_action`` 只读取

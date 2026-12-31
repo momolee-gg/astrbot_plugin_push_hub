@@ -658,9 +658,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["path"], "/usr/local/bin/node")
         self.assertEqual(payload["version"], "v24.1.0")
-        set_mock.assert_called_once_with(
-            self.plugin.data_dir, "/usr/local/bin/node"
-        )
+        set_mock.assert_called_once_with(self.plugin.data_dir, "/usr/local/bin/node")
 
         web_api.request._json_payload = {"path": "/tmp/bad"}
         with mock.patch.object(
@@ -703,9 +701,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         ) as handle:
             handle.write(selected_node)
         ok_fake = mock.Mock(returncode=0, stdout="v24.1.0\n")
-        with mock.patch.object(
-            engine_install.subprocess, "run", return_value=ok_fake
-        ):
+        with mock.patch.object(engine_install.subprocess, "run", return_value=ok_fake):
             resp = await self.plugin._web_poster_engine_node_path_get()
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(
@@ -723,9 +719,7 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.plugin._web_poster_engine_status()
         self.assertEqual(resp.status_code, 200)
         node = self._json(resp)["engine"]["node"]
-        self.assertEqual(
-            node, {"path": selected_node, "source": "discovered"}
-        )
+        self.assertEqual(node, {"path": selected_node, "source": "discovered"})
 
     async def test_poster_preview_api_returns_data_uri(self):
         import base64

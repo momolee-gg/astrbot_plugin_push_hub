@@ -79,9 +79,7 @@ CHROMIUM_MIRROR_CANDIDATES: tuple[dict[str, str], ...] = (
     },
 )
 PYPI_MIRROR_KEYS: tuple[str, ...] = tuple(c["key"] for c in PYPI_MIRROR_CANDIDATES)
-CHROMIUM_MIRROR_KEYS: tuple[str, ...] = tuple(
-    c["key"] for c in CHROMIUM_MIRROR_CANDIDATES
-)
+CHROMIUM_MIRROR_KEYS: tuple[str, ...] = tuple(c["key"] for c in CHROMIUM_MIRROR_CANDIDATES)
 
 ALIYUN_INDEX = PYPI_MIRROR_CANDIDATES[0]["url"]
 OFFICIAL_INDEX = PYPI_MIRROR_CANDIDATES[-1]["url"]
@@ -545,17 +543,11 @@ def _derived_stages(
 
 def _current_node_info(data_dir: str, vendor_dir: str) -> dict[str, str]:
     """只读推断当前渲染会优先使用的 node 路径与来源（不执行外部程序 / subprocess）。"""
-    env_node, env_error = _sanitize_node_path(
-        os.environ.get("PLAYWRIGHT_NODEJS_PATH")
-    )
+    env_node, env_error = _sanitize_node_path(os.environ.get("PLAYWRIGHT_NODEJS_PATH"))
     if env_node and not env_error:
         return {"path": env_node, "source": "env"}
     saved = get_saved_node_path(data_dir)
-    bundled = (
-        os.path.join(vendor_dir, "playwright", "driver", "node")
-        if vendor_dir
-        else ""
-    )
+    bundled = os.path.join(vendor_dir, "playwright", "driver", "node") if vendor_dir else ""
     selected = _read_node_file(_selected_node_file(vendor_dir))
     if selected and _is_executable_file(selected):
         if saved and saved == selected and _is_executable_file(saved):
@@ -944,9 +936,7 @@ def _open_download(
     request_headers = {"User-Agent": _USER_AGENT}
     if headers:
         request_headers.update(headers)
-    req = urllib.request.Request(
-        checked, headers=request_headers, method=method
-    )
+    req = urllib.request.Request(checked, headers=request_headers, method=method)
     return opener.open(req, timeout=timeout)
 
 
@@ -1055,8 +1045,7 @@ def _run_probe_all() -> dict[str, list[dict[str, Any]]]:
             pool.submit(_probe_pypi_candidate, item) for item in pypi_candidates
         ]
         chromium_futures = [
-            pool.submit(_probe_chromium_candidate, item)
-            for item in chromium_candidates
+            pool.submit(_probe_chromium_candidate, item) for item in chromium_candidates
         ]
         pypi = [future.result() for future in pypi_futures]
         chromium = [future.result() for future in chromium_futures]
@@ -1072,11 +1061,7 @@ def probe_mirrors(force: bool = False) -> dict[str, list[dict[str, Any]]]:
     with _MIRROR_PROBE_LOCK:
         now = time.monotonic()
         cached = _MIRROR_PROBE_CACHE
-        if (
-            not force
-            and cached
-            and (now - _MIRROR_PROBE_AT) < MIRROR_PROBE_CACHE_TTL
-        ):
+        if not force and cached and (now - _MIRROR_PROBE_AT) < MIRROR_PROBE_CACHE_TTL:
             return {
                 "pypi": [dict(item) for item in cached.get("pypi", [])],
                 "chromium": [dict(item) for item in cached.get("chromium", [])],
@@ -1207,9 +1192,7 @@ def _probe_range_total(checked_url: str, stall: float) -> int:
             if status != 206:
                 return 0
             headers = getattr(resp, "headers", None)
-            content_range = (
-                headers.get("Content-Range") if headers is not None else ""
-            )
+            content_range = headers.get("Content-Range") if headers is not None else ""
             start, total = _content_range_total(content_range or "")
             if start != 0 or total <= 0:
                 return 0
@@ -1255,16 +1238,10 @@ def _download_single(
         with resp:
             status = getattr(resp, "status", None)
             headers = getattr(resp, "headers", None)
-            content_range = (
-                headers.get("Content-Range") if headers is not None else None
-            )
-            raw_length = (
-                headers.get("Content-Length") if headers is not None else None
-            )
+            content_range = headers.get("Content-Range") if headers is not None else None
+            raw_length = headers.get("Content-Length") if headers is not None else None
             content_length = (
-                int(raw_length)
-                if raw_length and str(raw_length).isdigit()
-                else 0
+                int(raw_length) if raw_length and str(raw_length).isdigit() else 0
             )
             range_start, range_total = _content_range_total(content_range or "")
             resumed = status == 206 and existing > 0
@@ -1273,9 +1250,7 @@ def _download_single(
                     raise RuntimeError("续传响应范围与本地 .part 不一致")
                 mode = "ab"
                 size = existing
-                total = range_total or (
-                    content_length + existing if content_length else 0
-                )
+                total = range_total or (content_length + existing if content_length else 0)
             else:
                 # 服务器不支持 Range（返回 200）或首次下载：截断重写
                 mode = "wb"
@@ -1302,13 +1277,9 @@ def _download_single(
                     _check_cancel(cancel_event)
                     now = time.monotonic()
                     if now > total_deadline:
-                        raise RuntimeError(
-                            f"下载超时（总时长超过 {int(timeout)}s）"
-                        )
+                        raise RuntimeError(f"下载超时（总时长超过 {int(timeout)}s）")
                     if now - last_data_at > stall:
-                        raise RuntimeError(
-                            f"下载停滞（超过 {int(stall)}s 无新数据）"
-                        )
+                        raise RuntimeError(f"下载停滞（超过 {int(stall)}s 无新数据）")
                     try:
                         chunk = reader(64 * 1024)
                     except TimeoutError as exc:
@@ -1327,9 +1298,8 @@ def _download_single(
                     if on_progress is not None:
                         now2 = time.monotonic()
                         pct = (100.0 * size / total) if total else -1.0
-                        if (
-                            now2 - last_report_at >= 1.0
-                            or (total and (pct - last_report_pct) >= 5.0)
+                        if now2 - last_report_at >= 1.0 or (
+                            total and (pct - last_report_pct) >= 5.0
                         ):
                             try:
                                 on_progress(size, total)
@@ -1475,18 +1445,12 @@ def _download_segmented(
                 with resp:
                     status = getattr(resp, "status", None)
                     if status != 206:
-                        raise RuntimeError(
-                            f"分段请求未返回 206（HTTP {status or '未知'}）"
-                        )
+                        raise RuntimeError(f"分段请求未返回 206（HTTP {status or '未知'}）")
                     rheaders = getattr(resp, "headers", None)
                     content_range = (
-                        rheaders.get("Content-Range")
-                        if rheaders is not None
-                        else ""
+                        rheaders.get("Content-Range") if rheaders is not None else ""
                     )
-                    range_start, range_total = _content_range_total(
-                        content_range or ""
-                    )
+                    range_start, range_total = _content_range_total(content_range or "")
                     if range_start != start + existing:
                         raise RuntimeError("分段响应范围与请求不一致")
                     if range_total and range_total != total:
@@ -1509,9 +1473,7 @@ def _download_segmented(
                                     f"下载停滞（超过 {int(stall)}s 无新数据）"
                                 )
                             try:
-                                chunk = reader(
-                                    min(64 * 1024, expected - size)
-                                )
+                                chunk = reader(min(64 * 1024, expected - size))
                             except TimeoutError as exc:
                                 raise RuntimeError(
                                     f"下载停滞（超过 {int(stall)}s 无新数据）"
@@ -1530,9 +1492,7 @@ def _download_segmented(
                                 raise RuntimeError("wheel 文件过大")
                             _report()
                     if size < expected:
-                        raise RuntimeError(
-                            f"分段未下完（{size} / {expected} 字节）"
-                        )
+                        raise RuntimeError(f"分段未下完（{size} / {expected} 字节）")
                 with progress_lock:
                     progress_state["sizes"][index] = expected
                 return
@@ -1824,9 +1784,7 @@ def _mb_text(value: Any) -> str:
         return "0.0"
 
 
-def _sleep_cancelable(
-    seconds: float, cancel_event: threading.Event | None
-) -> None:
+def _sleep_cancelable(seconds: float, cancel_event: threading.Event | None) -> None:
     if seconds <= 0:
         return
     if cancel_event is not None:
@@ -1910,9 +1868,7 @@ def _speedtest_order(
             break
     if not results:
         return list(indexes)
-    best_rate, _best_order, best = max(
-        results, key=lambda item: (item[0], -item[1])
-    )
+    best_rate, _best_order, best = max(results, key=lambda item: (item[0], -item[1]))
     if best_rate <= 0:
         _log_note(log, "试速未获得有效吞吐，保留原源顺序")
         return list(indexes)
@@ -1928,10 +1884,7 @@ def _download_stage_text(
 ) -> str:
     """下载阶段文案：MB 进度 + 平均速率（MB/s）+ 预计剩余秒数。"""
     if total_bytes and total_bytes > 0:
-        text = (
-            f"下载 {pkg}：{_mb_text(downloaded)} / "
-            f"{_mb_text(total_bytes)} MB"
-        )
+        text = f"下载 {pkg}：{_mb_text(downloaded)} / {_mb_text(total_bytes)} MB"
     else:
         text = f"下载 {pkg}：已下载 {_mb_text(downloaded)} MB"
     if rate_bps and rate_bps > 0:
@@ -2008,9 +1961,7 @@ def _install_wheels(
                 rate_bps = gained / elapsed
                 fraction = 0.0
                 if total_bytes and total_bytes > 0:
-                    fraction = max(
-                        0.0, min(1.0, float(downloaded) / float(total_bytes))
-                    )
+                    fraction = max(0.0, min(1.0, float(downloaded) / float(total_bytes)))
                 progress = base + int(width * fraction)
                 stage_text = _download_stage_text(
                     pkg_name, downloaded, total_bytes, rate_bps
@@ -2033,9 +1984,7 @@ def _install_wheels(
 
             return _on_progress
 
-        on_progress = _make_progress(
-            pkg, range_start, span, stage_range_start, stage_span
-        )
+        on_progress = _make_progress(pkg, range_start, span, stage_range_start, stage_span)
         ok = False
         errors: list[str] = []
         for source_index, (label, base_url) in enumerate(indexes):
@@ -2226,9 +2175,7 @@ def _discover_usable_node(
     for order, candidate in enumerate(candidates):
         ok, reason, version = _verify_node_version(candidate)
         if ok:
-            usable.append(
-                (_node_version_tuple(version), order, candidate, version)
-            )
+            usable.append((_node_version_tuple(version), order, candidate, version))
             tried.append((candidate, f"可用：{version or '版本未知'}"))
         else:
             tried.append((candidate, reason))
@@ -2236,7 +2183,7 @@ def _discover_usable_node(
         return "", "", tried
 
     def _sort_key(
-        item: tuple[tuple[int, int, int] | None, int, str, str]
+        item: tuple[tuple[int, int, int] | None, int, str, str],
     ) -> tuple[int, int, int, int, int]:
         parsed, order, _path, _version = item
         if parsed is None:
@@ -2261,11 +2208,7 @@ def _sanitize_node_path(raw: Any) -> tuple[str, str]:
 
 
 def _node_version_text(output: Any) -> str:
-    lines = [
-        line.strip()
-        for line in str(output or "").splitlines()
-        if line.strip()
-    ]
+    lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
     if not lines:
         return ""
     return lines[-1][:120]
@@ -2518,8 +2461,7 @@ def _subprocess_env(
             # 仅忽略主机不在白名单内（或非 https）的外部值；白名单内的外部值予以尊重
             env.pop("PLAYWRIGHT_DOWNLOAD_HOST", None)
             message = (
-                "忽略外部 PLAYWRIGHT_DOWNLOAD_HOST（主机不在白名单内）："
-                f"{external_host}"
+                f"忽略外部 PLAYWRIGHT_DOWNLOAD_HOST（主机不在白名单内）：{external_host}"
             )
             logger.warning(f"[推送中心][engine] {message}")
             if log is not None:
@@ -2768,19 +2710,13 @@ def _node_missing_lib_error(libs: list[str]) -> RuntimeError:
 
 
 def _node_output_summary(output: Any) -> str:
-    lines = [
-        line.strip()
-        for line in str(output or "").splitlines()
-        if line.strip()
-    ]
+    lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
     if not lines:
         return ""
     return "\n".join(lines[-5:])[:800]
 
 
-def _probe_external_node(
-    path: str, vendor_dir: str
-) -> tuple[bool, str, str]:
+def _probe_external_node(path: str, vendor_dir: str) -> tuple[bool, str, str]:
     """运行 `<path> --version` 验证外部 node；返回 (是否可用, 失败原因, 版本输出)。"""
     target = str(path or "").strip()
     if not target:
@@ -2846,11 +2782,7 @@ def _check_playwright_node(
 
     # ② 用户手动保存的 node 路径（<data_dir>/node_path.txt，高级覆盖）
     saved_node = get_saved_node_path(data_dir)
-    if (
-        saved_node
-        and os.path.isfile(saved_node)
-        and os.access(saved_node, os.X_OK)
-    ):
+    if saved_node and os.path.isfile(saved_node) and os.access(saved_node, os.X_OK):
         ok, _reason, _output = _probe_external_node(saved_node, vendor_dir)
         if ok:
             _set_selected_node(vendor_dir, saved_node)
@@ -2882,9 +2814,7 @@ def _check_playwright_node(
                 env=_subprocess_env(vendor_dir, ""),
             )
         except subprocess.TimeoutExpired:
-            bundled_short = (
-                f"Playwright 自带 node 自检超时（>{NODE_CHECK_TIMEOUT}s）"
-            )
+            bundled_short = f"Playwright 自带 node 自检超时（>{NODE_CHECK_TIMEOUT}s）"
         except OSError as exc:
             if isinstance(exc, PermissionError) or _is_permission_failure(str(exc)):
                 bundled_short = "Playwright 自带 node 无法执行（权限不足）"
@@ -2901,9 +2831,8 @@ def _check_playwright_node(
             else:
                 missing_libs = _node_missing_libs(node_path, output)
                 if missing_libs:
-                    bundled_short = (
-                        "Playwright 自带 node 缺少系统库 "
-                        + "、".join(missing_libs)
+                    bundled_short = "Playwright 自带 node 缺少系统库 " + "、".join(
+                        missing_libs
                     )
                     advice = str(_node_missing_lib_error(missing_libs))
                 else:
@@ -2918,8 +2847,7 @@ def _check_playwright_node(
         return
 
     raise RuntimeError(
-        f"未找到可用的 Node 驱动：{bundled_short}，系统里也没有发现可用的 node。"
-        f"{advice}"
+        f"未找到可用的 Node 驱动：{bundled_short}，系统里也没有发现可用的 node。{advice}"
     )
 
 
@@ -2982,9 +2910,7 @@ def _install_chromium(
         env = dict(base_env)
         if host:
             env["PLAYWRIGHT_DOWNLOAD_HOST"] = host
-        env["PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT"] = str(
-            CHROMIUM_DOWNLOAD_TIMEOUT
-        )
+        env["PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT"] = str(CHROMIUM_DOWNLOAD_TIMEOUT)
         if root:
             _update_status(
                 root,
@@ -3041,8 +2967,7 @@ def _install_chromium(
             pct = progress_state["last"]
             pct_note = f"，已下载约 {pct}%" if pct >= 0 else ""
             last_error = (
-                f"Chromium 下载超时（>{CHROMIUM_INSTALL_TIMEOUT}s，"
-                f"{label}{pct_note}）"
+                f"Chromium 下载超时（>{CHROMIUM_INSTALL_TIMEOUT}s，{label}{pct_note}）"
             )
             log(last_error)
             continue
@@ -3581,9 +3506,7 @@ def _playwright_temp_residue_paths() -> list[str]:
         return []
     try:
         return sorted(
-            glob.glob(
-                os.path.join(glob.escape(temp_root), "playwright-download-*")
-            )
+            glob.glob(os.path.join(glob.escape(temp_root), "playwright-download-*"))
         )
     except Exception:
         return []

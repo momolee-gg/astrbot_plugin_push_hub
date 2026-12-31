@@ -60,9 +60,7 @@ def _fixture_payload():
 
 def _data(missing=()):
     raw = _fixture_payload()
-    data = sources.parse_showapi_2219_1(
-        json.dumps(raw, ensure_ascii=False), sx="shu"
-    )
+    data = sources.parse_showapi_2219_1(json.dumps(raw, ensure_ascii=False), sx="shu")
     for key in missing:
         setattr(data, key, None)
     return data
@@ -304,9 +302,7 @@ class ZodiacConfigTest(unittest.TestCase):
 class ZodiacExpandTest(unittest.TestCase):
     def test_expand_single_value_variants(self):
         provider = ZodiacProvider()
-        variants = provider.expand_subscribe_params(
-            {"animal": ["猴", "鸡"], "other": "x"}
-        )
+        variants = provider.expand_subscribe_params({"animal": ["猴", "鸡"], "other": "x"})
         self.assertEqual([item["animal"] for item in variants], ["猴", "鸡"])
         for item in variants:
             self.assertIsInstance(item["animal"], str)
@@ -316,7 +312,10 @@ class ZodiacExpandTest(unittest.TestCase):
             [DEFAULT_ANIMAL],
         )
         self.assertEqual(
-            [item["animal"] for item in provider.expand_subscribe_params({"animal": ["火星"]})],
+            [
+                item["animal"]
+                for item in provider.expand_subscribe_params({"animal": ["火星"]})
+            ],
             [DEFAULT_ANIMAL],
         )
 
@@ -384,9 +383,7 @@ class ZodiacBuildTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content_obj.meta["data_date"], "2026-12-28")
         self.assertEqual(content_obj.meta["send_mode"], "both")
         self.assertEqual(content_obj.meta["refresh_slot"], "2026-12-28T08:00")
-        self.assertEqual(
-            content_obj.meta["fetched_at"], "2026-12-28T09:15:00"
-        )
+        self.assertEqual(content_obj.meta["fetched_at"], "2026-12-28T09:15:00")
         poster_payload = content_obj.meta["poster"]
         self.assertEqual(poster_payload["animal"], "鼠")
         self.assertEqual(poster_payload["animal_key"], "shu")
@@ -889,7 +886,7 @@ class ZodiacCommandTest(unittest.IsolatedAsyncioTestCase):
     async def test_query_reuses_push_state_cache(self):
         handler = self.provider.commands()[0].handler
         state = FakeState()
-        with self._patch_fetch() as fetch:
+        with self._patch_fetch():
             await handler(None, "鼠", self._cctx(state=state))
         # 同一刷新周期内推送构建（或再次查询）命中状态缓存，不再取数
         build_ctx = BuildContext(
@@ -985,9 +982,7 @@ class ZodiacCommandTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(meta["send_mode"], "both")
             self.assertEqual(meta["form"], "text_then_image")
             self.assertEqual(meta["sections"], list(schedule_rules.ALL_SECTIONS))
-            self.assertEqual(
-                meta["poster"]["sections"], list(schedule_rules.ALL_SECTIONS)
-            )
+            self.assertEqual(meta["poster"]["sections"], list(schedule_rules.ALL_SECTIONS))
             self.assertEqual(kwargs["data_dir"], expected_dir)
             self.assertEqual(kwargs["config"]["app_key"], "own-key")
         finally:
@@ -1059,12 +1054,8 @@ class ZodiacCommandTest(unittest.IsolatedAsyncioTestCase):
         try:
             state = FakeState()
             with self._patch_fetch():
-                shu = await handler(
-                    None, "鼠", self._cctx(state=state, actor=actor, db=db)
-                )
-                hou = await handler(
-                    None, "猴", self._cctx(state=state, actor=actor, db=db)
-                )
+                shu = await handler(None, "鼠", self._cctx(state=state, actor=actor, db=db))
+                hou = await handler(None, "猴", self._cctx(state=state, actor=actor, db=db))
             # 鼠条目的 send_mode=text → 纯文字；猴条目 send_mode=image → 仅海报
             self.assertIsInstance(shu, str)
             self.assertIsInstance(hou, CommandReply)
@@ -1096,9 +1087,7 @@ class ZodiacCommandTest(unittest.IsolatedAsyncioTestCase):
                 self.provider, "_active_query_items", return_value=[{"params": params}]
             ):
                 with self._patch_fetch():
-                    reply = await handler(
-                        None, "猴", self._cctx(state=FakeState())
-                    )
+                    reply = await handler(None, "猴", self._cctx(state=FakeState()))
             self.assertIsInstance(reply, CommandReply)
             self.assertEqual(self.poster_mock.call_args.args[0]["send_mode"], "both")
 
@@ -1173,9 +1162,7 @@ class ZodiacDispatchAndHandlerTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_dispatcher_empty_text_with_image_returns_reply(self):
-        dispatcher = self._dispatcher(
-            CommandReply(text="   ", image_path=" /tmp/z.png ")
-        )
+        dispatcher = self._dispatcher(CommandReply(text="   ", image_path=" /tmp/z.png "))
         reply = await dispatcher.handle(self._event())
         self.assertIsInstance(reply, CommandReply)
         self.assertEqual(reply.text, "")
@@ -1220,8 +1207,7 @@ class ZodiacDispatchAndHandlerTest(unittest.IsolatedAsyncioTestCase):
 
         plugin = _Plugin(CommandReply(text="", image_path=png))
         results = [
-            item
-            async for item in plugin._impl_provider_command_dispatch(self._event())
+            item async for item in plugin._impl_provider_command_dispatch(self._event())
         ]
         self.assertEqual(len(results), 1)
         chain = results[0].chain
@@ -1244,12 +1230,9 @@ class ZodiacDispatchAndHandlerTest(unittest.IsolatedAsyncioTestCase):
             def _stop_event_safely(self, event):
                 pass
 
-        plugin = _Plugin(
-            CommandReply(text="", image_path="/definitely/not/exists.png")
-        )
+        plugin = _Plugin(CommandReply(text="", image_path="/definitely/not/exists.png"))
         results = [
-            item
-            async for item in plugin._impl_provider_command_dispatch(self._event())
+            item async for item in plugin._impl_provider_command_dispatch(self._event())
         ]
         self.assertEqual(len(results), 1)
         chain = results[0].chain

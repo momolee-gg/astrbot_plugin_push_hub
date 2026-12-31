@@ -50,7 +50,9 @@ class LarkCardFramePatchTest(unittest.TestCase):
     def test_patch_unhandled_events_acks_processor_not_found(self):
         class FakeDispatcher:
             def _do_without_validation(self, payload):
-                raise RuntimeError("processor not found, type: im.message.reaction.created_v1")
+                raise RuntimeError(
+                    "processor not found, type: im.message.reaction.created_v1"
+                )
 
         self.assertTrue(lark_patch.patch_unhandled_events(FakeDispatcher))
         self.assertTrue(lark_patch.patch_unhandled_events(FakeDispatcher))  # 幂等
