@@ -3,7 +3,7 @@
 - 风格解析：旧 10 套风格名 / key 一律回退 oil_board；
 - 海报数据：_build_poster_data 产出新模板字段（kind / fuels / prediction /
   countdown / forecast_text / advice / trend / source / tail）；
-- 渲染链路：只走 HTML 模板（不再有 Pillow 兜底、不再调生图模型）；
+- 渲染链路：只走 HTML 模板（不再有 Pillow 兜底）；
 - 消息形态：render_image 按 meta["form"] 与 meta["kind"] 放行。
 """
 
@@ -573,7 +573,7 @@ class OilPosterDataTest(unittest.TestCase):
 
 
 class OilPosterRenderTest(unittest.IsolatedAsyncioTestCase):
-    """_render_oil_poster / render_image：只走 HTML 模板，无 Pillow 兜底、无生图。"""
+    """_render_oil_poster / render_image：只走 HTML 模板，无 Pillow 兜底。"""
 
     def setUp(self):
         patcher = mock.patch.object(
@@ -584,19 +584,6 @@ class OilPosterRenderTest(unittest.IsolatedAsyncioTestCase):
         ready_patcher = mock.patch.object(htmlshot, "engine_ready", return_value=True)
         self.engine_ready = ready_patcher.start()
         self.addCleanup(ready_patcher.stop)
-        # 全链路都不应再触碰生图模型
-        imagegen_available = mock.patch(
-            "astrbot_plugin_push_hub.hub.imagegen.image_available",
-            side_effect=AssertionError("重构后不应再检查生图服务"),
-        )
-        self.imagegen_available = imagegen_available.start()
-        self.addCleanup(imagegen_available.stop)
-        imagegen_generate = mock.patch(
-            "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-            new=mock.AsyncMock(side_effect=AssertionError("重构后不应再调用生图")),
-        )
-        self.imagegen_generate = imagegen_generate.start()
-        self.addCleanup(imagegen_generate.stop)
 
     @staticmethod
     def _provider_dir(tmp):
@@ -637,8 +624,6 @@ class OilPosterRenderTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["date_str"], "2026-12-22")
             self.assertEqual(kwargs["data_dir"], provider_dir)
             self.assertEqual(data["history"], [])
-            self.imagegen_available.assert_not_called()
-            self.imagegen_generate.assert_not_awaited()
 
     async def test_render_oil_poster_always_uses_single_builtin_style(self):
         provider = OilPriceProvider(context=SimpleNamespace())

@@ -164,40 +164,6 @@ HUB_FIELDS: list[dict[str, Any]] = [
         "hint": "达到上限自动退出流程并提示重新开始",
     },
     {
-        "name": "image_enable",
-        "label": "启用公共生图",
-        "type": "bool",
-        "section": "生图",
-        "default": True,
-        "hint": "关闭后所有内容源海报统一降级为文字推送",
-    },
-    {
-        "name": "image_service",
-        "label": "生图服务标识",
-        "type": "string",
-        "section": "生图",
-        "default": "",
-        "hint": "留空使用默认平台生图服务；可填 provider/service_id 或 service_id",
-    },
-    {
-        "name": "image_aspect_ratio",
-        "label": "生图画幅比例",
-        "type": "string",
-        "section": "生图",
-        "default": "3:4",
-        "hint": "传给生图插件的比例，如 3:4 / 4:3 / 1:1 / 9:16",
-    },
-    {
-        "name": "image_timeout",
-        "label": "生图超时（秒）",
-        "type": "int",
-        "section": "生图",
-        "default": 120,
-        "minimum": 30,
-        "maximum": 600,
-        "hint": "单张图片生成的最长等待秒数（30-600）",
-    },
-    {
         "name": "retention_days",
         "label": "历史数据保留天数",
         "type": "int",
@@ -354,16 +320,6 @@ def _read_bool(hub: dict, key: str, default: bool) -> bool:
     return default
 
 
-def _read_text(hub: dict, key: str, default: str) -> str:
-    raw = hub.get(key, default)
-    if isinstance(raw, str):
-        value = raw.strip()
-        if value or default == "":
-            return value
-    _warn(key, raw, default)
-    return default
-
-
 def _read_choice(hub: dict, key: str, default: str, choices: tuple[str, ...]) -> str:
     raw = hub.get(key, default)
     if isinstance(raw, str):
@@ -406,10 +362,6 @@ class Prefs:
     button_platforms: list[str] = field(
         default_factory=lambda: list(DEFAULT_BUTTON_PLATFORMS)
     )
-    image_enable: bool = True
-    image_service: str = ""
-    image_aspect_ratio: str = "3:4"
-    image_timeout: int = 120
     retention_days: int = 90
 
     def __init__(self, config: Any = None) -> None:
@@ -459,25 +411,12 @@ class Prefs:
             lower=True,
             require_non_empty=True,
         )
-        self.image_enable = _read_bool(hub, "image_enable", True)
-        self.image_service = _read_text(hub, "image_service", "")
-        self.image_aspect_ratio = _read_text(hub, "image_aspect_ratio", "3:4")
-        self.image_timeout = _read_int(hub, "image_timeout", 120, minimum=30, maximum=600)
         self.retention_days = _read_int(hub, "retention_days", 90, minimum=0, maximum=3650)
         self._config = config
 
     def hub_values(self) -> dict[str, Any]:
         """当前 hub.* 配置（与 HUB_FIELDS 名称一致）。"""
         return {name: getattr(self, name) for name in HUB_FIELD_NAMES}
-
-    def image_settings(self) -> dict[str, Any]:
-        """公共生图设置（Renderer 构造 / 热更新用）。"""
-        return {
-            "enable": bool(self.image_enable),
-            "service": self.image_service,
-            "aspect_ratio": self.image_aspect_ratio,
-            "timeout": self.image_timeout,
-        }
 
     def is_quiet(self, current_time: time | datetime | str) -> bool:
         """当前时间是否落在 quiet_hours 静默区间内。"""

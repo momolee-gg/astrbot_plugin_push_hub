@@ -727,12 +727,13 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "安装中",
             "不完整",
             "失败",
+            "Playwright 组件已装好，Chromium 浏览器未完成",
+            "重试只补缺失阶段",
             "posterEngineCard",
             "posterEngineInstallBtn",
             "posterEngineRemoveBtn",
             "posterEngineStatus",
             "posterEngineLog",
-            "posterEngineProgressWrap",
             'data-action="engine_install"',
             'data-action="engine_remove"',
             "posterEngineCardHtml",
@@ -742,8 +743,54 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "stopEnginePolling",
             "bindPosterEngine",
             "poster-engine/status",
+            "poster-engine/mirrors",
             "poster-engine/install",
             "poster-engine/remove",
+            "posterEnginePypiMirror",
+            "posterEngineChromiumMirror",
+            "posterEngineProbeBtn",
+            "posterEngineMirrorResults",
+            "posterEngineStages",
+            "engine-stage-row",
+            "engine-stage-head",
+            "engine-stage-name",
+            "engine-stage-pct",
+            "engine-stage-text",
+            "engine-stage-foot",
+            "engine-stage-retry",
+            "data-engine-stage",
+            "data-stage-chip",
+            "data-stage-bar",
+            "data-stage-fill",
+            "data-stage-pct",
+            "data-stage-text",
+            "data-stage-retry",
+            "ENGINE_STAGE_DEFS",
+            "ENGINE_STAGE_STATE_LABELS",
+            "engineStageRowHtml",
+            "engineStagesPayload",
+            "renderEngineStages",
+            "等待中",
+            "进行中",
+            "已跳过",
+            "已完成",
+            "组件",
+            "浏览器",
+            "force: force",
+            "push_hub_engine_mirrors",
+            "chromium_mirror",
+            "engine-mirror-row",
+            "engine-mirror-section",
+            "engine-mirror-summary",
+            "engine-mirror-chips",
+            "engine-mirror-chip",
+            "data-cs-mode",
+            "engineMirrorShortLabel",
+            "engineMirrorReason",
+            "renderEngineMirrorResults",
+            "延迟检测",
+            "检测镜像延迟",
+            "延迟结果仅供参考",
             "engineLinesText",
             "armConfirm",
             "setTimeout",
@@ -757,6 +804,27 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertNotIn("Pillow", self.html)
         self.assertNotIn("海报渲染引擎（Chromium）", self.html)
         self.assertNotIn("内置 5 套 Pillow", self.html)
+        # 旧版探测结果（长 URL 列表 + 红字噪声 + 重复 stage）已移除
+        self.assertNotIn("mm-url", self.html)
+        self.assertNotIn("当前步骤：", self.script)
+        self.assertNotIn("（主机可达）", self.html)
+        # 旧版单条进度条 / 长错误重复展示已替换为组件 / 浏览器两条独立进度
+        self.assertNotIn("posterEngineProgressWrap", self.html)
+        self.assertNotIn("posterEngineStage\"", self.html)
+        # 配置页不再提供 Node 路径相关 UI（后端端点保留）
+        for removed in (
+            "posterEngineNodePath",
+            "posterEngineNodePathBtn",
+            "posterEngineNodePathHint",
+            "Node 路径（可选）",
+            "loadPosterNodePath",
+            "engine_node_path",
+            "engine-node-",
+            "poster-engine/node-path",
+        ):
+            self.assertNotIn(removed, self.html, f"已移除的 Node 路径 UI 仍存在：{removed}")
+        # 性能约束：引擎区域不引入毛玻璃模糊
+        self.assertNotIn("backdrop-filter", self.html)
         # 引擎卡片位于「保存平台设置」之前，且绑定发生在卡片渲染进 DOM 之后
         engine_pos = self.script.index("html += posterEngineCardHtml();")
         save_pos = self.script.index('id="settingsSave"')
@@ -770,6 +838,88 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         )
         self.assertIn("refreshPosterEngine", bind)
         self.assertNotIn("bridge.apiPost", bind.split('"click"')[0])
+        self.assertIn('dataset.engineState === "installed"', bind)
+        self.assertIn("force: force", bind)
+        # Node 路径入口已从配置页移除（后端 GET/POST 端点保留为隐藏高级入口）
+        self.assertNotIn("poster-engine/node-path", bind)
+        self.assertNotIn("loadPosterNodePath", self.script)
+        card_html = self._script_slice(
+            "function posterEngineCardHtml", "function stopEnginePolling"
+        )
+        self.assertIn("ENGINE_STAGE_DEFS.map(engineStageRowHtml)", card_html)
+        render_fn = self._script_slice(
+            "function renderPosterEngine", "async function refreshPosterEngine"
+        )
+        self.assertIn("renderEngineStages(card, data)", render_fn)
+        self.assertNotIn("data.error || \"安装失败\"", render_fn)
+        # 阶段行末尾重试按钮：仅 failed 且整体非 installing 时显示
+        row_html = self._script_slice(
+            "function engineStageRowHtml", "function engineStageChipClass"
+        )
+        self.assertIn("engine-stage-foot", row_html)
+        self.assertIn("data-stage-retry", row_html)
+        self.assertIn(">重试</button>", row_html)
+        self.assertIn("hidden", row_html)
+        stages_fn = self._script_slice(
+            "function renderEngineStages", "function posterEngineCardHtml"
+        )
+        self.assertIn(
+            'const installing = String((data && data.state) || "") === "installing";',
+            stages_fn,
+        )
+        self.assertIn("data-stage-retry", stages_fn)
+        self.assertIn('st.state === "failed" && !installing', stages_fn)
+        self.assertIn("retryBtn.hidden =", stages_fn)
+        self.assertIn("retryBtn.disabled = false;", stages_fn)
+        retry_bind = self._script_slice(
+            'const retryHost = $("posterEngineCard");',
+            'const removeBtn = $("posterEngineRemoveBtn");',
+        )
+        self.assertIn("data-stage-retry", retry_bind)
+        self.assertIn('bridge.apiPost("poster-engine/install"', retry_bind)
+        self.assertIn("force: false", retry_bind)
+        self.assertIn("retryBtn.disabled = true;", retry_bind)
+        self.assertIn("mainBtn.disabled = true;", retry_bind)
+        self.assertIn("scheduleEnginePoll(seq);", retry_bind)
+        self.assertIn("retryBtn.disabled = false;", retry_bind)
+        self.assertIn("mainBtn.disabled = false;", retry_bind)
+        self.assertIn("refreshPosterEngine(seq)", retry_bind)
+        # 重试按钮保持不收缩、不换行，长错误文案不挤压按钮
+        self.assertIn(
+            ".engine-stage-retry { flex: 0 0 auto; white-space: nowrap; }",
+            self.html,
+        )
+        self.assertIn(
+            ".engine-stage-foot .engine-stage-text { flex: 1 1 auto; min-width: 0; }",
+            self.html,
+        )
+
+    def test_poster_engine_remove_result_prompt(self):
+        remove_bind = self._script_slice(
+            'const removeBtn = $("posterEngineRemoveBtn");',
+            '["posterEnginePypiMirror", "posterEngineChromiumMirror"].forEach',
+        )
+        for token in (
+            "res.removed",
+            "res.freed_mb",
+            "res.kept",
+            "res.not_removed",
+            "removed.length",
+            "已删除 ",
+            " 项，释放 ",
+            " MB",
+            "以下引擎目录不在插件数据目录内，未自动删除，请手动处理：",
+            "以下设置文件已保留，未删除：",
+            "posterEngineRemoveNote",
+        ):
+            self.assertIn(token, remove_bind, f"缺少删除结果提示实现：{token}")
+        self.assertNotIn("已删除已下载的海报渲染引擎组件", self.script)
+        for token in (
+            'id="posterEngineRemoveNote"',
+            ".engine-remove-note { margin-top: 8px; white-space: pre-wrap; word-break: break-all; }",
+            ".engine-remove-note[hidden] { display: none; }",
+        ):
+            self.assertIn(token, self.html, f"缺少删除结果提示节点/样式：{token}")
 
     def test_poster_styles_editor_and_preview(self):
         for token in (
@@ -1223,6 +1373,7 @@ class ConfigPagesHtmlTest(unittest.TestCase):
         self.assertIn('sel.classList.add("sr-only")', sel)
         self.assertIn('btn.setAttribute("role", "radio")', sel)
         self.assertIn('wrap.setAttribute("role", "radiogroup")', sel)
+        self.assertIn('getAttribute("data-cs-mode")', sel)
         pick = self._script_slice(
             "function pickSelectValue", "function focusSelectedOption"
         )

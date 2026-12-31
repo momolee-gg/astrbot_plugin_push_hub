@@ -1,7 +1,6 @@
 import os
 import tempfile
 import unittest
-from unittest import mock
 
 from astrbot_plugin_push_hub.hub.models import RenderedContent
 from astrbot_plugin_push_hub.hub.render import Renderer, normalize_button_rows
@@ -151,117 +150,22 @@ class RendererTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.image_path)
         self.assertTrue(result.degraded)
 
-    async def test_public_imagegen_used_when_provider_has_no_render_image(self):
+    async def test_provider_without_render_image_degrades_to_text(self):
         class TextOnlyProvider:
             def render_text(self, content, ctx=None):
                 return content.text
 
-        with tempfile.TemporaryDirectory() as tmp:
-            image_path = os.path.join(tmp, "poster.png")
-            with open(image_path, "wb") as f:
-                f.write(b"png")
-            content = FakeContent(
-                text="正文",
-                prompt="逐行提示词",
-                meta={"form": "text_then_image"},
-            )
-            renderer = Renderer(
-                context=object(),
-                image_settings={
-                    "enable": True,
-                    "service": "svc",
-                    "aspect_ratio": "4:3",
-                    "timeout": 45,
-                },
-            )
-            with mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(return_value=image_path),
-            ) as generate:
-                result = await renderer.render(TextOnlyProvider(), content)
-        self.assertFalse(result.degraded)
-        self.assertEqual(result.image_path, image_path)
-        self.assertEqual(result.prompt, "逐行提示词")
-        generate.assert_awaited_once()
-        args, kwargs = generate.call_args
-        self.assertEqual(args[1], "逐行提示词")
-        self.assertEqual(kwargs["aspect_ratio"], "4:3")
-        self.assertEqual(kwargs["timeout"], 45)
-        self.assertEqual(kwargs["service_hint"], "svc")
-
-    async def test_public_imagegen_none_degrades_with_reason(self):
-        class TextOnlyProvider:
-            def render_text(self, content, ctx=None):
-                return content.text
-
-        content = FakeContent(prompt="逐行提示词", meta={"form": "image_only"})
-        renderer = Renderer(context=object())
-        with (
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(return_value=None),
-            ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                return_value=True,
-            ),
-        ):
-            result = await renderer.render(TextOnlyProvider(), content)
+        content = FakeContent(
+            text="正文",
+            prompt="逐行提示词",
+            meta={"form": "text_then_image"},
+        )
+        result = await Renderer().render(TextOnlyProvider(), content)
+        self.assertEqual(result.text, "正文")
         self.assertIsNone(result.image_path)
         self.assertTrue(result.degraded)
-        self.assertIn("图片生成失败", result.note)
         self.assertIn("回退文字", result.note)
-
-        with (
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(return_value=None),
-            ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                return_value=False,
-            ),
-        ):
-            result2 = await renderer.render(TextOnlyProvider(), content)
-        self.assertIsNone(result2.image_path)
-        self.assertTrue(result2.degraded)
-        self.assertIn("未找到平台生图服务", result2.note)
-        self.assertIn("回退文字", result2.note)
-
-    async def test_public_imagegen_disabled_soft_degrades_without_calling(self):
-        class TextOnlyProvider:
-            def render_text(self, content, ctx=None):
-                return content.text
-
-        content = FakeContent(prompt="逐行提示词", meta={"form": "image_only"})
-        renderer = Renderer(image_settings={"enable": False})
-        with mock.patch(
-            "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-            new=mock.AsyncMock(side_effect=AssertionError("disabled must not call")),
-        ):
-            result = await renderer.render(TextOnlyProvider(), content)
-        self.assertIsNone(result.image_path)
-        # 平台级生图关闭按 text_only 降级，不标 degraded
-        self.assertFalse(result.degraded)
-        self.assertEqual(result.form, "text_only")
-        self.assertIn("公共生图已关闭", result.note)
-
-    async def test_provider_render_image_preferred_over_public_imagegen(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            image_path = os.path.join(tmp, "provider.png")
-            with open(image_path, "wb") as f:
-                f.write(b"png")
-            provider = FakeProvider(image_result=image_path)
-            content = FakeContent(prompt="逐行提示词", meta={"form": "image_only"})
-            renderer = Renderer(image_settings={"enable": True})
-            with mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(side_effect=AssertionError("must not call")),
-            ):
-                result = await renderer.render(provider, content)
-        self.assertEqual(result.image_path, image_path)
-        self.assertFalse(result.degraded)
-        self.assertEqual(provider.image_calls, 1)
+        self.assertEqual(result.prompt, "逐行提示词")
 
     async def test_render_text_exception_falls_back_to_content_text(self):
         provider = FakeProvider(text_exc=RuntimeError("fmt failed"))

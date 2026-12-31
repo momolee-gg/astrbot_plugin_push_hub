@@ -50,6 +50,8 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             "delivery/retry",
             "stats/overview",
             "poster-engine/status",
+            "poster-engine/node-path",
+            "poster-engine/mirrors",
             "poster-engine/install",
             "poster-engine/remove",
             "oil-price/poster-preview",
@@ -72,23 +74,17 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200)
         payload = self._json(resp)
         self.assertTrue(payload["ok"])
-        self.assertEqual(len(payload["fields"]), 19)
+        self.assertEqual(len(payload["fields"]), 15)
         field_names = [f["name"] for f in payload["fields"]]
         self.assertNotIn("admin_umos", field_names)
         for name in (
-            "image_enable",
-            "image_service",
-            "image_aspect_ratio",
-            "image_timeout",
             "window_force_enable",
             "retention_days",
         ):
             self.assertIn(name, field_names)
         self.assertEqual(payload["values"]["ui_mode"], "auto")
         self.assertEqual(payload["values"]["max_items_per_target"], 10)
-        self.assertTrue(payload["values"]["image_enable"])
         self.assertTrue(payload["values"]["window_force_enable"])
-        self.assertEqual(payload["values"]["image_timeout"], 120)
         self.assertEqual(payload["values"]["retention_days"], 90)
 
     async def test_settings_save_and_audit(self):
@@ -598,7 +594,12 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.plugin._web_poster_engine_install()
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(self._json(resp)["started"])
-        start_mock.assert_called_once_with(self.plugin.data_dir, mirror="official")
+        start_mock.assert_called_once_with(
+            self.plugin.data_dir,
+            mirror="official",
+            chromium_mirror="auto",
+            force=False,
+        )
 
         with mock.patch.object(engine_install, "is_installing", return_value=True):
             resp = await self.plugin._web_poster_engine_install()
@@ -627,6 +628,104 @@ class WebConfigTest(unittest.IsolatedAsyncioTestCase):
             resp = await self.plugin._web_poster_engine_remove()
         self.assertEqual(resp.status_code, 500)
         web_api.request._json_payload = None
+
+    async def test_poster_engine_node_path_api(self):
+        with mock.patch.object(
+            engine_install,
+            "get_saved_node_path_info",
+            return_value={"path": "/usr/local/bin/node", "version": "v24.1.0"},
+        ):
+            resp = await self.plugin._web_poster_engine_node_path_get()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            self._json(resp),
+            {"ok": True, "path": "/usr/local/bin/node", "version": "v24.1.0"},
+        )
+
+        web_api.request._json_payload = {"path": "/usr/local/bin/node"}
+        with mock.patch.object(
+            engine_install,
+            "set_saved_node_path",
+            return_value={
+                "ok": True,
+                "path": "/usr/local/bin/node",
+                "version": "v24.1.0",
+            },
+        ) as set_mock:
+            resp = await self.plugin._web_poster_engine_node_path_set()
+        self.assertEqual(resp.status_code, 200)
+        payload = self._json(resp)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["path"], "/usr/local/bin/node")
+        self.assertEqual(payload["version"], "v24.1.0")
+        set_mock.assert_called_once_with(
+            self.plugin.data_dir, "/usr/local/bin/node"
+        )
+
+        web_api.request._json_payload = {"path": "/tmp/bad"}
+        with mock.patch.object(
+            engine_install,
+            "set_saved_node_path",
+            return_value={
+                "ok": False,
+                "path": "/tmp/bad",
+                "version": "",
+                "error": "node 自检失败：退出码 1",
+            },
+        ):
+            resp = await self.plugin._web_poster_engine_node_path_set()
+        self.assertEqual(resp.status_code, 400)
+        payload = self._json(resp)
+        self.assertFalse(payload["ok"])
+        self.assertIn("自检失败", payload["error"])
+        web_api.request._json_payload = None
+
+    async def test_node_path_get_returns_only_user_saved_path(self):
+        data_dir = self.plugin.data_dir
+        os.makedirs(data_dir, exist_ok=True)
+        saved_node = os.path.join(self.tmp.name, "saved-node")
+        selected_node = os.path.join(self.tmp.name, "selected-node")
+        for path in (saved_node, selected_node):
+            with open(path, "wb") as handle:
+                handle.write(b"fake")
+            if os.name == "posix":
+                os.chmod(path, 0o755)
+        with open(
+            os.path.join(data_dir, engine_install.NODE_PATH_FILE_NAME),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            handle.write(saved_node)
+        with open(
+            os.path.join(data_dir, engine_install.NODE_SELECTED_FILE_NAME),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            handle.write(selected_node)
+        ok_fake = mock.Mock(returncode=0, stdout="v24.1.0\n")
+        with mock.patch.object(
+            engine_install.subprocess, "run", return_value=ok_fake
+        ):
+            resp = await self.plugin._web_poster_engine_node_path_get()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            self._json(resp),
+            {"ok": True, "path": saved_node, "version": "v24.1.0"},
+        )
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PLAYWRIGHT_NODEJS_PATH": "",
+                "PUSH_HUB_HTML_VENDOR": "",
+                "PLAYWRIGHT_BROWSERS_PATH": "",
+            },
+        ):
+            resp = await self.plugin._web_poster_engine_status()
+        self.assertEqual(resp.status_code, 200)
+        node = self._json(resp)["engine"]["node"]
+        self.assertEqual(
+            node, {"path": selected_node, "source": "discovered"}
+        )
 
     async def test_poster_preview_api_returns_data_uri(self):
         import base64

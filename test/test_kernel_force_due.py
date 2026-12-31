@@ -36,8 +36,8 @@ _MODULE_PATCHERS = []
 
 
 def setUpModule():
-    # 本文件只验证调度与文本投递链路：统一关闭 HTML 截图、Pillow 排版与
-    # AI 生图，避免用例结果随环境是否安装 Pillow / HTML 渲染引擎而改变。
+    # 本文件只验证调度与文本投递链路：统一关闭 HTML 截图，
+    # 避免用例结果随环境是否安装 HTML 渲染引擎而改变。
     patchers = [
         mock.patch(
             "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
@@ -46,15 +46,6 @@ def setUpModule():
         mock.patch(
             "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
             return_value=False,
-        ),
-        # 重构后油价海报不再调生图模型：整模块禁止触碰 imagegen
-        mock.patch(
-            "astrbot_plugin_push_hub.hub.imagegen.image_available",
-            side_effect=AssertionError("重构后不应再检查生图服务"),
-        ),
-        mock.patch(
-            "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-            new=mock.AsyncMock(side_effect=AssertionError("重构后不应再调用生图")),
         ),
     ]
     for patcher in patchers:

@@ -716,9 +716,6 @@ class HoroscopeRenderImageTest(_RegistryIsolation, unittest.IsolatedAsyncioTestC
         html_mock = mock.AsyncMock(return_value=html_file)
         with (
             mock.patch.object(htmlshot, "engine_ready", return_value=True),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available", return_value=False
-            ),
             mock.patch.object(poster_html, "render_poster_html", new=html_mock),
             mock.patch.object(
                 poster,
@@ -752,9 +749,6 @@ class HoroscopeRenderImageTest(_RegistryIsolation, unittest.IsolatedAsyncioTestC
         html_mock = mock.AsyncMock(return_value=html_file)
         with (
             mock.patch.object(htmlshot, "engine_ready", return_value=True),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available", return_value=False
-            ),
             mock.patch.object(poster_html, "render_poster_html", new=html_mock),
         ):
             path = await self.provider.render_image(content, ctx)
@@ -769,9 +763,6 @@ class HoroscopeRenderImageTest(_RegistryIsolation, unittest.IsolatedAsyncioTestC
         )
         with (
             mock.patch.object(htmlshot, "engine_ready", return_value=False),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available", return_value=False
-            ),
             mock.patch.object(poster_html, "render_poster_html", new=html_mock),
             mock.patch.object(poster, "render_poster", new=pillow_mock),
         ):
@@ -784,9 +775,6 @@ class HoroscopeRenderImageTest(_RegistryIsolation, unittest.IsolatedAsyncioTestC
         content, ctx = await self._build_content(config={"gen_style_mode": "fixed"})
         with (
             mock.patch.object(htmlshot, "engine_ready", return_value=False),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available", return_value=False
-            ),
             mock.patch.object(poster, "render_poster", return_value=None),
         ):
             path = await self.provider.render_image(content, ctx)
@@ -802,9 +790,6 @@ class HoroscopeRenderImageTest(_RegistryIsolation, unittest.IsolatedAsyncioTestC
 
         with (
             mock.patch.object(htmlshot, "engine_ready", return_value=True),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available", return_value=False
-            ),
             mock.patch.object(
                 poster_html,
                 "render_poster_html",

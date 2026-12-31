@@ -510,15 +510,7 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
                 handle.write(b"html-png")
             return path
 
-        renderer = Renderer(
-            context=SimpleNamespace(),
-            image_settings={
-                "enable": True,
-                "service": "",
-                "aspect_ratio": "3:4",
-                "timeout": 30,
-            },
-        )
+        renderer = Renderer(context=SimpleNamespace())
         with (
             mock.patch(
                 "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
@@ -528,12 +520,6 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
                 "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
                 new=mock.AsyncMock(side_effect=fake_html_render),
             ) as html_render,
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(
-                    side_effect=AssertionError("油价海报不应走公共生图")
-                ),
-            ),
         ):
             rendered = await renderer.render(provider, content, ctx)
         self.assertFalse(rendered.degraded)
@@ -616,12 +602,9 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
         ):
             content_in = await provider.build(ctx_in)
         self.assertEqual(content_in.meta["form"], "text_then_image")
-        renderer = Renderer(
-            context=SimpleNamespace(),
-            image_settings={"enable": False},
-        )
+        renderer = Renderer(context=SimpleNamespace())
 
-        # provider 自绘海报不依赖公共生图；平台公共生图关闭也不会发起生图调用
+        # provider 自绘海报由 HTML 模板渲染
         with (
             mock.patch(
                 "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
@@ -630,10 +613,6 @@ class OilProviderPosterTest(unittest.IsolatedAsyncioTestCase):
             mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
                 new=mock.AsyncMock(side_effect=fake_html_render),
-            ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(side_effect=AssertionError("公共生图已关闭")),
             ),
         ):
             rendered_out = await renderer.render(provider, content_out, ctx_out)

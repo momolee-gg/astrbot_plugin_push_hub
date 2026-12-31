@@ -164,13 +164,43 @@
   .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
   .err-text { word-break: break-word; overflow-wrap: anywhere; }
   .btn[hidden] { display: none; }
-  .poster-engine-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .poster-engine-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
   .poster-engine-status .libs-missing { color: var(--err); font-size: 12px; }
+  .engine-mirror-section { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .engine-mirror-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .engine-mirror-label { flex: 0 0 84px; font-size: 12px; font-weight: 600; color: var(--sub); }
+  .engine-mirror-row .seg-control { flex: 1 1 auto; }
+  .engine-mirror-results { margin: 4px 0 10px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+  .engine-mirror-results[hidden] { display: none; }
+  .engine-mirror-summary { color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .engine-mirror-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  .engine-mirror-group { font-weight: 600; color: var(--sub); margin-right: 2px; }
+  .engine-mirror-chip { padding: 1px 8px; font-variant-numeric: tabular-nums; }
+  .engine-mirror-chip .mm-ms { opacity: .85; }
+  .engine-mirror-chip.ok::before { animation: none; }
+  #posterEngineCard .actions { flex-wrap: wrap; }
+  #posterEngineCard .actions .btn { flex: 0 0 auto; white-space: nowrap; }
+  #posterEngineCard .actions .hint { flex: 1 1 260px; min-width: 0; }
   .engine-progress { height: 8px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin: 0 0 6px; max-width: 620px; }
   .engine-progress[hidden] { display: none; }
   .engine-progress-fill { height: 100%; width: 0%; transition: width .25s ease; }
+  .engine-stages { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; max-width: 620px; }
+  .engine-stages[hidden] { display: none; }
+  .engine-stage-row { display: flex; flex-direction: column; gap: 4px; }
+  .engine-stage-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .engine-stage-name { font-size: 12px; font-weight: 600; color: var(--sub); min-width: 44px; }
+  .engine-stage-pct { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--sub); margin-left: auto; }
+  .engine-stage-row .engine-progress { margin: 0; max-width: none; }
+  .engine-stage-row:not(.is-installing) .engine-progress-fill { transition: none; }
+  .engine-stage-row.is-failed .engine-progress-fill { background: var(--err); box-shadow: none; }
+  .engine-stage-foot { display: flex; align-items: flex-start; gap: 8px; }
+  .engine-stage-text { word-break: break-word; overflow-wrap: anywhere; }
+  .engine-stage-foot .engine-stage-text { flex: 1 1 auto; min-width: 0; }
+  .engine-stage-retry { flex: 0 0 auto; white-space: nowrap; }
   .engine-log { margin-top: 10px; max-height: 180px; overflow: auto; background: var(--input-bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--sub); white-space: pre-wrap; word-break: break-all; }
   .engine-log[hidden] { display: none; }
+  .engine-remove-note { margin-top: 8px; white-space: pre-wrap; word-break: break-all; }
+  .engine-remove-note[hidden] { display: none; }
   .poster-styles { max-width: 720px; }
   .ps-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .ps-head-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -3618,7 +3648,9 @@
     if (!sel.parentNode || !sel.options || !sel.options.length) return;
     const opts = Array.from(sel.options).map(function (o) { return { value: o.value, label: o.textContent }; });
     const ptype = sel.getAttribute("data-ptype") || "";
-    const mode = ptype === "bool" && opts.length === 2 ? "switch" : (opts.length <= 4 ? "seg" : "drop");
+    const forcedMode = (sel.getAttribute("data-cs-mode") || "").trim().toLowerCase();
+    let mode = ptype === "bool" && opts.length === 2 ? "switch" : (opts.length <= 4 ? "seg" : "drop");
+    if (forcedMode === "seg" || forcedMode === "drop") mode = forcedMode;
     sel._enhanced = true;
     sel.classList.add("sr-only");
     sel.setAttribute("tabindex", "-1");
@@ -4102,19 +4134,285 @@
 
   // ---------------- 平台设置 ----------------
 
+  var ENGINE_MIRROR_PREFS_KEY = "push_hub_engine_mirrors";
+  var ENGINE_PYPI_MIRRORS = [
+    { key: "auto", label: "自动" },
+    { key: "aliyun", label: "阿里云镜像" },
+    { key: "tencent", label: "腾讯云镜像" },
+    { key: "huawei", label: "华为云镜像" },
+    { key: "tuna", label: "清华大学镜像" },
+    { key: "official", label: "PyPI 官方源" },
+  ];
+  var ENGINE_CHROMIUM_MIRRORS = [
+    { key: "auto", label: "自动" },
+    { key: "npmmirror", label: "npmmirror" },
+    { key: "official", label: "官方" },
+  ];
+
+  function engineMirrorPrefs() {
+    var prefs = { pypi: "auto", chromium: "auto" };
+    try {
+      if (!window.localStorage) return prefs;
+      var raw = window.localStorage.getItem(ENGINE_MIRROR_PREFS_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === "object") {
+        var pypi = String(parsed.pypi || "auto");
+        var chromium = String(parsed.chromium || "auto");
+        if (ENGINE_PYPI_MIRRORS.some(function (o) { return o.key === pypi; })) prefs.pypi = pypi;
+        if (ENGINE_CHROMIUM_MIRRORS.some(function (o) { return o.key === chromium; })) prefs.chromium = chromium;
+      }
+    } catch (e) {}
+    return prefs;
+  }
+
+  function saveEngineMirrorPrefs() {
+    try {
+      if (!window.localStorage) return;
+      var pypiEl = $("posterEnginePypiMirror");
+      var chromiumEl = $("posterEngineChromiumMirror");
+      var pypi = pypiEl ? String(pypiEl.value || "auto") : "auto";
+      var chromium = chromiumEl ? String(chromiumEl.value || "auto") : "auto";
+      window.localStorage.setItem(ENGINE_MIRROR_PREFS_KEY, JSON.stringify({ pypi: pypi, chromium: chromium }));
+    } catch (e) {}
+  }
+
+  function engineMirrorSelectHtml(id, items, value) {
+    var html = '<select id="' + esc(id) + '" data-cs-mode="seg">';
+    items.forEach(function (o) {
+      html += '<option value="' + esc(o.key) + '"' + (o.key === value ? " selected" : "") + ">" + esc(o.label) + "</option>";
+    });
+    return html + "</select>";
+  }
+
+  var ENGINE_MIRROR_SHORT = {
+    aliyun: "阿里云",
+    tencent: "腾讯云",
+    huawei: "华为云",
+    tuna: "清华",
+    npmmirror: "npmmirror",
+  };
+
+  function engineMirrorShortLabel(item) {
+    const it = item || {};
+    const key = String(it.key || "");
+    if (key === "official") {
+      return String(it.label || "").indexOf("PyPI") >= 0 ? "PyPI 官方" : "官方";
+    }
+    return ENGINE_MIRROR_SHORT[key] || String(it.label || key);
+  }
+
+  function engineMirrorReason(item) {
+    const err = String((item && item.error) || "");
+    const m = err.match(/HTTP\s*(\d{3})/i);
+    if (m) return m[1];
+    if (/timeout|timed out|超时/i.test(err)) return "超时";
+    return "不可用";
+  }
+
+  function renderEngineMirrorResults(mirrors) {
+    const box = $("posterEngineMirrorResults");
+    if (!box) return;
+    const groups = [
+      { title: "PyPI", items: (mirrors && mirrors.pypi) || [] },
+      { title: "Chromium", items: (mirrors && mirrors.chromium) || [] },
+    ];
+    const all = [];
+    groups.forEach(function (g) {
+      g.items.forEach(function (item) { all.push(item); });
+    });
+    const okItems = all.filter(function (item) { return !!item.ok; });
+    let summary = "延迟检测：暂无结果";
+    if (all.length) {
+      if (okItems.length) {
+        const fastest = okItems.reduce(function (best, item) {
+          return num(item.latency_ms) < num(best.latency_ms) ? item : best;
+        }, okItems[0]);
+        summary = "延迟检测 · 最快：" + esc(engineMirrorShortLabel(fastest)) + " " +
+          esc(num(fastest.latency_ms)) + " ms · " +
+          all.length + " 个源中 " + okItems.length + " 个可用";
+      } else {
+        summary = "延迟检测 · " + all.length + " 个源中 0 个可用";
+      }
+    }
+    let chips = "";
+    groups.forEach(function (g) {
+      if (!g.items.length) return;
+      chips += '<span class="engine-mirror-group">' + esc(g.title) + "</span>";
+      g.items.forEach(function (item) {
+        const ok = !!item.ok;
+        const label = engineMirrorShortLabel(item);
+        const tip = [String(item.url || ""), ok ? "" : String(item.error || "")]
+          .filter(Boolean).join(" · ");
+        const tail = ok ? (esc(num(item.latency_ms)) + "ms") : esc(engineMirrorReason(item));
+        chips += '<span class="chip engine-mirror-chip ' + (ok ? "ok" : "warn") +
+          '" title="' + esc(tip) + '">' + esc(label) +
+          ' <span class="mm-ms">' + tail + "</span></span>";
+      });
+    });
+    box.innerHTML = '<div class="engine-mirror-summary">' + summary + "</div>" +
+      '<div class="engine-mirror-chips">' + (chips || '<span class="hint">暂无结果</span>') + "</div>";
+    box.hidden = false;
+  }
+
+  var ENGINE_STAGE_DEFS = [
+    { key: "components", label: "组件" },
+    { key: "browser", label: "浏览器" },
+  ];
+  var ENGINE_STAGE_STATE_LABELS = {
+    pending: "等待中",
+    installing: "进行中",
+    done: "已完成",
+    failed: "失败",
+    skipped: "已跳过",
+  };
+
+  // 阶段进度条默认不展示：只有本页点过「下载 / 重试」、或后端正在安装时才显示
+  var engineStagesRevealed = false;
+
+  function revealEngineStages(card) {
+    engineStagesRevealed = true;
+    const box = card && card.querySelector("#posterEngineStages");
+    if (box) box.hidden = false;
+  }
+
+  function engineStageRowHtml(def) {
+    return '<div class="engine-stage-row" data-engine-stage="' + esc(def.key) + '">' +
+      '<div class="engine-stage-head">' +
+      '<span class="engine-stage-name">' + esc(def.label) + "</span>" +
+      '<span class="chip gray" data-stage-chip>等待中</span>' +
+      '<span class="engine-stage-pct" data-stage-pct>0%</span>' +
+      "</div>" +
+      '<div class="engine-progress" data-stage-bar><div class="engine-progress-fill" data-stage-fill></div></div>' +
+      '<div class="engine-stage-foot">' +
+      '<div class="hint engine-stage-text" data-stage-text></div>' +
+      '<button type="button" class="btn ghost small engine-stage-retry" data-stage-retry hidden>重试</button>' +
+      "</div>" +
+      "</div>";
+  }
+
+  function engineStageChipClass(state) {
+    if (state === "done") return "ok";
+    if (state === "failed") return "err";
+    if (state === "installing") return "warn";
+    return "gray";
+  }
+
+  function engineStagesPayload(data) {
+    const state = String((data && data.state) || "not_installed");
+    const raw = data && data.stages && typeof data.stages === "object" ? data.stages : null;
+    const libs = Array.isArray(data && data.libs_missing) ? data.libs_missing : [];
+    const out = {};
+    ENGINE_STAGE_DEFS.forEach(function (def) {
+      let src = raw && raw[def.key] && typeof raw[def.key] === "object" ? raw[def.key] : null;
+      if (!src) {
+        if (state === "installed") {
+          src = { state: "done", progress: 100, detail: "已完成", error: "" };
+        } else if (state === "installing") {
+          src = def.key === "components"
+            ? { state: "installing", progress: num(data.progress), detail: String(data.stage || "准备中"), error: "" }
+            : { state: "pending", progress: 0, detail: "等待中", error: "" };
+        } else if (def.key === "components") {
+          src = data && data.vendor_ok
+            ? { state: "done", progress: 100, detail: "已完成", error: "" }
+            : { state: "pending", progress: 0, detail: "Playwright 组件未安装", error: "" };
+        } else if (data && data.browser_ok && libs.length) {
+          src = { state: "failed", progress: 100, detail: "缺少系统库", error: "缺少系统库：" + libs.join("、") };
+        } else if (data && data.browser_ok) {
+          src = { state: "done", progress: 100, detail: "已完成", error: "" };
+        } else {
+          src = { state: "pending", progress: 0, detail: "Chromium 浏览器未安装", error: "" };
+        }
+      }
+      let st = String(src.state || "pending");
+      if (!ENGINE_STAGE_STATE_LABELS[st]) st = "pending";
+      let progress = Math.round(num(src.progress));
+      if (!isFinite(progress)) progress = 0;
+      progress = Math.max(0, Math.min(100, progress));
+      out[def.key] = {
+        state: st,
+        progress: progress,
+        detail: String(src.detail || ""),
+        error: String(src.error || ""),
+      };
+    });
+    return out;
+  }
+
+  function renderEngineStages(card, data) {
+    if (!card) return;
+    const stages = engineStagesPayload(data);
+    const installing = String((data && data.state) || "") === "installing";
+    ENGINE_STAGE_DEFS.forEach(function (def) {
+      const st = stages[def.key];
+      const row = card.querySelector('[data-engine-stage="' + def.key + '"]');
+      if (!row) return;
+      row.classList.toggle("is-installing", st.state === "installing");
+      row.classList.toggle("is-failed", st.state === "failed");
+      row.classList.toggle("is-done", st.state === "done");
+      const chip = row.querySelector("[data-stage-chip]");
+      const pctEl = row.querySelector("[data-stage-pct]");
+      const fill = row.querySelector("[data-stage-fill]");
+      const textEl = row.querySelector("[data-stage-text]");
+      const retryBtn = row.querySelector("[data-stage-retry]");
+      if (chip) {
+        chip.textContent = ENGINE_STAGE_STATE_LABELS[st.state] || st.state;
+        chip.className = "chip " + engineStageChipClass(st.state);
+      }
+      if (pctEl) pctEl.textContent = st.progress + "%";
+      if (fill) fill.style.width = st.progress + "%";
+      if (textEl) {
+        let text = "";
+        let isErr = false;
+        if (st.state === "failed") {
+          text = st.error || st.detail || "失败";
+          isErr = true;
+        } else if (st.state === "done") {
+          text = "已完成";
+          if (st.detail && st.detail !== "已完成") text += " · " + st.detail;
+        } else if (st.state === "installing") {
+          text = st.detail || "进行中";
+        } else if (st.state === "skipped") {
+          text = "已跳过";
+        } else {
+          text = st.detail || "等待中";
+        }
+        textEl.textContent = text;
+        textEl.className = "hint engine-stage-text" + (isErr ? " err-text" : "");
+      }
+      if (retryBtn) {
+        retryBtn.hidden = !(st.state === "failed" && !installing);
+        retryBtn.disabled = false;
+      }
+    });
+  }
+
   function posterEngineCardHtml() {
+    const mirrorPrefs = engineMirrorPrefs();
     return '<section class="card" id="posterEngineCard">' +
       "<h2>" + icon("image") + "<span>HTML 渲染引擎（Chromium）</span></h2>" +
       '<div class="hint" style="margin-bottom:10px">推送中心的 HTML 模板渲染能力（可用于海报、卡片等使用 HTML 模板的内容源/插件功能）需要 Playwright + Chromium（约 700 MB）。安装由你手动点击触发，不会自动下载。未安装或渲染失败时，依赖该能力的内容源会自动回退到各自的兜底渲染（不影响正常推送）；卸载插件时会自动清理已下载的引擎文件。</div>' +
+      '<div class="engine-mirror-section">' +
+      '<div class="engine-mirror-row"><span class="engine-mirror-label">PyPI 组件源</span>' +
+      engineMirrorSelectHtml("posterEnginePypiMirror", ENGINE_PYPI_MIRRORS, mirrorPrefs.pypi) + "</div>" +
+      '<div class="engine-mirror-row"><span class="engine-mirror-label">Chromium 源</span>' +
+      engineMirrorSelectHtml("posterEngineChromiumMirror", ENGINE_CHROMIUM_MIRRORS, mirrorPrefs.chromium) + "</div>" +
+      "</div>" +
+      '<div class="actions" style="margin-bottom:6px">' +
+      '<button type="button" class="btn" id="posterEngineProbeBtn">' + icon("refresh", "sm") + "<span>检测镜像延迟</span></button>" +
+      "</div>" +
+      '<div class="hint" id="posterEngineProbeHint" style="margin-bottom:8px">「自动」按实测下载速度选源；显式选择优先，失败才回退。此检测只测索引页延迟，仅供参考；选择保存在本机浏览器</div>' +
+      '<div id="posterEngineMirrorResults" class="engine-mirror-results" hidden></div>' +
       '<div id="posterEngineStatus" class="poster-engine-status"><span class="chip gray">加载中</span></div>' +
-      '<div id="posterEngineProgressWrap" class="engine-progress" hidden><div id="posterEngineProgressFill" class="engine-progress-fill"></div></div>' +
-      '<div id="posterEngineStage" class="hint" style="margin-bottom:10px" hidden></div>' +
+      '<div id="posterEngineStages" class="engine-stages" hidden>' +
+      ENGINE_STAGE_DEFS.map(engineStageRowHtml).join("") +
+      "</div>" +
       '<div class="actions">' +
       '<button class="btn" id="posterEngineInstallBtn" data-action="engine_install">' + icon("download", "sm") + "<span>下载并安装渲染引擎</span></button>" +
       '<button class="btn danger" id="posterEngineRemoveBtn" data-action="engine_remove" hidden>' + icon("trash", "sm") + "<span>删除已下载组件</span></button>" +
       '<span class="hint" id="posterEngineHint"></span>' +
       "</div>" +
       '<pre id="posterEngineLog" class="engine-log" hidden></pre>' +
+      '<div id="posterEngineRemoveNote" class="hint engine-remove-note" hidden></div>' +
       "</section>";
   }
 
@@ -4146,44 +4444,41 @@
     if (state === "installed") chipCls = "ok";
     else if (state === "failed") chipCls = "err";
     else if (state === "incomplete" || state === "installing") chipCls = "warn";
+    card.dataset.engineState = state;
+    const stagesBox = card.querySelector("#posterEngineStages");
+    if (stagesBox) stagesBox.hidden = !(engineStagesRevealed || installing);
     let statusHtml = '<span class="chip ' + chipCls + '">' + esc(labels[state] || state) + "</span>";
     if (state === "installed") {
       statusHtml += '<span class="hint">占用 ' + esc(num(data.size_mb)) + " MB</span>";
       statusHtml += '<span class="hint">HTML 渲染已启用；不可用时自动回退内容源兜底</span>';
     } else if (installing) {
       const pct = Math.max(0, Math.min(100, num(data.progress)));
-      statusHtml += '<span class="hint">' + esc(pct) + "%" + (data.stage ? " · " + esc(data.stage) : "") + "</span>";
+      statusHtml += '<span class="hint">总进度 ' + esc(pct) + "%</span>";
     } else if (state === "incomplete") {
       const libs = Array.isArray(data.libs_missing) ? data.libs_missing : [];
       const issues = [];
       if (!data.vendor_ok) issues.push("Playwright 组件不完整");
       if (!data.browser_ok) issues.push("Chromium 浏览器缺失");
       if (libs.length) issues.push("缺少系统库：" + libs.join("、"));
-      statusHtml += '<span class="libs-missing">' + esc(issues.join("；") || "组件不完整") + "</span>";
+      let text = issues.join("；") || "组件不完整";
+      if (data.vendor_ok && !data.browser_ok && !libs.length) {
+        text = "Playwright 组件已装好，Chromium 浏览器未完成";
+      }
+      statusHtml += '<span class="hint">' + esc(text) + "</span>";
       if (num(data.size_mb) > 0) statusHtml += '<span class="hint">已占用 ' + esc(num(data.size_mb)) + " MB</span>";
     } else if (state === "failed") {
-      statusHtml += '<span class="err-text">' + esc(data.error || "安装失败") + "</span>";
+      statusHtml += '<span class="hint">安装失败，详细原因见下方阶段与日志</span>';
     } else if (state === "not_installed") {
       statusHtml += '<span class="hint">未安装（使用内容源自带兜底渲染）</span>';
     }
     const statusEl = $("posterEngineStatus");
     if (statusEl) statusEl.innerHTML = statusHtml;
-
-    const wrap = $("posterEngineProgressWrap");
-    const fill = $("posterEngineProgressFill");
-    const stageEl = $("posterEngineStage");
-    if (wrap) wrap.hidden = !installing;
-    if (stageEl) stageEl.hidden = !installing;
-    if (installing) {
-      const pct = Math.max(0, Math.min(100, num(data.progress)));
-      if (fill) fill.style.width = pct + "%";
-      if (stageEl) stageEl.textContent = "当前步骤：" + (data.stage || "准备中") + "（" + pct + "%）";
-    }
+    renderEngineStages(card, data);
 
     const logEl = $("posterEngineLog");
     if (logEl) {
       const lines = engineLinesText(data.log);
-      const showLog = !!lines && (installing || state === "failed");
+      const showLog = !!lines && (installing || state === "failed" || state === "incomplete");
       logEl.hidden = !showLog;
       if (showLog) logEl.textContent = lines;
     }
@@ -4204,7 +4499,7 @@
     if (hintEl) {
       if (installing) hintEl.textContent = "正在安装，请保持页面打开；完成后会自动刷新状态";
       else if (state === "installed") hintEl.textContent = "HTML 渲染已启用；不可用时自动回退内容源兜底";
-      else hintEl.textContent = "安装过程约需数分钟；暂不安装也可继续使用内容源兜底渲染，不影响正常推送";
+      else hintEl.textContent = "安装过程约需数分钟；重试只补缺失阶段；暂不安装也可继续使用内容源兜底渲染，不影响正常推送";
     }
   }
 
@@ -4256,10 +4551,28 @@
         installBtn.disabled = true;
         setStatus("正在启动渲染引擎安装…");
         try {
-          const res = await bridge.apiPost("poster-engine/install", { mirror: "auto" });
+          const pypiEl = $("posterEnginePypiMirror");
+          const chromiumEl = $("posterEngineChromiumMirror");
+          const mirror = pypiEl ? String(pypiEl.value || "auto") : "auto";
+          const chromiumMirror = chromiumEl ? String(chromiumEl.value || "auto") : "auto";
+          const card = $("posterEngineCard");
+          revealEngineStages(card);
+          const force = !!(card && card.dataset.engineState === "installed");
+          const res = await bridge.apiPost("poster-engine/install", { mirror: mirror, chromium_mirror: chromiumMirror, force: force });
           if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "启动安装失败");
           routeCacheInvalidate("settings");
-          renderPosterEngine({ state: "installing", installed: false, progress: 0, stage: "准备中", log: [], error: "" });
+          renderPosterEngine({
+            state: "installing",
+            installed: false,
+            progress: 0,
+            stage: "准备中",
+            log: [],
+            error: "",
+            stages: {
+              components: { state: "installing", progress: 0, detail: "准备中", error: "" },
+              browser: { state: "pending", progress: 0, detail: "等待中", error: "" }
+            }
+          });
           scheduleEnginePoll(seq);
           setStatus("已开始下载安装渲染引擎");
         } catch (e) {
@@ -4269,6 +4582,55 @@
         }
       });
     }
+    const retryHost = $("posterEngineCard");
+    if (retryHost) {
+      retryHost.querySelectorAll("[data-stage-retry]").forEach(function (retryBtn) {
+        retryBtn.addEventListener("click", async function () {
+          if (retryBtn.disabled) return;
+          retryBtn.disabled = true;
+          const mainBtn = $("posterEngineInstallBtn");
+          if (mainBtn) mainBtn.disabled = true;
+          setStatus("正在启动渲染引擎安装…");
+          try {
+            const pypiEl = $("posterEnginePypiMirror");
+            const chromiumEl = $("posterEngineChromiumMirror");
+            const mirror = pypiEl ? String(pypiEl.value || "auto") : "auto";
+            const chromiumMirror = chromiumEl ? String(chromiumEl.value || "auto") : "auto";
+          const res = await bridge.apiPost("poster-engine/install", { mirror: mirror, chromium_mirror: chromiumMirror, force: false });
+          if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "启动安装失败");
+          // 只更新失败的那一条阶段行：不整页 / 整卡重绘，也不影响另一条已完成的状态
+          revealEngineStages($("posterEngineCard"));
+          const row = retryBtn.closest("[data-engine-stage]");
+          if (row) {
+            const chip = row.querySelector("[data-stage-chip]");
+            const pctEl = row.querySelector("[data-stage-pct]");
+            const fill = row.querySelector("[data-stage-fill]");
+            const textEl = row.querySelector("[data-stage-text]");
+            row.classList.remove("is-failed");
+            row.classList.add("is-installing");
+            if (chip) {
+              chip.textContent = "进行中";
+              chip.className = "chip warn";
+            }
+            if (pctEl) pctEl.textContent = "0%";
+            if (fill) fill.style.width = "0%";
+            if (textEl) {
+              textEl.textContent = "正在启动…";
+              textEl.className = "hint engine-stage-text";
+            }
+          }
+          retryBtn.hidden = true;
+          scheduleEnginePoll(seq);
+          setStatus("已开始补装该阶段");
+        } catch (e) {
+          retryBtn.disabled = false;
+          if (mainBtn) mainBtn.disabled = false;
+          setStatus("启动安装失败：" + errMsg(e), "err");
+          refreshPosterEngine(seq).catch(function () {});
+        }
+        });
+      });
+    }
     const removeBtn = $("posterEngineRemoveBtn");
     if (removeBtn) {
       removeBtn.addEventListener("click", function () {
@@ -4276,17 +4638,70 @@
         armConfirm(removeBtn, "确认删除已下载组件？", async function () {
           removeBtn.disabled = true;
           setStatus("正在删除已下载组件…");
+          const noteEl = $("posterEngineRemoveNote");
+          if (noteEl) {
+            noteEl.textContent = "";
+            noteEl.hidden = true;
+          }
           try {
             const res = await bridge.apiPost("poster-engine/remove", {});
             if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "删除失败");
             routeCacheInvalidate("settings");
-            setStatus("已删除已下载的海报渲染引擎组件", "ok");
+            const removed = Array.isArray(res.removed) ? res.removed : [];
+            const pendingItems = function (items) {
+              return (Array.isArray(items) ? items : []).map(function (item) {
+                if (typeof item === "string") return item;
+                const path = item && item.path ? String(item.path) : "";
+                const reason = item && item.reason ? String(item.reason) : "";
+                if (path && reason) return path + "（" + reason + "）";
+                return path || reason;
+              }).filter(Boolean);
+            };
+            const keptItems = pendingItems(res.kept);
+            const notRemovedItems = pendingItems(res.not_removed);
+            const noteLines = [];
+            if (notRemovedItems.length) {
+              noteLines.push("以下引擎目录不在插件数据目录内，未自动删除，请手动处理：");
+              notRemovedItems.forEach(function (line) { noteLines.push(line); });
+            }
+            if (keptItems.length) {
+              noteLines.push("以下设置文件已保留，未删除：");
+              keptItems.forEach(function (line) { noteLines.push(line); });
+            }
+            setStatus("已删除 " + removed.length + " 项，释放 " + num(res.freed_mb) + " MB", "ok");
+            if (noteEl) {
+              noteEl.textContent = noteLines.join("\n");
+              noteEl.hidden = !noteLines.length;
+            }
             await refreshPosterEngine(seq);
           } catch (e) {
             removeBtn.disabled = false;
             setStatus("删除失败：" + errMsg(e), "err");
           }
         });
+      });
+    }
+    ["posterEnginePypiMirror", "posterEngineChromiumMirror"].forEach(function (id) {
+      const sel = $(id);
+      if (sel) sel.addEventListener("change", saveEngineMirrorPrefs);
+    });
+    const probeBtn = $("posterEngineProbeBtn");
+    if (probeBtn) {
+      probeBtn.addEventListener("click", async function () {
+        if (probeBtn.disabled) return;
+        probeBtn.disabled = true;
+        const hint = $("posterEngineProbeHint");
+        if (hint) hint.textContent = "正在检测镜像延迟（约 10 秒内完成）…";
+        try {
+          const res = await bridge.apiGet("poster-engine/mirrors");
+          if (!res || res.ok === false) throw new Error((res && (res.error || res.message)) || "检测镜像延迟失败");
+          renderEngineMirrorResults(res.mirrors || {});
+          if (hint) hint.textContent = "检测完成（延迟结果仅供参考，缓存 60 秒）";
+        } catch (e) {
+          if (hint) hint.textContent = "检测失败：" + errMsg(e);
+        } finally {
+          probeBtn.disabled = false;
+        }
       });
     }
     refreshPosterEngine(seq).then(function (engine) {

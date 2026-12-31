@@ -805,7 +805,7 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
         }
 
     async def test_custom_style_uses_html_template(self):
-        """自定义模板：只走 HTML 模板 + Chromium，不查生图服务、不回退 Pillow。"""
+        """自定义模板：只走 HTML 模板 + Chromium，不回退 Pillow。"""
         provider = self._make_provider("我的自定义")
         html_path = os.path.join(self.provider_dir, "posters", "custom-ok.png")
         os.makedirs(os.path.dirname(html_path), exist_ok=True)
@@ -816,14 +816,6 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
                 "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
                 return_value=True,
             ),
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.image_available",
-                side_effect=AssertionError("重构后不应查询 AI 生图"),
-            ) as available,
-            mock.patch(
-                "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-                new=mock.AsyncMock(side_effect=AssertionError("重构后不应生图")),
-            ) as generate,
             mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
                 new=mock.AsyncMock(return_value=html_path),
@@ -843,8 +835,6 @@ class ProviderCustomStyleTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             os.path.join("provider_data", "oil_price", "posters"), kwargs["out_dir"]
         )
-        available.assert_not_called()
-        generate.assert_not_awaited()
 
     async def test_custom_style_html_failure_returns_none(self):
         """HTML 渲染失败：不再有 Pillow 兜底，直接返回 None（调用方只发文字）。"""

@@ -32,7 +32,6 @@ class WebSettingsMixin:
         assert new_prefs is not None
         self.prefs = new_prefs
         self.guard.prefs = new_prefs
-        self.renderer.image_settings = new_prefs.image_settings()
         self.delivery.prefs = new_prefs
         self.service.prefs = new_prefs
         self.flow.prefs = new_prefs

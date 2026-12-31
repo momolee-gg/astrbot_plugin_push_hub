@@ -2350,6 +2350,7 @@ class PromptProvider(FakeProvider):
     def __init__(self):
         super().__init__()
         self.prompt_ctxs = []
+        self.prompts = []
 
     async def build(self, ctx):
         self.build_calls.append(ctx)
@@ -2368,11 +2369,13 @@ class PromptProvider(FakeProvider):
         style_name = "默认池风格"
         if isinstance(styles, list) and styles and isinstance(styles[0], dict):
             style_name = str(styles[0].get("name") or style_name)
-        return f"海报[{style_name}] {content.text}"
+        prompt = f"海报[{style_name}] {content.text}"
+        self.prompts.append(prompt)
+        return prompt
 
 
 class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
-    def _scheduler_with_image(self, db):
+    def _scheduler_for_prompt(self, db):
         provider = PromptProvider()
         transport = RecordingTransport()
         transport.supports_image = True
@@ -2388,27 +2391,18 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
         )
         return scheduler, provider, transport
 
-    async def _tick_with_image(self, scheduler, now, tmp, *, call="tick"):
-        image_path = os.path.join(tmp, "poster.png")
-        with open(image_path, "wb") as fp:
-            fp.write(b"fake-png-bytes")
-        with mock.patch(
-            "astrbot_plugin_push_hub.hub.imagegen.generate_image",
-            new=mock.AsyncMock(return_value=image_path),
-        ) as generate:
-            if call == "tick":
-                summary = await scheduler.tick(now)
-            else:
-                summary = await scheduler.retry_log(now, now=FIXED_NOW)
-        return summary, generate
+    async def _run_tick(self, scheduler, now, *, call="tick"):
+        if call == "tick":
+            return await scheduler.tick(now)
+        return await scheduler.retry_log(now, now=FIXED_NOW)
 
-    def _assert_custom_style_prompt(self, provider, generate):
+    def _assert_custom_style_prompt(self, provider):
         self.assertEqual(len(provider.prompt_ctxs), 1)
         ctx = provider.prompt_ctxs[0]
         self.assertIsNotNone(ctx)
         self.assertEqual(ctx.config.get("gen_styles")[0]["name"], "测试风格")
-        generate.assert_awaited_once()
-        prompt = generate.call_args.args[1]
+        self.assertEqual(len(provider.prompts), 1)
+        prompt = provider.prompts[0]
         self.assertIn("测试风格", prompt)
         self.assertNotIn("默认池风格", prompt)
 
@@ -2416,13 +2410,12 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
         db = make_db()
         sub_id = add_subscription(db)
         add_item(db, sub_id, provider_id="prompted", time_hhmm="08:00")
-        scheduler, provider, transport = self._scheduler_with_image(db)
-        with tempfile.TemporaryDirectory() as tmp:
-            summary, generate = await self._tick_with_image(scheduler, FIXED_NOW, tmp)
+        scheduler, provider, transport = self._scheduler_for_prompt(db)
+        summary = await self._run_tick(scheduler, FIXED_NOW)
         self.assertEqual(summary["sent"], 1)
         self.assertEqual(len(provider.build_calls), 1)
-        self._assert_custom_style_prompt(provider, generate)
-        self.assertEqual(len(transport.calls), 2)
+        self._assert_custom_style_prompt(provider)
+        self.assertEqual(len(transport.calls), 1)
 
     async def test_retry_rebuild_passes_ctx_to_build_prompt(self):
         db = make_db()
@@ -2436,15 +2429,12 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
             next_retry_at="2026-12-17T08:05:00",
             attempts=1,
         )
-        scheduler, provider, transport = self._scheduler_with_image(db)
-        with tempfile.TemporaryDirectory() as tmp:
-            summary, generate = await self._tick_with_image(
-                scheduler, FIXED_NOW + timedelta(minutes=6), tmp
-            )
+        scheduler, provider, transport = self._scheduler_for_prompt(db)
+        summary = await self._run_tick(scheduler, FIXED_NOW + timedelta(minutes=6))
         self.assertEqual(summary["retried"], 1)
         self.assertEqual(summary["sent"], 1)
         self.assertEqual(len(provider.build_calls), 1)
-        self._assert_custom_style_prompt(provider, generate)
+        self._assert_custom_style_prompt(provider)
 
     async def test_retry_cache_hit_passes_ctx_to_build_prompt(self):
         db = make_db()
@@ -2479,15 +2469,12 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
             next_retry_at="2026-12-17T08:05:00",
             attempts=1,
         )
-        scheduler, provider, transport = self._scheduler_with_image(db)
-        with tempfile.TemporaryDirectory() as tmp:
-            summary, generate = await self._tick_with_image(
-                scheduler, FIXED_NOW + timedelta(minutes=6), tmp
-            )
+        scheduler, provider, transport = self._scheduler_for_prompt(db)
+        summary = await self._run_tick(scheduler, FIXED_NOW + timedelta(minutes=6))
         self.assertEqual(summary["retried"], 1)
         self.assertEqual(summary["sent"], 1)
         self.assertEqual(provider.build_calls, [])
-        self._assert_custom_style_prompt(provider, generate)
+        self._assert_custom_style_prompt(provider)
 
     async def test_manual_retry_log_passes_ctx_to_build_prompt(self):
         db = make_db()
@@ -2500,14 +2487,11 @@ class SchedulerRenderContextTest(unittest.IsolatedAsyncioTestCase):
             content_key="prompted:missing",
             status="failed",
         )
-        scheduler, provider, transport = self._scheduler_with_image(db)
-        with tempfile.TemporaryDirectory() as tmp:
-            result, generate = await self._tick_with_image(
-                scheduler, log_id, tmp, call="retry_log"
-            )
+        scheduler, provider, transport = self._scheduler_for_prompt(db)
+        result = await self._run_tick(scheduler, log_id, call="retry_log")
         self.assertTrue(result["ok"])
         self.assertTrue(result["sent"])
-        self._assert_custom_style_prompt(provider, generate)
+        self._assert_custom_style_prompt(provider)
 
 
 class NoneBuildProvider(FakeProvider):
