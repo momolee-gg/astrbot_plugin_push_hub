@@ -1331,9 +1331,7 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
             ),
             mock.patch(
                 "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
-                new=mock.AsyncMock(
-                    side_effect=AssertionError("send_mode=text 不应出图")
-                ),
+                new=mock.AsyncMock(side_effect=AssertionError("send_mode=text 不应出图")),
             ) as html_render,
         ):
             reply = await handler(self._event(), "", cctx)
@@ -1464,9 +1462,7 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
             for path in (html_path, window_path):
                 with open(path, "wb") as handle:
                     handle.write(b"png")
-            cctx = self._cctx(
-                actor=actor, db=self.db, prefs=self._prefs(), data_dir=tmp
-            )
+            cctx = self._cctx(actor=actor, db=self.db, prefs=self._prefs(), data_dir=tmp)
             with (
                 mock.patch(
                     "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
@@ -2051,9 +2047,7 @@ class OilPriceForecastCommandTest(unittest.IsolatedAsyncioTestCase):
         # 不改写 provider 存下来的配置对象（cctx.config / context 均保持原值）
         self.assertFalse(config["forecast_enable"])
         self.assertFalse(context_config["providers"]["oil_price"]["forecast_enable"])
-        self.assertEqual(
-            cctx.config, {"forecast_enable": False, "query_daily_limit": 10}
-        )
+        self.assertEqual(cctx.config, {"forecast_enable": False, "query_daily_limit": 10})
         meta = render.await_args.args[0]
         self.assertTrue(meta["forecast_enable"])
 
@@ -2066,9 +2060,7 @@ class OilPriceForecastCommandTest(unittest.IsolatedAsyncioTestCase):
             {"telegram:GroupMessage:1|u1": 1},
         )
         handler = self._handler()
-        cctx = self._cctx(
-            actor=actor, config={"query_daily_limit": 1}, state=state
-        )
+        cctx = self._cctx(actor=actor, config={"query_daily_limit": 1}, state=state)
         with mock.patch(
             "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
             new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
@@ -2107,7 +2099,12 @@ class OilPriceRegistryTest(unittest.TestCase):
         providers = build_builtin_providers(context)
         self.assertEqual(
             [type(p).__name__ for p in providers],
-            ["TestSourceProvider", "OilPriceProvider", "HoroscopeProvider", "ZodiacProvider"],
+            [
+                "TestSourceProvider",
+                "OilPriceProvider",
+                "HoroscopeProvider",
+                "ZodiacProvider",
+            ],
         )
         for provider in providers:
             self.assertIs(provider.context, context)

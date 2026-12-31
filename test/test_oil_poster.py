@@ -521,9 +521,7 @@ class OilPosterDataTest(unittest.TestCase):
         self.assertEqual(data["trend"]["year_month"], "2026-11")
         self.assertEqual(data["month"], "2026-11")
         # 月度走势不出窗口日历块
-        self.assertEqual(
-            data["countdown"], {"text_main": "", "text_sub": "", "days": None}
-        )
+        self.assertEqual(data["countdown"], {"text_main": "", "text_sub": "", "days": None})
 
     def test_window_meta_has_no_fuels_and_carries_source_tail(self):
         meta = _regular_meta(
@@ -566,9 +564,7 @@ class OilPosterDataTest(unittest.TestCase):
             in_window=False,
         )
         self.assertIsNone(
-            self.provider._build_poster_data(outside, date_obj=date(2026, 12, 24))[
-                "advice"
-            ]
+            self.provider._build_poster_data(outside, date_obj=date(2026, 12, 24))["advice"]
         )
 
 
@@ -905,6 +901,7 @@ class OilPosterRenderTest(unittest.IsolatedAsyncioTestCase):
                 text="text",
                 meta=_regular_meta(date_str=""),
             )
+
             async def write_png(*args, **kwargs):
                 with open(html_path, "wb") as handle:
                     handle.write(b"png")
@@ -952,9 +949,7 @@ class OilPosterRenderTest(unittest.IsolatedAsyncioTestCase):
                     )
                     await provider.render_image(content, ctx)
             self.assertEqual(render.await_count, 3)
-            kinds = [
-                call.args[0]["kind"] for call in render.await_args_list
-            ]
+            kinds = [call.args[0]["kind"] for call in render.await_args_list]
             self.assertEqual(kinds, ["daily", "announce", "trend"])
 
     async def test_render_image_exception_returns_none(self):

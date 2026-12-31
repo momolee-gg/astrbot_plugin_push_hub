@@ -275,8 +275,7 @@ def _lucky_entries(kind: str, section: dict[str, Any]) -> list[tuple[str, str]]:
     if entries:
         return entries
     return [
-        (label, str(section.get(field) or "").strip())
-        for label, field in _DAY_LUCKY_FIELDS
+        (label, str(section.get(field) or "").strip()) for label, field in _DAY_LUCKY_FIELDS
     ]
 
 
@@ -306,9 +305,7 @@ def _build_section_html(kind: str, section: Any) -> str:
     )
     time_text = str(data.get("time") or "").strip()
     parts: list[str] = [f'<section class="sec sec-{_escape(kind)}">']
-    parts.append(
-        f"<h3><span>{_escape(tag)}</span><em>{_escape(time_text)}</em></h3>"
-    )
+    parts.append(f"<h3><span>{_escape(tag)}</span><em>{_escape(time_text)}</em></h3>")
     if kind == schedule_rules.SECTION_MONTH:
         parts.extend(_build_month_html(data))
     else:
@@ -331,10 +328,7 @@ def _build_section_html(kind: str, section: Any) -> str:
             for label, value in lucky:
                 display = _escape(value) if value else "—"
                 parts.append(
-                    '<div class="seal">'
-                    f"<em>{_escape(label)}</em>"
-                    f"<b>{display}</b>"
-                    "</div>"
+                    f'<div class="seal"><em>{_escape(label)}</em><b>{display}</b></div>'
                 )
             parts.append("</div>")
     parts.append("</section>")
@@ -538,9 +532,15 @@ def _common_replacements(
         "date_cn": dates["date_cn"],
         "weekday": dates["weekday"],
         "scene_key": _escape(scene),
-        "career_star": str(_star_count(day.get("career_star", data_dict.get("career_star"))) or ""),
-        "money_star": str(_star_count(day.get("money_star", data_dict.get("money_star"))) or ""),
-        "love_star": str(_star_count(day.get("love_star", data_dict.get("love_star"))) or ""),
+        "career_star": str(
+            _star_count(day.get("career_star", data_dict.get("career_star"))) or ""
+        ),
+        "money_star": str(
+            _star_count(day.get("money_star", data_dict.get("money_star"))) or ""
+        ),
+        "love_star": str(
+            _star_count(day.get("love_star", data_dict.get("love_star"))) or ""
+        ),
         "career_stars": content_utils.format_stars(
             day.get("career_star", data_dict.get("career_star"))
         ),

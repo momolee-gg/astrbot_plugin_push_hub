@@ -901,9 +901,7 @@ class ZodiacProvider:
         if requested is None:
             animal = self._default_query_animal(cctx)
             if not animal:
-                return (
-                    "还没有可查询的生肖：请先订阅生肖运势，或指定生肖（如：/生肖 猴）"
-                )
+                return "还没有可查询的生肖：请先订阅生肖运势，或指定生肖（如：/生肖 猴）"
         else:
             animal = requested
         if self._quota_exhausted(config, state, event, today):
@@ -933,9 +931,7 @@ class ZodiacProvider:
         if not isinstance(poster_payload, dict) or not poster_payload:
             return text
         meta: dict[str, Any] = {
-            "form": (
-                "image_only" if send_mode == SEND_MODE_IMAGE else "text_then_image"
-            ),
+            "form": ("image_only" if send_mode == SEND_MODE_IMAGE else "text_then_image"),
             "animal": animal,
             "animal_key": ANIMAL_CODES.get(animal, ""),
             "sections": list(schedule_rules.ALL_SECTIONS),

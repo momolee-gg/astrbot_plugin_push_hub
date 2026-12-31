@@ -1506,9 +1506,7 @@ class OilWizardButtonTest(FlowTestBase):
         self.assertNotIn("将创建", confirm)
         self.assertIn("· 油价播报｜江苏｜文字 + 海报｜每天 08:30", confirm)
         self.assertIn("· 油价播报｜浙江｜文字 + 海报｜每天 08:30", confirm)
-        self.assertIn(
-            "· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）", confirm
-        )
+        self.assertIn("· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）", confirm)
         ev = await self.reply(sid, "确认")
         result = chain_text(ev.sent[-1])
         self.assertIn("🎉 订阅成功（本会话第 1 项）", result)
@@ -1537,9 +1535,7 @@ class OilWizardButtonTest(FlowTestBase):
         ev = await self.reply(sid, "1")  # 消息形态：文字 + 海报
         confirm = chain_text(ev.sent[-1])
         self.assertIn("确认订阅信息", confirm)
-        self.assertIn(
-            "· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）", confirm
-        )
+        self.assertIn("· 调价公告｜文字 + 海报｜事件触发（公告发布时推送）", confirm)
         self.assertNotIn("推送频率", confirm)
         ev = await self.reply(sid, "确认")
         self.assertIn("🎉 订阅成功（本会话第 1 项）", chain_text(ev.sent[-1]))
@@ -3070,9 +3066,7 @@ class TimeFormCardTest(FlowTestBase):
 
         all_buttons = []
         self._walk_buttons(elements[:-1], all_buttons)
-        self.assertFalse(
-            any(btn["text"]["content"] == "✏️ 自定义" for btn in all_buttons)
-        )
+        self.assertFalse(any(btn["text"]["content"] == "✏️ 自定义" for btn in all_buttons))
         self.assertTrue(any(btn["text"]["content"] == "09:00" for btn in all_buttons))
 
         # 主卡片组件副本剔除了「自定义」按钮，提交按钮与其它按钮超时一致
@@ -3189,17 +3183,13 @@ class TimeFormCardTest(FlowTestBase):
         self.assertEqual(form["tag"], "form")
         self.assertEqual(form["elements"][0]["default_value"], "25:61")
         markdown_text = "\n".join(
-            str(el.get("content") or "")
-            for el in elements
-            if el.get("tag") == "markdown"
+            str(el.get("content") or "") for el in elements if el.get("tag") == "markdown"
         )
         self.assertIn("时间格式应为 HH:MM（如 08:30）", markdown_text)
         self.assertIn("推送时间（HH:MM）", markdown_text)
         all_buttons = []
         self._walk_buttons(elements, all_buttons)
-        self.assertFalse(
-            any(btn["text"]["content"] == "✏️ 自定义" for btn in all_buttons)
-        )
+        self.assertFalse(any(btn["text"]["content"] == "✏️ 自定义" for btn in all_buttons))
         loaded = load_draft(self.db, PRIVATE_UMO, "ou_1")
         self.assertEqual(loaded.step_key, "time")
         self.assertEqual(loaded.ui_state.get("time_input"), "25:61")

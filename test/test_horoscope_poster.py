@@ -164,7 +164,6 @@ class HoroscopePosterSpecTest(_RegistryIsolation, unittest.TestCase):
         self.assertNotIn("text_enable", values)
         self.assertNotIn("poster_enable", values)
 
-
     def test_resolvers_and_route_prefix(self):
         spec = poster_kit.build_poster_spec()
         kit = PosterKit(spec)

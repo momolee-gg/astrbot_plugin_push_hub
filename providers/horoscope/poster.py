@@ -23,7 +23,7 @@ from astrbot.api import logger
 from ...hub.poster import palette as poster_palette
 from . import content as content_utils
 from . import schedule_rules
-from .params import DEFAULT_GEN_STYLE_MODE, DEFAULT_GEN_STYLES, GEN_STYLE_MODES
+from .params import DEFAULT_GEN_STYLE_MODE, GEN_STYLE_MODES
 
 CANVAS_W = 1080
 CANVAS_H = 1440
@@ -312,8 +312,6 @@ def resolve_palette(style_name: Any) -> dict[str, Any]:
     """按风格名/别名取配色定义（未知回退默认风格）。"""
     key = resolve_poster_style_key(style_name)
     return dict(_PALETTES.get(key, _PALETTES[DEFAULT_STYLE_KEY]))
-
-
 
 
 def normalize_gen_styles(styles: Any) -> list[dict[str, Any]]:

@@ -885,9 +885,7 @@ class HoroscopeCommandTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(meta["send_mode"], "both")
             self.assertEqual(meta["form"], "text_then_image")
             self.assertEqual(meta["sections"], list(schedule_rules.ALL_SECTIONS))
-            self.assertEqual(
-                meta["poster"]["sections"], list(schedule_rules.ALL_SECTIONS)
-            )
+            self.assertEqual(meta["poster"]["sections"], list(schedule_rules.ALL_SECTIONS))
             self.assertEqual(kwargs["data_dir"], expected_dir)
             self.assertEqual(kwargs["config"]["app_key"], "own-key")
         finally:
@@ -1020,9 +1018,7 @@ class HoroscopeCommandTest(unittest.IsolatedAsyncioTestCase):
                 self.provider, "_active_query_items", return_value=[{"params": params}]
             ):
                 with self._patch_fetch():
-                    reply = await handler(
-                        None, "狮子座", self._cctx(state=FakeState())
-                    )
+                    reply = await handler(None, "狮子座", self._cctx(state=FakeState()))
             self.assertIsInstance(reply, CommandReply)
             self.assertEqual(self.poster_mock.call_args.args[0]["send_mode"], "both")
 

@@ -394,7 +394,9 @@ def _section_payload(key: str, section: Any) -> dict[str, Any]:
         "kind": key,
         "tag": schedule_rules.SECTION_LABELS.get(key, key),
         "time": _format_section_time(key, getattr(section, "time", "")),
-        "career_star": 0 if is_month else _star_count(getattr(section, "career_star", None)),
+        "career_star": 0
+        if is_month
+        else _star_count(getattr(section, "career_star", None)),
         "money_star": 0 if is_month else _star_count(getattr(section, "money_star", None)),
         "love_star": 0 if is_month else _star_count(getattr(section, "love_star", None)),
         "career_txt": _clean_text(getattr(section, "career_txt", "")),
@@ -402,8 +404,12 @@ def _section_payload(key: str, section: Any) -> dict[str, Any]:
         "love_txt": _clean_text(getattr(section, "love_txt", "")),
         "lucky_color": _clean_text(getattr(section, "lucky_color", "")) if is_day else "",
         "lucky_num": _clean_text(getattr(section, "lucky_num", "")) if is_day else "",
-        "lucky_direction": _clean_text(getattr(section, "lucky_direction", "")) if is_day else "",
-        "lucky_jewelry": _clean_text(getattr(section, "lucky_jewelry", "")) if is_day else "",
+        "lucky_direction": _clean_text(getattr(section, "lucky_direction", ""))
+        if is_day
+        else "",
+        "lucky_jewelry": _clean_text(getattr(section, "lucky_jewelry", ""))
+        if is_day
+        else "",
         "lucky_noble": _clean_text(getattr(section, "lucky_noble", "")) if is_day else "",
         "total_txt": _clean_text(getattr(section, "total_txt", "")),
         "summary_txt": _clean_text(getattr(section, "summary_txt", "")),
@@ -582,9 +588,7 @@ def sample_zodiac_data(day_text: str = "") -> Any:
         tomorrow=_sample_section(
             tomorrow.strftime("%Y%m%d"), kind=schedule_rules.SECTION_TOMORROW
         ),
-        month=_sample_section(
-            day.strftime("%Y%m"), kind=schedule_rules.SECTION_MONTH
-        ),
+        month=_sample_section(day.strftime("%Y%m"), kind=schedule_rules.SECTION_MONTH),
     )
 
 

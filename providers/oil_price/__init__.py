@@ -232,7 +232,10 @@ def _fuel_badge(fuel: str, prediction: Any) -> tuple[str, str]:
     ):
         try:
             low, high = sorted(
-                (abs(float(per_ton_min)) * coefficient, abs(float(per_ton_max)) * coefficient)
+                (
+                    abs(float(per_ton_min)) * coefficient,
+                    abs(float(per_ton_max)) * coefficient,
+                )
             )
         except (TypeError, ValueError):
             low = high = None

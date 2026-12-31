@@ -2868,14 +2868,9 @@ class SubscriptionFlow:
         data = getattr(action, "data", None)
         if not isinstance(data, dict):
             return False
-        return (
-            str(data.get("s")) == str(step_key)
-            and str(data.get("v")) == "__custom__"
-        )
+        return str(data.get("s")) == str(step_key) and str(data.get("v")) == "__custom__"
 
-    def _strip_custom_time_buttons(
-        self, components: list[Any], step_key: str
-    ) -> list[Any]:
+    def _strip_custom_time_buttons(self, components: list[Any], step_key: str) -> list[Any]:
         """构造剔除「自定义」按钮后的组件副本；按钮删空的行整行移除。"""
         if ActionRow is None:
             return list(components)
@@ -2970,9 +2965,7 @@ class SubscriptionFlow:
                     Button(
                         id="push_hub_time_submit",
                         label="确认",
-                        action=Button.CallbackAction(
-                            data={"s": step_key, "v": "__form__"}
-                        ),
+                        action=Button.CallbackAction(data={"s": step_key, "v": "__form__"}),
                         style=Button.Style.PRIMARY,
                     )
                 ],
@@ -3048,9 +3041,7 @@ class SubscriptionFlow:
             step_key = STEP_TIME
             if isinstance(time_form, dict):
                 step_key = str(time_form.get("step_key") or STEP_TIME)
-                filtered_components = self._strip_custom_time_buttons(
-                    components, step_key
-                )
+                filtered_components = self._strip_custom_time_buttons(components, step_key)
             card = build_card(filtered_components, message_type)
             if not isinstance(card, dict):
                 return None
@@ -3856,8 +3847,7 @@ class SubscriptionFlow:
         if self._is_duplicate_click(umo, sender_id, data, self._click_context_key(draft)):
             return
         is_form_submit = (
-            isinstance(data.get("__form__"), dict)
-            or str(data.get("v")) == "__form__"
+            isinstance(data.get("__form__"), dict) or str(data.get("v")) == "__form__"
         )
         if draft.ui_state.get("awaiting_text") and not is_form_submit:
             await self._send_plain(event, "当前步骤请直接发文字")

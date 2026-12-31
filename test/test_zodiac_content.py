@@ -6,15 +6,20 @@ from datetime import date, datetime
 from unittest import mock
 
 from astrbot_plugin_push_hub.hub.netguard import NetGuardError
-from astrbot_plugin_push_hub.providers.zodiac import content, params, schedule_rules, sources
+from astrbot_plugin_push_hub.providers.zodiac import (
+    content,
+    params,
+    schedule_rules,
+    sources,
+)
 from astrbot_plugin_push_hub.providers.zodiac.params import (
     ANIMAL_CODES,
     ANIMAL_EMOJI,
     ANIMAL_LABELS,
     ANIMAL_NAMES_BY_CODE,
     DEFAULT_ANIMAL,
-    DEFAULT_GEN_STYLES,
     DEFAULT_GEN_STYLE_MODE,
+    DEFAULT_GEN_STYLES,
     FETCH_MIN_INTERVAL_SECONDS,
     GEN_STYLE_MODES,
     QUERY_DAILY_LIMIT_DEFAULT,
@@ -305,7 +310,9 @@ class ShowApiParseTest(unittest.TestCase):
         self.assertEqual(restored.shenxiao, "子鼠")
         self.assertEqual(restored.section("day").career_star, 3)
         self.assertEqual(restored.section("day").lucky_noble, "属牛的人")
-        self.assertEqual(restored.section("month").total_txt, data.section("month").total_txt)
+        self.assertEqual(
+            restored.section("month").total_txt, data.section("month").total_txt
+        )
         self.assertIsNone(sources.ZodiacData.from_dict({}).section("day"))
         self.assertTrue(isinstance(sources.ZodiacData.from_dict("bad"), sources.ZodiacData))
 
@@ -387,9 +394,7 @@ class ShowApiParseTest(unittest.TestCase):
             )
         self.assertIn("server busy", str(ctx2.exception))
         with self.assertRaises(sources.SourceRequestError):
-            sources.parse_showapi_2219_1(
-                _response({"ret_code": 1, "remark": "参数错误"})
-            )
+            sources.parse_showapi_2219_1(_response({"ret_code": 1, "remark": "参数错误"}))
 
     def test_parse_rejects_non_json_and_bad_shape(self):
         with self.assertRaises(sources.SourceParseError):
@@ -437,9 +442,7 @@ class ShowApiParseTest(unittest.TestCase):
         self.assertIn("needMonth=0", query)
 
     def test_share_key_uses_fingerprint_not_plaintext(self):
-        key = sources.share_key(
-            date(2026, 12, 28), "shu", "secret-key", "2026-12-28T08:00"
-        )
+        key = sources.share_key(date(2026, 12, 28), "shu", "secret-key", "2026-12-28T08:00")
         self.assertNotIn("secret-key", "".join(str(part) for part in key))
         self.assertEqual(key[0], "zodiac")
         self.assertEqual(key[1], "2026-12-28")
@@ -488,11 +491,15 @@ class ZodiacFetchTest(unittest.TestCase):
         ).encode("utf-8")
         good = _response().encode("utf-8")
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources,
-            "guarded_request",
-            side_effect=[(200, rate_limit), (200, rate_limit), (200, good)],
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources,
+                "guarded_request",
+                side_effect=[(200, rate_limit), (200, rate_limit), (200, good)],
+            ) as request,
+        ):
             data = sources.fetch_sx(
                 "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
             )
@@ -510,13 +517,15 @@ class ZodiacFetchTest(unittest.TestCase):
             ensure_ascii=False,
         ).encode("utf-8")
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, rate_limit)
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", return_value=(200, rate_limit)
+            ) as request,
+        ):
             with self.assertRaises(sources.SourceRateLimitError):
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0)
         # 首次 + 3 次退避重试 = 4 次调用，退避 5s / 15s / 45s
         self.assertEqual(request.call_count, 4)
         self.assertEqual(clock.sleeps, [5.0, 15.0, 45.0])
@@ -525,9 +534,13 @@ class ZodiacFetchTest(unittest.TestCase):
         clock = FakeClock()
         good = _response().encode("utf-8")
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, good)
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", return_value=(200, good)
+            ) as request,
+        ):
             first = sources.fetch_sx(
                 "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
             )
@@ -543,9 +556,13 @@ class ZodiacFetchTest(unittest.TestCase):
         clock = FakeClock()
         good = _response().encode("utf-8")
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, good)
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", return_value=(200, good)
+            ) as request,
+        ):
             first = sources.fetch_sx(
                 "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
             )
@@ -566,17 +583,17 @@ class ZodiacFetchTest(unittest.TestCase):
         auth_error = json.dumps(
             {"showapi_res_code": -1003, "showapi_res_error": "appKey err"}
         ).encode("utf-8")
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, auth_error)
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", return_value=(200, auth_error)
+            ) as request,
+        ):
             with self.assertRaises(sources.SourceAuthError) as first:
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0)
             with self.assertRaises(sources.SourceAuthError) as second:
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 1), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 1), retries=0)
         self.assertEqual(request.call_count, 1)
         self.assertIsNot(first.exception, second.exception)
         self.assertIn("appKey", str(second.exception))
@@ -584,17 +601,17 @@ class ZodiacFetchTest(unittest.TestCase):
     def test_guard_failure_is_cached(self):
         clock = FakeClock()
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", side_effect=NetGuardError("non-public")
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", side_effect=NetGuardError("non-public")
+            ) as request,
+        ):
             with self.assertRaises(sources.SourceGuardError):
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0)
             with self.assertRaises(sources.SourceGuardError):
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0)
         self.assertEqual(request.call_count, 1)
 
     def test_rate_limit_failure_is_not_cached(self):
@@ -603,9 +620,13 @@ class ZodiacFetchTest(unittest.TestCase):
             {"showapi_res_code": -1009, "showapi_res_error": "调用过于频繁"}
         ).encode("utf-8")
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, rate_limit)
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", return_value=(200, rate_limit)
+            ) as request,
+        ):
             for _ in range(2):
                 with self.assertRaises(sources.SourceRateLimitError):
                     sources.fetch_sx(
@@ -618,9 +639,13 @@ class ZodiacFetchTest(unittest.TestCase):
         clock = FakeClock()
         empty = _response({"ret_code": 0, "sx": "shu"}).encode("utf-8")
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, empty)
-        ) as request:
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(
+                sources, "guarded_request", return_value=(200, empty)
+            ) as request,
+        ):
             for _ in range(2):
                 with self.assertRaises(sources.SourceEmptyError):
                     sources.fetch_sx(
@@ -641,13 +666,13 @@ class ZodiacFetchTest(unittest.TestCase):
     def test_fetch_http_non_200_and_business_error(self):
         clock = FakeClock()
         patches = self._patch_clock(clock)
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(500, b"")
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(sources, "guarded_request", return_value=(500, b"")),
         ):
             with self.assertRaises(sources.SourceRequestError) as ctx:
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0)
         self.assertIn("HTTP 500", str(ctx.exception))
         sources.reset_fetch_state()
         clock = FakeClock()
@@ -655,13 +680,13 @@ class ZodiacFetchTest(unittest.TestCase):
         busy = json.dumps(
             {"showapi_res_code": 1, "showapi_res_error": "server busy"}
         ).encode("utf-8")
-        with patches[0], patches[1], mock.patch.object(
-            sources, "guarded_request", return_value=(200, busy)
+        with (
+            patches[0],
+            patches[1],
+            mock.patch.object(sources, "guarded_request", return_value=(200, busy)),
         ):
             with self.assertRaises(sources.SourceRequestError) as ctx2:
-                sources.fetch_sx(
-                    "key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0
-                )
+                sources.fetch_sx("key", "shu", now=datetime(2026, 12, 28, 9, 0), retries=0)
         self.assertIn("server busy", str(ctx2.exception))
 
 

@@ -95,20 +95,14 @@ class CommandsMixin:
                         yield chain
                     return
                 except Exception as exc:
-                    logger.warning(
-                        f"[推送中心][commands] 命令图片消息构造失败: {exc}"
-                    )
+                    logger.warning(f"[推送中心][commands] 命令图片消息构造失败: {exc}")
                     if has_text:
                         yield event.plain_result(text)
                     else:
-                        yield event.plain_result(
-                            "❌ 命令返回的图片无法发送，请稍后重试"
-                        )
+                        yield event.plain_result("❌ 命令返回的图片无法发送，请稍后重试")
                     return
             else:
-                logger.warning(
-                    f"[推送中心][commands] 命令返回图片不存在: {image_path}"
-                )
+                logger.warning(f"[推送中心][commands] 命令返回图片不存在: {image_path}")
                 if has_text:
                     yield event.plain_result(text)
                 else:

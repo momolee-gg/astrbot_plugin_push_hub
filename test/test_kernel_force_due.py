@@ -685,9 +685,7 @@ class OilSchedulerForceDueTest(unittest.IsolatedAsyncioTestCase):
                     "astrbot_plugin_push_hub.hub.htmlshot.engine_ready",
                     return_value=True,
                 ),
-                mock.patch.object(
-                    provider, "_poster_output_dir", return_value=posters_dir
-                ),
+                mock.patch.object(provider, "_poster_output_dir", return_value=posters_dir),
                 mock.patch(
                     "astrbot_plugin_push_hub.providers.oil_price.poster_html.render_poster_html",
                     new=mock.AsyncMock(return_value=image_path),
