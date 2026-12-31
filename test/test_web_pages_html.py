@@ -140,7 +140,6 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             "routeCacheGet(",
             "routeCacheSet(",
             "routeCacheInvalidate(",
-            "pulseRouteEnter(cached)",
             "logImageCache = new Map()",
             "logImageLoading = new Set()",
             "logPreviewImageHtml(",
@@ -180,10 +179,10 @@ class ConfigPagesHtmlTest(unittest.TestCase):
             'routeCacheInvalidate("settings")',
             self._script_slice("function bindPosterEngine", "async function loadSettings"),
         )
-        # 缓存命中时不播动画、不强制回流
-        pulse = self._script_slice("function pulseRouteEnter", "async function route")
-        self.assertIn("if (cached)", pulse)
-        self.assertIn("void app.offsetWidth", pulse)
+        # 路由切换不再播入场动画，也不再强制回流（性能优化后已整体移除）
+        self.assertNotIn("pulseRouteEnter", self.script)
+        self.assertNotIn("route-enter", self.script)
+        self.assertNotIn("void app.offsetWidth", self.script)
 
     def test_required_copy_and_actions_present(self):
         for text in (

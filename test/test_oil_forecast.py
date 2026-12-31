@@ -112,6 +112,56 @@ class OilForecastInstitutionTest(unittest.TestCase):
         self.assertEqual(pred.per_liter, {})
         self.assertEqual(len(pred.sources), 3)
 
+    def test_ignore_window_uses_institutions_outside_window(self):
+        pred = compute_prediction(
+            today=date(2026, 12, 20),
+            local_article=_local(),
+            sci99=_sci99(),
+            jlc=_jlc(),
+            ignore_window=True,
+        )
+        self.assertEqual(pred.tier, "range")
+        self.assertEqual(pred.source, "inst")
+        # 窗口期字段保持真实值，仅跳过窗口期闸门
+        self.assertFalse(pred.in_window)
+        self.assertEqual(pred.days_to_window, 4)
+        self.assertEqual(pred.direction, "down")
+        self.assertEqual(pred.per_ton, -315.0)
+        self.assertEqual(pred.per_ton_min, -330.0)
+        self.assertEqual(pred.per_ton_max, -300.0)
+        self.assertTrue(any("强制查询输出机构预测" in note for note in pred.notes))
+        self.assertFalse(any("不输出预测数值" in note for note in pred.notes))
+
+    def test_ignore_window_without_institutions_is_still_countdown(self):
+        pred = compute_prediction(
+            today=date(2026, 12, 20),
+            official_records=[OfficialAdjustment(PREV_EFF)],
+            showapi_window_date=WINDOW,
+            ignore_window=True,
+        )
+        self.assertFalse(pred.in_window)
+        self.assertEqual(pred.tier, "countdown")
+        self.assertIsNone(pred.per_ton)
+
+    def test_ignore_window_respects_forecast_disable_and_repost_guard(self):
+        disabled = compute_prediction(
+            today=date(2026, 12, 20),
+            local_article=_local(),
+            forecast_enable=False,
+            ignore_window=True,
+        )
+        self.assertEqual(disabled.tier, "countdown")
+        self.assertIsNone(disabled.per_ton)
+        guarded = compute_prediction(
+            today=date(2026, 12, 24),
+            now=datetime(2026, 12, 24, 13, 0),
+            local_article=_local(published=datetime(2026, 12, 24, 9, 0)),
+            ignore_window=True,
+        )
+        self.assertEqual(guarded.tier, "countdown")
+        self.assertEqual(guarded.source, "self")
+        self.assertIsNone(guarded.per_ton)
+
     def test_window_boundaries_d_minus_3_and_d_inclusive(self):
         for today, days in ((date(2026, 12, 21), 3), (date(2026, 12, 24), 0)):
             pred = compute_prediction(
@@ -837,6 +887,39 @@ class OilForecastOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         fetch_local.assert_called_once_with(url)
         fetch_sci99.assert_called_once()
         fetch_jlc.assert_called_once()
+
+    async def test_run_forecast_ignore_window_outputs_prediction_outside_window(self):
+        state = FakeState()
+        with (
+            mock.patch.object(
+                sources,
+                "fetch_official_adjustments",
+                return_value=[OfficialAdjustment(PREV_EFF)],
+            ),
+            mock.patch.object(
+                sources,
+                "discover_bendibao_url",
+                return_value="https://m.bendibao.com/show999859.html",
+            ),
+            mock.patch.object(sources, "fetch_bendibao_article", return_value=_local()),
+            mock.patch.object(sources, "fetch_sci99_refined_oil", return_value=_sci99()),
+            mock.patch.object(sources, "fetch_jlc_chengpy", return_value=_jlc()),
+        ):
+            pred, _ = await run_forecast(
+                config={
+                    "inst_sources": ["bendibao", "sci99", "jlc"],
+                    "inst_verify": True,
+                },
+                province="江苏",
+                state=state,
+                now=datetime(2026, 12, 20, 9, 0),
+                ignore_window=True,
+            )
+        self.assertEqual(pred.tier, "range")
+        self.assertEqual(pred.direction, "down")
+        self.assertFalse(pred.in_window)
+        self.assertEqual(pred.days_to_window, 4)
+        self.assertEqual(pred.per_ton, -315.0)
 
     async def test_run_forecast_window_days_controls_in_window(self):
         config = {

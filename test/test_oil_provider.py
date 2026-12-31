@@ -560,7 +560,7 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
         )
 
         commands = self.provider.commands()
-        self.assertEqual(len(commands), 2)
+        self.assertEqual(len(commands), 3)
         for spec in commands:
             self.assertIsInstance(spec, CommandSpec)
             self.assertTrue(spec.requires_subscription)
@@ -571,6 +571,11 @@ class OilPriceCommandsAndHealthTest(unittest.IsolatedAsyncioTestCase):
         window = commands[1]
         self.assertEqual(window.command, "调价窗口")
         self.assertEqual(window.aliases, [])
+        forecast = commands[2]
+        self.assertEqual(forecast.command, "调价预测")
+        self.assertEqual(forecast.aliases, [])
+        self.assertTrue(forecast.requires_subscription)
+        self.assertTrue(callable(forecast.handler))
         pred = Prediction(
             tier="countdown",
             source="self",
@@ -1136,13 +1141,15 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
             days_to_window=2,
         )
 
-    def _cctx(self, actor=None, db=None, *, config=None, prefs=None, data_dir=""):
+    def _cctx(
+        self, actor=None, db=None, *, config=None, prefs=None, data_dir="", state=None
+    ):
         from astrbot_plugin_push_hub.hub.commands import CommandContext
 
         return CommandContext(
             provider_id="oil_price",
             config=dict(config or {}),
-            state=None,
+            state=state,
             data_dir=data_dir,
             today="2026-12-18",
             prefs=prefs,
@@ -1634,6 +1641,456 @@ class OilPriceQuerySubscriptionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(OilPriceProvider._resolve_province("浙江"), "浙江")
         self.assertIsNone(OilPriceProvider._resolve_province("火星"))
         self.assertIsNone(OilPriceProvider._resolve_province("火星", "浙江"))
+
+
+class OilPriceForecastCommandTest(unittest.IsolatedAsyncioTestCase):
+    class _State:
+        def __init__(self):
+            self.data = {}
+
+        def get(self, provider_id, key, default=None):
+            return self.data.get((provider_id, key), default)
+
+        def set(self, provider_id, key, value):
+            self.data[(provider_id, key)] = value
+
+    def setUp(self):
+        self.provider = OilPriceProvider()
+        self.db = _make_oil_db()
+        self.addCleanup(self.db.close)
+
+    def _prices(self):
+        from astrbot_plugin_push_hub.providers.oil_price.sources import (
+            FuelQuote,
+            ProvincePrices,
+        )
+
+        return ProvincePrices(
+            fuels={
+                "92": FuelQuote(7.99, 7.75, 0.24, 3.2),
+                "95": FuelQuote(8.49, 8.25, 0.24, 3.0),
+            },
+            next_change_time="20261225",
+        )
+
+    def _pred(self):
+        from astrbot_plugin_push_hub.providers.oil_price.forecast import Prediction
+
+        return Prediction(
+            tier="range",
+            source="inst",
+            window_date=date(2026, 12, 24),
+            direction="down",
+            per_ton=-315.0,
+            per_ton_min=-330.0,
+            per_ton_max=-300.0,
+            per_liter={"92": -0.25},
+            in_window=True,
+            days_to_window=2,
+        )
+
+    def _handler(self):
+        spec = next(item for item in self.provider.commands() if item.command == "调价预测")
+        return spec.handler
+
+    def _cctx(self, *, actor=None, config=None, state=None, data_dir=""):
+        from astrbot_plugin_push_hub.hub.commands import CommandContext
+
+        return CommandContext(
+            provider_id="oil_price",
+            config=dict(config or {}),
+            state=state,
+            data_dir=data_dir,
+            today="2026-12-18",
+            prefs=SimpleNamespace(),
+            actor=actor,
+            db=self.db,
+        )
+
+    @staticmethod
+    def _event():
+        async def fake_send(chain):
+            return None
+
+        return SimpleNamespace(
+            unified_msg_origin="telegram:GroupMessage:1",
+            get_sender_id=lambda: "u1",
+            send=fake_send,
+        )
+
+    def _subscribe(self, send_mode, *, fuels=None):
+        from astrbot_plugin_push_hub.hub.permissions import Actor
+
+        umo = "telegram:GroupMessage:1"
+        _insert_oil_item(
+            self.db,
+            umo,
+            {
+                "province": ["江苏"],
+                "fuels": fuels or ["92"],
+                "send_mode": send_mode,
+            },
+        )
+        return Actor(umo=umo, sender_id="u1", scope="group")
+
+    async def test_forecast_command_send_mode_text_uses_push_text_logic(self):
+        actor = self._subscribe("text")
+        state = self._State()
+        handler = self._handler()
+        cctx = self._cctx(actor=actor, state=state)
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+            ),
+            mock.patch.object(
+                self.provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(side_effect=AssertionError("send_mode=text 不应出图")),
+            ) as render,
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, str)
+        # 与推送同口径：油号行带预测后缀 + 摘要行 + 加油建议 + 调价窗口
+        self.assertIn("江苏油价（12-18）", reply)
+        self.assertIn("92 号汽油：7.99 元/升（预测 ↓降约 0.24~0.26）", reply)
+        self.assertIn("⚡ 预计每吨下调约 300–330 元，以发改委公告为准", reply)
+        self.assertIn("⛽ 加油建议", reply)
+        render.assert_not_awaited()
+        # 成功后写预测快照并扣一次配额
+        saved = state.get("oil_price", "predict:2026-12-24")
+        self.assertIsInstance(saved, dict)
+        self.assertEqual(saved["tier"], "range")
+        bucket = state.get("oil_price", "quota:2026-12-18")
+        self.assertEqual(bucket["telegram:GroupMessage:1|u1"], 1)
+
+    async def test_forecast_command_send_mode_image_returns_poster_only(self):
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+
+        actor = self._subscribe("image")
+        handler = self._handler()
+        cctx = self._cctx(actor=actor)
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+            ),
+            mock.patch.object(
+                self.provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(return_value="/tmp/poster.png"),
+            ) as render,
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, CommandReply)
+        self.assertEqual(reply.text, "")
+        self.assertEqual(reply.image_path, "/tmp/poster.png")
+        render.assert_awaited_once()
+        meta = render.await_args.args[0]
+        self.assertEqual(meta["form"], "image_only")
+        self.assertEqual(meta["kind"], "regular")
+        self.assertEqual(meta["province"], "江苏")
+        self.assertTrue(meta["forecast_enable"])
+        self.assertTrue(meta["in_window"])
+        self.assertEqual(meta["prediction"]["tier"], "range")
+        self.assertIn("fuels", meta["province_prices"])
+
+    async def test_forecast_command_send_mode_both_keeps_text_and_poster(self):
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+
+        actor = self._subscribe("both")
+        handler = self._handler()
+        cctx = self._cctx(actor=actor)
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+            ),
+            mock.patch.object(
+                self.provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(return_value="/tmp/poster.png"),
+            ) as render,
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, CommandReply)
+        self.assertIn("江苏油价", reply.text)
+        self.assertIn("（预测", reply.text)
+        self.assertEqual(reply.image_path, "/tmp/poster.png")
+        self.assertEqual(render.await_args.args[0]["form"], "text_then_image")
+
+    async def test_forecast_command_unavailable_messages_skip_poster_and_quota(self):
+        from astrbot_plugin_push_hub.providers.oil_price.forecast import Prediction
+
+        cases = [
+            (
+                Prediction(
+                    tier="countdown",
+                    source="self",
+                    window_date=date(2026, 12, 24),
+                    in_window=False,
+                    days_to_window=6,
+                ),
+                "暂未查到机构调价预测数据，下次调价窗口：12-24（还有 6 天）",
+            ),
+            (
+                Prediction(
+                    tier="countdown",
+                    source="self",
+                    window_date=date(2026, 12, 24),
+                    in_window=True,
+                    days_to_window=2,
+                ),
+                "暂未查到机构调价预测数据，请稍后再试，以发改委公告为准",
+            ),
+            (
+                Prediction(
+                    tier="countdown",
+                    source="self",
+                    window_date=None,
+                    in_window=False,
+                    notes=["无机构预测数据", "缺少调价窗口日，暂无预测数值"],
+                ),
+                "缺少调价窗口日，暂无调价预测",
+            ),
+            (
+                Prediction(
+                    tier="official",
+                    source="official",
+                    window_date=date(2026, 12, 23),
+                    direction="down",
+                    per_ton=320.0,
+                    in_window=False,
+                    days_to_window=-1,
+                ),
+                "本期调价已由发改委公布（12-24 生效，汽油每吨-320元），暂无新的调价预测",
+            ),
+        ]
+        actor = self._subscribe("both")
+        handler = self._handler()
+        for pred, expected in cases:
+            state = self._State()
+            cctx = self._cctx(actor=actor, state=state)
+            with (
+                self.subTest(expected=expected),
+                mock.patch(
+                    "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                    new=mock.AsyncMock(return_value=(pred, self._prices())),
+                ) as run_mock,
+                mock.patch.object(
+                    self.provider,
+                    "_render_oil_poster",
+                    new=mock.AsyncMock(side_effect=AssertionError("查不到预测不应出图")),
+                ),
+            ):
+                reply = await handler(self._event(), "", cctx)
+                run_mock.assert_awaited_once()
+                self.assertIsInstance(reply, str)
+                self.assertEqual(reply, expected)
+                self.assertNotIn("不在调价窗口期", reply)
+                self.assertEqual(state.data, {})
+
+    async def test_forecast_command_outside_window_text_still_outputs_prediction(self):
+        from astrbot_plugin_push_hub.providers.oil_price.forecast import Prediction
+
+        actor = self._subscribe("text")
+        state = self._State()
+        handler = self._handler()
+        cctx = self._cctx(actor=actor, state=state)
+        pred = Prediction(
+            tier="range",
+            source="inst",
+            window_date=date(2026, 12, 24),
+            direction="down",
+            per_ton=-315.0,
+            per_ton_min=-330.0,
+            per_ton_max=-300.0,
+            per_liter={"92": -0.25},
+            in_window=False,
+            days_to_window=6,
+        )
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, self._prices())),
+            ) as run_mock,
+            mock.patch.object(
+                self.provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(side_effect=AssertionError("send_mode=text 不应出图")),
+            ),
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, str)
+        # 窗口期外强制查询仍出预测后缀与摘要行
+        self.assertIn("92 号汽油：7.99 元/升（预测 ↓降约 0.24~0.26）", reply)
+        self.assertIn("⚡ 预计每吨下调约 300–330 元，以发改委公告为准", reply)
+        # 明确标注非窗口期仅供参考
+        self.assertIn("当前非调价窗口期", reply)
+        self.assertIn("仅供参考", reply)
+        self.assertTrue(run_mock.await_args.kwargs["ignore_window"])
+        self.assertTrue(run_mock.await_args.kwargs["config"]["forecast_enable"])
+        # 窗口期外不写 predict 缓存，成功仍扣配额
+        self.assertIsNone(state.get("oil_price", "predict:2026-12-24"))
+        bucket = state.get("oil_price", "quota:2026-12-18")
+        self.assertEqual(bucket["telegram:GroupMessage:1|u1"], 1)
+
+    async def test_forecast_command_outside_window_poster_forecast_visible(self):
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+        from astrbot_plugin_push_hub.providers.oil_price.forecast import Prediction
+
+        actor = self._subscribe("image")
+        state = self._State()
+        handler = self._handler()
+        cctx = self._cctx(actor=actor, state=state)
+        pred = Prediction(
+            tier="range",
+            source="inst",
+            window_date=date(2026, 12, 24),
+            direction="down",
+            per_ton=-315.0,
+            per_ton_min=-330.0,
+            per_ton_max=-300.0,
+            per_liter={"92": -0.25},
+            in_window=False,
+            days_to_window=6,
+        )
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, self._prices())),
+            ),
+            mock.patch.object(
+                self.provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(return_value="/tmp/poster.png"),
+            ) as render,
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, CommandReply)
+        self.assertEqual(reply.image_path, "/tmp/poster.png")
+        meta = render.await_args.args[0]
+        self.assertTrue(meta["forecast_enable"])
+        self.assertTrue(meta["forecast_force"])
+        self.assertFalse(meta["in_window"])
+        data = self.provider._build_poster_data(meta, date_obj=date(2026, 12, 18))
+        self.assertEqual(
+            data["forecast_text"], "预计每吨下调约 300–330 元，以发改委公告为准"
+        )
+        self.assertEqual(data["fuels"][0]["badge"], "0.24~0.26")
+        self.assertEqual(data["fuels"][0]["badge_kind"], "down")
+        self.assertIsNone(state.get("oil_price", "predict:2026-12-24"))
+        bucket = state.get("oil_price", "quota:2026-12-18")
+        self.assertEqual(bucket["telegram:GroupMessage:1|u1"], 1)
+
+    async def test_forecast_command_outside_window_both_keeps_text_and_poster(self):
+        from astrbot_plugin_push_hub.hub.commands import CommandReply
+        from astrbot_plugin_push_hub.providers.oil_price.forecast import Prediction
+
+        actor = self._subscribe("both")
+        state = self._State()
+        handler = self._handler()
+        cctx = self._cctx(actor=actor, state=state)
+        pred = Prediction(
+            tier="range",
+            source="inst",
+            window_date=date(2026, 12, 24),
+            direction="down",
+            per_ton=-315.0,
+            per_ton_min=-330.0,
+            per_ton_max=-300.0,
+            per_liter={"92": -0.25},
+            in_window=False,
+            days_to_window=6,
+        )
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(pred, self._prices())),
+            ),
+            mock.patch.object(
+                self.provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(return_value="/tmp/poster.png"),
+            ) as render,
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, CommandReply)
+        self.assertIn("（预测 ↓降约 0.24~0.26）", reply.text)
+        self.assertIn("当前非调价窗口期", reply.text)
+        self.assertEqual(reply.image_path, "/tmp/poster.png")
+        self.assertTrue(render.await_args.args[0]["forecast_force"])
+
+    async def test_forecast_command_forces_enable_without_mutating_config(self):
+        actor = self._subscribe("both")
+        config = {"forecast_enable": False, "query_daily_limit": 10}
+        context_config = {
+            "providers": {"oil_price": {"forecast_enable": False, "query_daily_limit": 10}}
+        }
+        provider = OilPriceProvider(context=context_config)
+        handler = next(
+            spec for spec in provider.commands() if spec.command == "调价预测"
+        ).handler
+        cctx = self._cctx(actor=actor, config=config)
+        with (
+            mock.patch(
+                "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+                new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+            ) as run_mock,
+            mock.patch.object(
+                provider,
+                "_render_oil_poster",
+                new=mock.AsyncMock(return_value=None),
+            ) as render,
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertIsInstance(reply, str)
+        self.assertIn("（预测 ↓降约 0.24~0.26）", reply)
+        passed_config = run_mock.await_args.kwargs["config"]
+        self.assertTrue(passed_config["forecast_enable"])
+        # 不改写 provider 存下来的配置对象（cctx.config / context 均保持原值）
+        self.assertFalse(config["forecast_enable"])
+        self.assertFalse(context_config["providers"]["oil_price"]["forecast_enable"])
+        self.assertEqual(
+            cctx.config, {"forecast_enable": False, "query_daily_limit": 10}
+        )
+        meta = render.await_args.args[0]
+        self.assertTrue(meta["forecast_enable"])
+
+    async def test_forecast_command_quota_exhausted(self):
+        actor = self._subscribe("text")
+        state = self._State()
+        state.set(
+            "oil_price",
+            "quota:2026-12-18",
+            {"telegram:GroupMessage:1|u1": 1},
+        )
+        handler = self._handler()
+        cctx = self._cctx(
+            actor=actor, config={"query_daily_limit": 1}, state=state
+        )
+        with mock.patch(
+            "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+            new=mock.AsyncMock(return_value=(self._pred(), self._prices())),
+        ) as run_mock:
+            reply = await handler(self._event(), "", cctx)
+        self.assertEqual(reply, "今日查询次数已用完")
+        run_mock.assert_not_awaited()
+
+    async def test_forecast_command_exception_and_invalid_province(self):
+        actor = self._subscribe("text")
+        state = self._State()
+        handler = self._handler()
+        cctx = self._cctx(actor=actor, state=state)
+        invalid = await handler(self._event(), "火星", cctx)
+        self.assertEqual(invalid, "未找到该省份，请使用省级简称（如：江苏）")
+        with mock.patch(
+            "astrbot_plugin_push_hub.providers.oil_price.run_forecast",
+            new=mock.AsyncMock(side_effect=RuntimeError("boom")),
+        ):
+            reply = await handler(self._event(), "", cctx)
+        self.assertEqual(reply, "❌ 调价预测查询失败：boom")
+        self.assertEqual(state.data, {})
 
 
 class OilPriceRegistryTest(unittest.TestCase):
