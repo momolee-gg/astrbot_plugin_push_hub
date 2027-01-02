@@ -870,6 +870,7 @@ class OilPriceProvider:
                     fetch_share,
                     sources.share_key("official", today),
                     sources.fetch_official_adjustments,
+                    today,
                 )
                 approx, _ = _approx_cycle(records, today)
                 window_date = approx
@@ -1869,7 +1870,9 @@ class OilPriceProvider:
                 if any(record.effective_date in target_dates for record in restored):
                     return restored
         try:
-            records = list(await sources.run_fetch(sources.fetch_official_adjustments))
+            records = list(
+                await sources.run_fetch(sources.fetch_official_adjustments, today)
+            )
         except Exception as exc:
             logger.warning(f"[推送中心][oil_price] 拉取官方调价记录失败: {exc}")
             return []

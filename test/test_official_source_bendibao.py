@@ -387,7 +387,7 @@ class ScheduleDiscoveryTest(unittest.TestCase):
     def test_fetch_official_adjustments_through_discovery(self):
         fake_get, calls = _patched_pages()
         with mock.patch.object(sources, "_http_get", side_effect=fake_get):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(len(rows), 24)
         self.assertEqual(
             [path for _host, path in calls],
@@ -411,7 +411,7 @@ class ScheduleDiscoveryTest(unittest.TestCase):
             ),
         ):
             with self.assertRaises(SourceEmptyError):
-                sources.fetch_official_adjustments()
+                sources.fetch_official_adjustments(today=date(2026, 12, 31))
 
 
 class ScheduleLinkNoYearTest(unittest.TestCase):
@@ -559,7 +559,7 @@ class OfficialAdjustmentFallbackTest(unittest.TestCase):
         )
         fake_get, calls = _fallback_pages(schedule_2027)
         with mock.patch.object(sources, "_http_get", side_effect=fake_get):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(
             [row.effective_date for row in rows],
             [date(2027, 1, 7), date(2026, 12, 25), date(2026, 12, 11)],
@@ -594,7 +594,7 @@ class OfficialAdjustmentFallbackTest(unittest.TestCase):
         empty_schedule = _page([_row("一月份", "1月06日24时", None)])
         fake_get, _calls = _fallback_pages(empty_schedule)
         with mock.patch.object(sources, "_http_get", side_effect=fake_get):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(
             [row.effective_date for row in rows],
             [date(2026, 12, 25), date(2026, 12, 11)],
@@ -619,7 +619,7 @@ class OfficialAdjustmentFallbackTest(unittest.TestCase):
             return pages[path]
 
         with mock.patch.object(sources, "_http_get", side_effect=fake_get):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(
             [row.effective_date for row in rows],
             [date(2026, 12, 25), date(2026, 12, 11)],
@@ -635,7 +635,7 @@ class OfficialAdjustmentFallbackTest(unittest.TestCase):
                 side_effect=AssertionError("current year present must skip fallback"),
             ),
         ):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(len(rows), 24)
         self.assertEqual(
             [path for _host, path in calls],
@@ -817,7 +817,7 @@ class NdrcOfficialSourceTest(unittest.TestCase):
             return pages[path]
 
         with mock.patch.object(sources, "_http_get", side_effect=fake_get):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual([row.effective_date for row in rows], [date(2026, 12, 25)])
         self.assertEqual(
             (rows[0].gas_per_ton, rows[0].diesel_per_ton),
@@ -854,7 +854,7 @@ class NdrcOfficialSourceTest(unittest.TestCase):
             return fake_get(host, path, **kwargs)
 
         with mock.patch.object(sources, "_http_get", side_effect=failing_get):
-            rows = sources.fetch_official_adjustments()
+            rows = sources.fetch_official_adjustments(today=date(2026, 12, 31))
         self.assertEqual(len(rows), 24)
 
 
